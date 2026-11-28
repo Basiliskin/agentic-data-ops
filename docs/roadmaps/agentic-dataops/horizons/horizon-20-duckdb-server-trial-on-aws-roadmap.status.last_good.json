@@ -1,0 +1,74 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-20-duckdb-server-trial-on-aws-roadmap.json",
+  "roadmapTask": "Horizon 20 — DuckDB Server trial on AWS (MAP #20): prove a DuckDB Warehouse on a real Linux Server, one AWS Free-plan m7i-flex.large created/deleted by scripts/trial-ec2.sh up|down, one Server switched between stage and prod, 7 checks with per-check resource samples, minimum DuckDB Server size in the playbooks, small trial bugs fixed here.",
+  "createdAt": "2026-11-28T13:58:55Z",
+  "updatedAt": "2026-11-28T14:13:02Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "add-trial-machine-script",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-11-28T13:58:55Z",
+      "baseRef": "3b0fff2011ed9d5cce93cf96f73d013c1abeeae3",
+      "baseDirty": true,
+      "notes": "Already dirty at start: decisions.md, discoveries.md, state.md, horizon-20 roadmap .json/.md (planning output). Changed: scripts/trial-ec2.sh (new). up: identity, vCPU-quota and free-tier checks, leftover refusal, opt-in $15 Budget (IncludeCredit=false), ed25519 key at ~/.ssh/adops-trial.pem (outside the repo, so .gitignore unchanged), SG with SSH from caller /32, Ubuntu 24.04 via Canonical SSM parameter (owner-id filter finds nothing in eu-north-1), 20 GB gp3, 72h shutdown user-data. down: terminate+wait, delete tagged volumes/SGs/key pairs, local key, Budget, then list leftovers and exit 1 if any. Read-only queries checked against the real account; up/down not run (user runs them). Compensation known: aws login --profile adops-trial, then scripts/trial-ec2.sh down. Grader follow-ups (non-blocking): retry delete-security-group on DependencyViolation; leftover check swallows describe failures.",
+      "unplannedFiles": [],
+      "failures": [
+        {
+          "kind": "gate",
+          "at": "2026-11-28T14:05:45Z",
+          "gate": "uv run pytest tests/unit --cov",
+          "detail": "tests/unit/test_package.py::test_version_matches_installed_distribution: assert 0.3.2 == 0.3.1 (stale .venv install metadata)",
+          "resolvedBy": "gate-fix",
+          "resolution": "uv sync --reinstall-package adops refreshed the stale 0.3.1 install metadata; no code change"
+        }
+      ],
+      "gateRun": "bash -n scripts/trial-ec2.sh: pass; uv run ruff check: pass; uv run pytest tests/unit --cov (ADOPS_TEST_POSTGRES_DSN set): pass after venv reinstall; e2e (g4) not run: no file under src/ or tests/ changed",
+      "completedAt": "2026-11-28T14:13:02Z",
+      "gradeResult": {
+        "phaseId": "add-trial-machine-script",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "preflight-refuses-before-spending",
+            "score": 9,
+            "pass": true,
+            "evidence": "identity check before every create; numeric quota compare; exact free-tier match; refusal test exits 1, no key file"
+          },
+          {
+            "dimensionId": "tagged-and-complete-teardown",
+            "score": 9,
+            "pass": true,
+            "evidence": "all creates tagged incl. volume; terminate+wait before SG delete; tag-based leftover listing exits 1. Not 10: SG DependencyViolation from a lingering ENI not retried"
+          },
+          {
+            "dimensionId": "rerun-safety",
+            "score": 8,
+            "pass": true,
+            "evidence": "refuse_leftovers before creates; list-then-delete; usage exit 2; bash -n ok. Pitfall: found=\"$(a) $(b) $(c)\" keeps only the last status"
+          },
+          {
+            "dimensionId": "credit-guard-and-machine-shape",
+            "score": 9,
+            "pass": true,
+            "evidence": "shutdown -h +4320 first in user-data; 20 GB gp3; Canonical SSM AMI; SSH from ${ip}/32; opt-in Budget, email only in variables"
+          },
+          {
+            "dimensionId": "no-secrets-and-ignored-key",
+            "score": 9,
+            "pass": true,
+            "evidence": "secret grep clean; key outside repo under umask 077 + chmod 600; git status clean after refusal test"
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "run-duckdb-server-trial-on-aws",
+      "status": "not-started",
+      "attempts": 0,
+      "compensationInvoked": false
+    }
+  ]
+}
