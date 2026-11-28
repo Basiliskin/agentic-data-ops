@@ -15,6 +15,9 @@ see [Promotion setup](promotion.md).
   Linux: the Warehouse lock on a DuckDB file is a file lock (`flock`), and a file lock is not reliably
   shared between macOS and a container through a folder mount, so two runs could write to the same
   DuckDB file at once. The Postgres Warehouse lock lives inside Postgres, so it works the same on a Mac.
+  For a DuckDB Server, use a Linux machine of at least the **Minimum DuckDB Server size** (2 vCPUs,
+  8 GB memory, 20 GB disk; see [Promotion setup: Before you start](promotion.md#before-you-start)).
+  To try one, [Run a trial Server on AWS](run-a-trial-server-on-aws.md) makes such a machine.
 - **A Docker runtime that supports host networking.** The Server's containers use
   `network_mode: host` to reach the databases on `127.0.0.1`.
   - **OrbStack**: supports host networking with no extra setting. This is what was tried (see

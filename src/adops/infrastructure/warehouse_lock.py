@@ -5,6 +5,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import IO
 
+import duckdb
 import psycopg
 
 from adops.application.ports import (
@@ -18,6 +19,8 @@ from adops.infrastructure.dlt_sync import duckdb_file
 
 DEFAULT_LOCK_TIMEOUT = 30 * 60
 DEFAULT_POLL_SECONDS = 1.0
+# How long a run that has the lock waits for the previous holder's process to close DuckDB.
+DUCKDB_CLOSE_GRACE_SECONDS = 10
 CONNECT_TIMEOUT_SECONDS = 10
 # Advisory locks are scoped to one database, so a fixed key gives one lock per Warehouse.
 ADVISORY_LOCK_KEY = 0x6164_6F70_735F_6C6B
@@ -38,15 +41,23 @@ def warehouse_lock(
 ) -> Iterator[None]:
     """Hold the Warehouse's exclusive lock for the block, waiting up to `timeout` seconds for it."""
 
-    def wait_for(try_acquire: TryAcquire) -> None:
-        deadline = monotonic() + timeout
+    def wait_until(try_acquire: TryAcquire, limit: float) -> bool:
+        deadline = monotonic() + limit
         while not try_acquire():
             if monotonic() >= deadline:
-                raise WarehouseLocked(environment, timeout)
+                return False
             sleep(poll)
+        return True
+
+    def wait_for(try_acquire: TryAcquire) -> None:
+        if not wait_until(try_acquire, timeout):
+            raise WarehouseLocked(environment, timeout)
+
+    def settle(try_acquire: TryAcquire) -> None:
+        wait_until(try_acquire, min(timeout, DUCKDB_CLOSE_GRACE_SECONDS))
 
     if isinstance(warehouse, ResolvedDuckDb):
-        lock = _file_lock(_lock_file(duckdb_file(project_dir, warehouse.path)), wait_for)
+        lock = _file_lock(duckdb_file(project_dir, warehouse.path), wait_for, settle)
     else:
         lock = _advisory_lock(warehouse, wait_for)
     with lock:
@@ -112,12 +123,20 @@ def _try_advisory_lock(connection: psycopg.Connection) -> bool:
 
 
 @contextmanager
-def _file_lock(path: Path, wait_for: Callable[[TryAcquire], None]) -> Iterator[None]:
+def _file_lock(
+    warehouse_file: Path,
+    wait_for: Callable[[TryAcquire], None],
+    settle: Callable[[TryAcquire], None],
+) -> Iterator[None]:
     # flock belongs to the open file, so a crashed holder's lock clears when its process exits.
-    handle = _open_lock_file(path)
+    handle = _open_lock_file(_lock_file(warehouse_file))
     with handle:
         wait_for(lambda: _try_flock(handle))
         try:
+            # The previous holder releases the lock just before its process exits and closes
+            # DuckDB. A file still open after the grace belongs to a program outside adops, and
+            # the run reports it.
+            settle(lambda: _duckdb_file_free(warehouse_file))
             yield
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
@@ -132,6 +151,17 @@ def _open_lock_file(path: Path) -> IO[bytes]:
     if handle is None:
         raise WarehouseUnreachable()
     return handle
+
+
+def _duckdb_file_free(warehouse_file: Path) -> bool:
+    if not warehouse_file.exists():
+        return True
+    try:
+        duckdb.connect(str(warehouse_file), read_only=True).close()
+    except duckdb.Error as error:
+        # Any other open failure is left for the run itself to report.
+        return "Could not set lock on file" not in str(error)
+    return True
 
 
 def _try_flock(handle: IO[bytes]) -> bool:

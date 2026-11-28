@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-20-duckdb-server-trial-on-aws-roadmap.json",
   "roadmapTask": "Horizon 20 — DuckDB Server trial on AWS (MAP #20): prove a DuckDB Warehouse on a real Linux Server, one AWS Free-plan m7i-flex.large created/deleted by scripts/trial-ec2.sh up|down, one Server switched between stage and prod, 7 checks with per-check resource samples, minimum DuckDB Server size in the playbooks, small trial bugs fixed here.",
   "createdAt": "2026-11-28T13:58:55Z",
-  "updatedAt": "2026-11-28T14:17:27Z",
+  "updatedAt": "2026-11-28T16:27:14Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -66,9 +66,67 @@
     },
     {
       "phaseId": "run-duckdb-server-trial-on-aws",
-      "status": "not-started",
-      "attempts": 0,
-      "compensationInvoked": false
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-11-28T14:23:18Z",
+      "baseRef": "0942a4bd74e4849a36fdf43be31dc13291f12487",
+      "baseDirty": false,
+      "notes": "Trial repo: private Basiliskin/adops-duckdb-trial created via gh (user choice). All 7 checks passed on AWS after two small fixes (allowed by the phase changes): fix 1 warehouse_lock waits up to 10 s after flock for DuckDB to close (trial image waited the full timeout; the cap was added after a unit test hung on a file held by a non-adops process); fix 2 dlt_sync finishes a leftover dlt load package before loading. Sampler interval changed to sleep 2 with /proc/stat CPU after the trial (trial samples came from the vmstat version). Check 7 figures come from sampler 5 still running. Teardown: down reported no adops-trial resources left, local key gone, runner unregistered; trial repo deletion awaits user confirmation.",
+      "implementedAt": "2026-11-28T16:20:32Z",
+      "unplannedFiles": [
+        "src/adops/infrastructure/warehouse_lock.py",
+        "src/adops/infrastructure/dlt_sync.py",
+        "tests/unit/infrastructure/test_warehouse_lock.py",
+        "tests/unit/infrastructure/test_dlt_sync.py",
+        "docs/roadmaps/agentic-dataops/discoveries.md"
+      ],
+      "gateRun": "bash -n both scripts: pass; uv run ruff check: pass; uv run pytest tests/unit --cov (DSN set): 2257 passed, 100% line+branch; uv run pytest tests/e2e -m e2e: 14 passed (15m22s)",
+      "failures": [
+        {
+          "kind": "trial",
+          "at": "2026-11-28T14:44:55Z",
+          "gate": "check 5 Branch run",
+          "detail": "WarehouseUnreachable: flock acquired ~0.2 s before previous holder closed DuckDB",
+          "resolvedBy": "fix",
+          "resolution": "warehouse_lock waits for DuckDB to open after flock (capped at 10 s)"
+        },
+        {
+          "kind": "trial",
+          "at": "2026-11-28T14:58:41Z",
+          "gate": "check 6 next run",
+          "detail": "load failed: dlt pipeline.run loaded only the killed run's leftover package; last_normalize_info None",
+          "resolvedBy": "fix",
+          "resolution": "dlt_sync._finish_pending_load before measuring and loading"
+        },
+        {
+          "kind": "gate",
+          "at": "2026-11-28T16:05:00Z",
+          "gate": "uv run pytest tests/unit --cov",
+          "detail": "hung: test_a_locked_duckdb_warehouse_gets_a_plain_message waited the 30-min lock timeout for a DuckDB file held by another process",
+          "resolvedBy": "gate-fix",
+          "resolution": "DuckDB wait capped at DUCKDB_CLOSE_GRACE_SECONDS=10, then the run reports the locked file"
+        }
+      ],
+      "completedAt": "2026-11-28T16:27:14Z",
+      "gradeResult": {
+        "gradedAt": "2026-11-28T16:27:14Z",
+        "grader": "fresh general-purpose subagent",
+        "passed": true,
+        "scores": {
+          "seven-checks-recorded-with-samples": 8,
+          "lock-and-crash-evidence": 8,
+          "minimum-size-statement": 8,
+          "sampler-works": 8,
+          "fixes-have-failing-first-tests": 8,
+          "secrets-free-and-torn-down": 9
+        },
+        "followUps": [
+          "check 7 sample window and vmstat-version note added to the record after grading (doc wording only, not re-graded)",
+          "full-refresh killed-run test passes without fix 2; only the incremental test is fail-first",
+          "kill during dbt not tried"
+        ]
+      }
     }
   ]
 }

@@ -238,6 +238,7 @@ def _load_table(
     source_rows = None
     if table.mode is SyncMode.FULL_REFRESH:
         source_rows = _source_row_count(engine, table.name)
+    _finish_pending_load(pipeline)
     before = _measure_warehouse(pipeline, table)
     pipeline.run(_resource(engine, table))
     row_counts = pipeline.last_trace.last_normalize_info.row_counts
@@ -255,6 +256,15 @@ def _load_table(
         newest_values=after.newest_values,
     )
     return row_counts.get(NAMING.normalize_table_identifier(table.name), 0), facts
+
+
+def _finish_pending_load(pipeline: dlt.Pipeline) -> None:
+    # A run killed mid-load leaves its package behind, and pipeline.run would then load only that
+    # package and skip this run's data. It is finished, not dropped: the incremental cursor in the
+    # local state has already moved past its rows.
+    if pipeline.has_pending_data:
+        pipeline.normalize()
+        pipeline.load()
 
 
 def _resource(engine: sa.Engine, table: SyncTable) -> Any:

@@ -34,6 +34,7 @@ from adops.domain.schema_snapshot import (
 from adops.infrastructure.dlt_sync import (
     DltSync,
     UnknownConnectionKindError,
+    _resource,
     _silence_dlt_logger,
     duckdb_file,
     source_engine,
@@ -183,6 +184,49 @@ def test_second_incremental_sync_loads_only_advanced_rows_with_a_fresh_adapter(s
     )
     assert shop.warehouse_rows("SELECT amount FROM raw_shop.orders WHERE id = 2") == [(99,)]
     assert (shop.project / ".adops" / "dlt" / "dev" / "adops_shop_orders").is_dir()
+
+
+def leave_an_unfinished_load(shop: Shop, sync_step: SyncStep) -> None:
+    """What a run killed after extracting, before its load finished, leaves behind."""
+    pipeline = shop.adapter()._warehouse_pipeline(sync_step, shop.warehouse)
+    engine = source_engine("sqlite", shop.source)
+    try:
+        pipeline.extract(_resource(engine, sync_step.tables[0]))
+        pipeline.normalize()
+    finally:
+        engine.dispose()
+    assert pipeline.has_pending_data
+
+
+def test_an_incremental_sync_after_a_killed_run_loads_its_rows_and_the_new_ones(shop):
+    orders = step(INCREMENTAL_ORDERS)
+    leave_an_unfinished_load(shop, orders)
+    shop.execute("INSERT INTO orders VALUES (4, 4, 40)")
+
+    result = shop.sync(orders)
+
+    assert result.rows_loaded == {"orders": 1}
+    assert shop.warehouse_rows("SELECT id FROM raw_shop.orders ORDER BY id") == [
+        (1,),
+        (2,),
+        (3,),
+        (4,),
+    ]
+    assert result.load_facts["orders"].warehouse_rows_before == 3
+    assert result.load_facts["orders"].cursor_max_after == 4
+
+
+def test_a_full_refresh_after_a_killed_run_ends_equal_to_the_source(shop):
+    customers = step(FULL_REFRESH_CUSTOMERS, name="customers")
+    leave_an_unfinished_load(shop, customers)
+    shop.execute("DELETE FROM customers WHERE id = 1")
+
+    result = shop.sync(customers)
+
+    assert result.rows_loaded == {"customers": 2}
+    assert sorted(shop.warehouse_rows("SELECT id, email FROM raw_shop.customers")) == sorted(
+        shop.source_rows("SELECT id, email FROM customers")
+    )
 
 
 def test_incremental_facts_carry_before_and_after_counts_and_cursor(shop):

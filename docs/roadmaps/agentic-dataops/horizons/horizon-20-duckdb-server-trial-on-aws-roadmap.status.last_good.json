@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-20-duckdb-server-trial-on-aws-roadmap.json",
   "roadmapTask": "Horizon 20 — DuckDB Server trial on AWS (MAP #20): prove a DuckDB Warehouse on a real Linux Server, one AWS Free-plan m7i-flex.large created/deleted by scripts/trial-ec2.sh up|down, one Server switched between stage and prod, 7 checks with per-check resource samples, minimum DuckDB Server size in the playbooks, small trial bugs fixed here.",
   "createdAt": "2026-11-28T13:58:55Z",
-  "updatedAt": "2026-11-28T14:13:02Z",
+  "updatedAt": "2026-11-28T16:20:32Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -13,7 +13,7 @@
       "startedAt": "2026-11-28T13:58:55Z",
       "baseRef": "3b0fff2011ed9d5cce93cf96f73d013c1abeeae3",
       "baseDirty": true,
-      "notes": "Already dirty at start: decisions.md, discoveries.md, state.md, horizon-20 roadmap .json/.md (planning output). Changed: scripts/trial-ec2.sh (new). up: identity, vCPU-quota and free-tier checks, leftover refusal, opt-in $15 Budget (IncludeCredit=false), ed25519 key at ~/.ssh/adops-trial.pem (outside the repo, so .gitignore unchanged), SG with SSH from caller /32, Ubuntu 24.04 via Canonical SSM parameter (owner-id filter finds nothing in eu-north-1), 20 GB gp3, 72h shutdown user-data. down: terminate+wait, delete tagged volumes/SGs/key pairs, local key, Budget, then list leftovers and exit 1 if any. Read-only queries checked against the real account; up/down not run (user runs them). Compensation known: aws login --profile adops-trial, then scripts/trial-ec2.sh down. Grader follow-ups (non-blocking): retry delete-security-group on DependencyViolation; leftover check swallows describe failures.",
+      "notes": "Already dirty at start: decisions.md, discoveries.md, state.md, horizon-20 roadmap .json/.md (planning output). Changed: scripts/trial-ec2.sh (new). up: identity, vCPU-quota and free-tier checks, leftover refusal, opt-in $15 Budget (IncludeCredit=false), ed25519 key at ~/.ssh/adops-trial.pem (outside the repo, so .gitignore unchanged), SG with SSH from caller /32, Ubuntu 24.04 via Canonical SSM parameter (owner-id filter finds nothing in eu-north-1), 20 GB gp3, 72h shutdown user-data. down: terminate+wait, delete tagged volumes/SGs/key pairs, local key, Budget, then list leftovers and exit 1 if any. Read-only queries checked against the real account; up/down not run (user runs them). Compensation known: aws login --profile adops-trial, then scripts/trial-ec2.sh down. Grader follow-ups (non-blocking): retry delete-security-group on DependencyViolation; leftover check swallows describe failures. Post-grade user request: down also removes SGs/key pairs named adops-trial without the tag, retries SG delete on DependencyViolation (2 min); leftover check no longer swallows lookup failures; ssh line falls back to the public IP. Not re-graded.",
       "unplannedFiles": [],
       "failures": [
         {
@@ -66,9 +66,48 @@
     },
     {
       "phaseId": "run-duckdb-server-trial-on-aws",
-      "status": "not-started",
-      "attempts": 0,
-      "compensationInvoked": false
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-11-28T14:23:18Z",
+      "baseRef": "0942a4bd74e4849a36fdf43be31dc13291f12487",
+      "baseDirty": false,
+      "notes": "Trial repo: private Basiliskin/adops-duckdb-trial created via gh (user choice). All 7 checks passed on AWS after two small fixes (allowed by the phase changes): fix 1 warehouse_lock waits up to 10 s after flock for DuckDB to close (trial image waited the full timeout; the cap was added after a unit test hung on a file held by a non-adops process); fix 2 dlt_sync finishes a leftover dlt load package before loading. Sampler interval changed to sleep 2 with /proc/stat CPU after the trial (trial samples came from the vmstat version). Check 7 figures come from sampler 5 still running. Teardown (down, runner, repo delete) pending.",
+      "implementedAt": "2026-11-28T16:20:32Z",
+      "unplannedFiles": [
+        "src/adops/infrastructure/warehouse_lock.py",
+        "src/adops/infrastructure/dlt_sync.py",
+        "tests/unit/infrastructure/test_warehouse_lock.py",
+        "tests/unit/infrastructure/test_dlt_sync.py",
+        "docs/roadmaps/agentic-dataops/discoveries.md"
+      ],
+      "gateRun": "bash -n both scripts: pass; uv run ruff check: pass; uv run pytest tests/unit --cov (DSN set): 2257 passed, 100% line+branch; uv run pytest tests/e2e -m e2e: 14 passed (15m22s)",
+      "failures": [
+        {
+          "kind": "trial",
+          "at": "2026-11-28T14:44:55Z",
+          "gate": "check 5 Branch run",
+          "detail": "WarehouseUnreachable: flock acquired ~0.2 s before previous holder closed DuckDB",
+          "resolvedBy": "fix",
+          "resolution": "warehouse_lock waits for DuckDB to open after flock (capped at 10 s)"
+        },
+        {
+          "kind": "trial",
+          "at": "2026-11-28T14:58:41Z",
+          "gate": "check 6 next run",
+          "detail": "load failed: dlt pipeline.run loaded only the killed run's leftover package; last_normalize_info None",
+          "resolvedBy": "fix",
+          "resolution": "dlt_sync._finish_pending_load before measuring and loading"
+        },
+        {
+          "kind": "gate",
+          "at": "2026-11-28T16:05:00Z",
+          "gate": "uv run pytest tests/unit --cov",
+          "detail": "hung: test_a_locked_duckdb_warehouse_gets_a_plain_message waited the 30-min lock timeout for a DuckDB file held by another process",
+          "resolvedBy": "gate-fix",
+          "resolution": "DuckDB wait capped at DUCKDB_CLOSE_GRACE_SECONDS=10, then the run reports the locked file"
+        }
+      ]
     }
   ]
 }

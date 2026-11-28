@@ -1,8 +1,11 @@
+import subprocess
+import sys
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+import duckdb
 import psycopg
 import pytest
 
@@ -13,7 +16,11 @@ from adops.application.ports import (
     WarehouseUnreachable,
 )
 from adops.infrastructure import warehouse_lock as module
-from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT, warehouse_lock
+from adops.infrastructure.warehouse_lock import (
+    DEFAULT_LOCK_TIMEOUT,
+    DUCKDB_CLOSE_GRACE_SECONDS,
+    warehouse_lock,
+)
 
 POLL = 1.0
 SENTINEL_PASSWORD = "s3cr3t-warehouse-lock-sentinel"
@@ -133,6 +140,91 @@ def test_duckdb_lock_is_released_when_waiting_times_out(tmp_path: Path) -> None:
 
     with locked(warehouse, tmp_path, FakeClock(), timeout=0):
         pass
+
+
+HOLD_DUCKDB_OPEN = (
+    "import duckdb, sys; c = duckdb.connect(sys.argv[1]); "
+    "print('open', flush=True); sys.stdin.read()"
+)
+
+
+def hold_duckdb_open(path: Path) -> subprocess.Popen[str]:
+    """Another process with the DuckDB file open, like a run whose process is still exiting."""
+    holder = subprocess.Popen(
+        [sys.executable, "-c", HOLD_DUCKDB_OPEN, str(path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert holder.stdout is not None
+    assert holder.stdout.readline() == "open\n"
+    return holder
+
+
+def release(holder: subprocess.Popen[str]) -> None:
+    holder.communicate()
+
+
+def test_duckdb_waits_until_another_process_closes_the_warehouse_file(tmp_path: Path) -> None:
+    holder = hold_duckdb_open(tmp_path / "stage.duckdb")
+    clock = FakeClock(on_sleep=lambda: release(holder))
+    entered = False
+
+    with locked(ResolvedDuckDb("stage.duckdb"), tmp_path, clock):
+        entered = True
+        duckdb.connect(str(tmp_path / "stage.duckdb")).close()
+
+    assert entered
+    assert clock.sleeps == [POLL]
+
+
+def test_a_warehouse_file_no_process_has_open_is_entered_without_waiting(tmp_path: Path) -> None:
+    duckdb.connect(str(tmp_path / "stage.duckdb")).close()
+    clock = FakeClock()
+
+    with locked(ResolvedDuckDb("stage.duckdb"), tmp_path, clock, timeout=0):
+        pass
+
+    assert clock.sleeps == []
+
+
+def test_a_warehouse_file_another_program_keeps_open_is_entered_after_the_grace(
+    tmp_path: Path,
+) -> None:
+    holder = hold_duckdb_open(tmp_path / "stage.duckdb")
+    clock = FakeClock()
+    try:
+        with locked(ResolvedDuckDb("stage.duckdb"), tmp_path, clock):
+            with pytest.raises(duckdb.IOException):
+                duckdb.connect(str(tmp_path / "stage.duckdb")).close()
+    finally:
+        release(holder)
+
+    assert sum(clock.sleeps) == DUCKDB_CLOSE_GRACE_SECONDS
+
+
+def test_the_grace_never_outlasts_a_shorter_lock_timeout(tmp_path: Path) -> None:
+    holder = hold_duckdb_open(tmp_path / "stage.duckdb")
+    clock = FakeClock()
+    try:
+        with locked(ResolvedDuckDb("stage.duckdb"), tmp_path, clock, timeout=2):
+            pass
+    finally:
+        release(holder)
+
+    assert sum(clock.sleeps) == 2
+
+
+def test_a_warehouse_file_duckdb_cannot_open_is_left_for_the_run_to_report(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "stage.duckdb").write_bytes(b"not a duckdb file")
+    clock = FakeClock()
+
+    with locked(ResolvedDuckDb("stage.duckdb"), tmp_path, clock, timeout=0):
+        pass
+
+    assert clock.sleeps == []
 
 
 def test_two_duckdb_warehouses_do_not_block_each_other(tmp_path: Path) -> None:
