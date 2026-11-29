@@ -1,8 +1,8 @@
 import ast
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -10,6 +10,7 @@ from dagster import DagsterInstance, DagsterRunStatus
 
 import adops
 from adops.application.ports import (
+    LoadRecord,
     Orchestrator,
     ResolvedConnection,
     ResolvedWarehouse,
@@ -586,3 +587,49 @@ def test_only_the_dagster_adapter_imports_dagster():
         "infrastructure/dagster_orchestrator.py",
         "infrastructure/dagster_server.py",
     }
+
+
+@dataclass
+class TickingClock:
+    moment: datetime = datetime(2026, 11, 29, tzinfo=UTC)
+
+    def now(self) -> datetime:
+        self.moment += timedelta(seconds=1)
+        return self.moment
+
+
+@dataclass
+class KeptLoadHistory:
+    records: list[LoadRecord] = field(default_factory=list)
+
+    def record(self, records) -> None:
+        self.records += records
+
+
+def recorded_loads(orchestrator: Orchestrator) -> list[LoadRecord]:
+    history = KeptLoadHistory()
+    run_pipeline(
+        PIPELINE,
+        SETTINGS + SETTINGS.split("environments:\n")[1].replace("  dev:\n", "  stage:\n"),
+        "stage",
+        ENV,
+        RecordingSync(),
+        FakeSnapshotStore(),
+        TickingClock(),
+        orchestrator,
+        load_history=history,
+    )
+    return history.records
+
+
+def test_load_records_are_timed_the_same_under_dagster_and_in_order():
+    dagster = recorded_loads(DagsterOrchestrator(RELEASE))
+    in_order = recorded_loads(InOrderOrchestrator())
+
+    assert all(r.started_at is not None and r.started_at < r.finished_at for r in dagster)
+    assert [replace(r, run_id="") for r in dagster] == [replace(r, run_id="") for r in in_order]
+    assert [(r.step, r.table) for r in dagster] == [
+        ("customers", "customers"),
+        ("orders", "orders"),
+        ("orders", "order_items"),
+    ]

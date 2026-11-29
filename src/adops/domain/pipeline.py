@@ -1,4 +1,6 @@
+import re
 from collections import Counter
+from datetime import timedelta
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -95,6 +97,20 @@ DeclaredCheck = Annotated[
 ]
 
 
+STALE_AFTER_SHAPE = "stale_after must look like 30m, 6h or 2d"
+STALE_AFTER_NEEDS_SCHEDULE = "stale_after needs a Schedule on this Pipeline"
+_STALE_AFTER = re.compile(r"([1-9][0-9]*)([mhd])")
+_STALE_UNITS = {"m": "minutes", "h": "hours", "d": "days"}
+
+
+def _parse_stale_after(text: str) -> timedelta | None:
+    match = _STALE_AFTER.fullmatch(text)
+    if match is None:
+        return None
+    amount, unit = match.groups()
+    return timedelta(**{_STALE_UNITS[unit]: int(amount)})
+
+
 class SyncTable(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -104,6 +120,20 @@ class SyncTable(BaseModel):
     cursor: str | None = Field(default=None, min_length=1)
     checks: list[DeclaredCheck] = Field(default_factory=list)
     skip_checks: SkipChecks | None = None
+    # Excluded from model_dump so the Step Fingerprint ignores it: editing only a Stale Limit
+    # must not rerun the Step on deploy.
+    stale_after: str | None = Field(default=None, exclude=True)
+
+    @field_validator("stale_after")
+    @classmethod
+    def _stale_after_shape(cls, value: str | None) -> str | None:
+        if value is not None and _parse_stale_after(value) is None:
+            raise RuleViolation([((), STALE_AFTER_SHAPE)])
+        return value
+
+    @property
+    def stale_limit(self) -> timedelta | None:
+        return None if self.stale_after is None else _parse_stale_after(self.stale_after)
 
     @model_validator(mode="after")
     def _consistent_with_mode(self) -> "SyncTable":
@@ -213,6 +243,20 @@ class Pipeline(BaseModel):
             for index, step in enumerate(self.steps)
             if counts[step.name] > 1
         ]
+        if self.schedule is None:
+            problems.extend(self._stale_limits_without_schedule())
         if problems:
             raise RuleViolation(problems)
         return self
+
+    def _stale_limits_without_schedule(self) -> list[tuple[tuple[str | int, ...], str]]:
+        return [
+            (
+                ("steps", step_index, "tables", table_index, "stale_after"),
+                STALE_AFTER_NEEDS_SCHEDULE,
+            )
+            for step_index, step in enumerate(self.steps)
+            if isinstance(step, SyncStep)
+            for table_index, table in enumerate(step.tables)
+            if table.stale_after is not None
+        ]

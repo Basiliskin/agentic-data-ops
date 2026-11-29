@@ -1,3 +1,4 @@
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -20,6 +21,7 @@ from fakes import (
     WAREHOUSE_PASSWORD,
     FakeDeployStateStore,
     FakeFingerprintStore,
+    FakeLoadHistory,
     FakeProjectFiles,
     FakeReverseSync,
     FakeSnapshotStore,
@@ -27,15 +29,20 @@ from fakes import (
     FixedClock,
     RecordingSync,
     StrictEnv,
+    TickingClock,
     dbt_test,
     facts_with_types,
     healthy_load,
+    tick,
 )
 
 from adops.application import run_pipeline as run_pipeline_module
 from adops.application.ports import (
+    LOADED,
     Clock,
     DeployStateStore,
+    LoadHistory,
+    LoadRecord,
     Orchestrator,
     ProjectFiles,
     ResolvedConnection,
@@ -75,6 +82,7 @@ from adops.application.run_pipeline import (
     WarehouseUnreachableError,
     _build_plan,
     current_fingerprints,
+    load_records,
     plan_branch_run,
     run_pipeline,
     run_step,
@@ -2509,4 +2517,227 @@ def test_a_fingerprint_store_failure_to_forget_fails_the_step_before_it_runs():
     assert statuses(result)[:2] == [("customers", StepStatus.FAILED), ("build", StepStatus.SKIPPED)]
     assert result.steps[0].error == "Step customers: step fingerprint store: RuntimeError"
     assert sync.calls == []
+    assert_no_secret_in(repr(result))
+
+
+def run_recording(
+    history: FakeLoadHistory,
+    environment: str = STAGE,
+    pipeline: str = BRANCH_PIPELINE,
+    sync: RecordingSync | None = None,
+    transform: FakeTransform | None = None,
+    fingerprinting: StepFingerprinting | None = None,
+    deploy: DeployRun | None = None,
+    clock: Clock | None = None,
+) -> RunResult:
+    return run_pipeline(
+        pipeline,
+        PROD_SETTINGS,
+        environment,
+        BRANCH_ENV,
+        sync or RecordingSync(),
+        FakeSnapshotStore(),
+        clock or TickingClock(),
+        None,
+        transform or FakeTransform(),
+        FakeReverseSync(),
+        fingerprinting,
+        deploy=deploy,
+        load_history=history,
+    )
+
+
+def shapes(history: FakeLoadHistory) -> list[tuple[str, str, str | None, str, int | None]]:
+    return [(r.step, r.step_kind, r.table, r.outcome, r.rows_loaded) for r in history.records]
+
+
+def test_the_load_history_fake_satisfies_its_port():
+    assert isinstance(FakeLoadHistory(), LoadHistory)
+
+
+def test_load_records_of_a_multi_table_sync_step_have_one_row_per_table_with_its_rows():
+    history = FakeLoadHistory()
+    sync = RecordingSync(load_facts={"orders": healthy_load(5), "order_items": healthy_load(7)})
+
+    result = run_recording(history, pipeline=PIPELINE, sync=sync)
+
+    assert result.succeeded
+    assert shapes(history) == [
+        ("customers", "sync", "customers", LOADED, 3),
+        ("orders", "sync", "orders", LOADED, 5),
+        ("orders", "sync", "order_items", LOADED, 7),
+        ("products", "sync", "products", LOADED, 3),
+    ]
+    assert {(r.pipeline, r.environment) for r in history.records} == {("shop", STAGE)}
+
+
+def test_load_records_of_transform_and_reverse_sync_steps_hold_no_table_or_rows():
+    history = FakeLoadHistory()
+
+    run_recording(history)
+
+    assert shapes(history)[1:] == [
+        ("build", "transform", None, "passed", None),
+        ("push_stats", "reverse_sync", None, "passed", None),
+    ]
+
+
+def test_load_records_count_a_passed_sync_table_with_zero_rows_as_loaded():
+    history = FakeLoadHistory()
+
+    run_recording(history, sync=RecordingSync(load_facts={"customers": healthy_load(0)}))
+
+    assert shapes(history)[0] == ("customers", "sync", "customers", LOADED, 0)
+
+
+def test_load_records_skip_unchanged_steps_of_a_deploy():
+    history = FakeLoadHistory()
+
+    result = run_recording(history, deploy=DeployRun(1, FakeDeployStateStore()))
+
+    assert statuses(result)[0] == ("customers", StepStatus.UNCHANGED)
+    assert [r.step for r in history.records] == ["build", "push_stats"]
+
+
+def test_a_deploy_that_reruns_nothing_writes_no_load_record():
+    history = FakeLoadHistory()
+
+    run_recording(history, deploy=DeployRun(None, FakeDeployStateStore()))
+
+    assert history.records == []
+
+
+def test_load_records_skip_deferred_steps():
+    pipeline = load_pipeline(BRANCH_PIPELINE)
+    times = {"push_stats": (tick(0), tick(1))}
+    result = RunResult(
+        "shop",
+        STAGE,
+        (
+            StepReport("customers", StepStatus.DEFERRED),
+            StepReport("build", StepStatus.DEFERRED),
+            StepReport("push_stats", StepStatus.PASSED),
+        ),
+    )
+
+    [record] = load_records("run-1", result, pipeline, times)
+
+    assert record == LoadRecord(
+        "run-1", "shop", STAGE, "push_stats", "reverse_sync", None, "passed", tick(0), tick(1), None
+    )
+
+
+def test_load_records_of_halted_steps_carry_their_outcome_and_no_times():
+    history = FakeLoadHistory()
+    failing = FakeTransform(transform_result(dbt_test("unique_id", status="fail")))
+
+    run_recording(history, transform=failing)
+
+    build, push = history.records[1:]
+    assert (build.outcome, build.started_at is not None) == ("check_failed", True)
+    assert (push.outcome, push.started_at, push.finished_at) == ("skipped", None, None)
+
+
+def test_a_failed_sync_step_is_recorded_as_failed_with_no_rows():
+    history = FakeLoadHistory()
+    sync = RecordingSync(fail_sync_of={"customers": RuntimeError("boom")})
+
+    run_recording(history, sync=sync)
+
+    assert shapes(history)[0] == ("customers", "sync", "customers", "failed", None)
+
+
+def test_a_load_record_takes_the_outcome_a_fingerprint_save_failure_leaves():
+    history = FakeLoadHistory()
+    store = FakeFingerprintStore(fail_save=RuntimeError(f"connect {WAREHOUSE_PASSWORD}"))
+
+    run_recording(history, fingerprinting=StepFingerprinting(store, dbt_files()))
+
+    assert shapes(history)[0] == ("customers", "sync", "customers", "failed", None)
+
+
+def test_a_load_record_takes_the_outcome_a_deploy_state_save_failure_leaves():
+    history = FakeLoadHistory()
+    store = FakeDeployStateStore(fail_save=RuntimeError("down"))
+
+    run_recording(history, deploy=DeployRun(0, store))
+
+    assert [r.outcome for r in history.records] == [LOADED, "passed", "failed"]
+
+
+def test_load_records_of_one_run_share_a_fresh_uuid4_run_id():
+    first, second = FakeLoadHistory(), FakeLoadHistory()
+
+    run_recording(first)
+    run_recording(second)
+
+    [first_id] = {r.run_id for r in first.records}
+    [second_id] = {r.run_id for r in second.records}
+    assert first_id != second_id
+    assert uuid.UUID(first_id).version == 4
+
+
+def test_load_records_are_timed_by_the_injected_clock():
+    history = FakeLoadHistory()
+
+    run_recording(history, clock=TickingClock())
+
+    # The Sync Step reads the clock once itself, for its declared Checks.
+    assert [(r.step, r.started_at, r.finished_at) for r in history.records] == [
+        ("customers", tick(0), tick(2)),
+        ("build", tick(3), tick(4)),
+        ("push_stats", tick(5), tick(6)),
+    ]
+    assert all(r.started_at < r.finished_at for r in history.records)
+
+
+def test_prod_runs_record_loads_too():
+    history = FakeLoadHistory()
+
+    run_recording(history, environment="prod")
+
+    assert {r.environment for r in history.records} == {"prod"}
+
+
+def test_dev_runs_record_no_load_and_read_no_extra_time():
+    history, clock = FakeLoadHistory(), FixedClock()
+
+    run_recording(history, environment="dev", clock=clock)
+
+    assert history.records == []
+    assert clock.reads == 1
+
+
+def test_branch_runs_record_no_load():
+    history = FakeLoadHistory()
+    fingerprinting = StepFingerprinting(FakeFingerprintStore(), dbt_files())
+
+    result = run_pipeline(
+        BRANCH_PIPELINE,
+        BRANCH_SETTINGS,
+        BRANCH,
+        BRANCH_ENV,
+        RecordingSync(),
+        FakeSnapshotStore(),
+        TickingClock(),
+        None,
+        FakeTransform(),
+        FakeReverseSync(),
+        fingerprinting,
+        plan_branch_run(BRANCH_PIPELINE, BRANCH, fingerprinting),
+        load_history=history,
+    )
+
+    assert result.succeeded
+    assert history.records == []
+
+
+def test_a_failing_load_history_leaves_the_steps_and_adds_one_type_only_problem():
+    history = FakeLoadHistory(fail_with=WarehouseUnreachable(f"dsn {WAREHOUSE_PASSWORD}"))
+    working = run_recording(FakeLoadHistory())
+
+    result = run_recording(history)
+
+    assert result.steps == working.steps and result.succeeded
+    assert result.problems == ("load records could not be saved (WarehouseUnreachable)",)
     assert_no_secret_in(repr(result))

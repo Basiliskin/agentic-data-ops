@@ -2,21 +2,47 @@ import json
 import os
 import re
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 
+import duckdb
 import pytest
 import yaml
 from dagster import DagsterInstance, Definitions, execute_job, instance_for_test
 from dagster._core.definitions.reconstruct import ReconstructableJob, ReconstructableRepository
 from typer.testing import CliRunner
 
-from adops.application.ports import RunResult, StepReport, StepStatus, WarehouseLocked
+from adops.application.ports import (
+    ResolvedDuckDb,
+    ResolvedWarehouse,
+    RunResult,
+    StepReport,
+    StepStatus,
+    WarehouseLocked,
+)
 from adops.application.run_pipeline import InOrderOrchestrator
-from adops.infrastructure.dagster_server import RELEASE_TAG, build_server_definitions
+from adops.domain.deploy_rerun import settings_marker
+from adops.domain.freshness import AlertedState
+from adops.domain.loader import load_project_settings
+from adops.infrastructure.dagster_server import (
+    DEFAULT_FRESHNESS_INTERVAL_SECONDS,
+    RELEASE_TAG,
+    build_server_definitions,
+)
+from adops.infrastructure.dlt_sync import duckdb_file
+from adops.infrastructure.warehouse_lock import warehouse_lock
 from adops.interface import cli, run_command, server
-from adops.interface.server import ServerConfigError, load_definitions
+from adops.interface.server import (
+    BAD_FRESHNESS_INTERVAL,
+    FRESHNESS_INTERVAL_VARIABLE,
+    WAREHOUSE_BUSY,
+    ServerConfigError,
+    load_definitions,
+)
 
 runner = CliRunner()
 
@@ -42,13 +68,14 @@ def environ(project: Path, environment: str = "stage") -> dict[str, str]:
 def captured(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
     calls: dict[str, object] = {}
 
-    def capture(pipelines, time_zone, run, on_failure, *, release):
+    def capture(pipelines, time_zone, run, on_failure, *, release, **freshness):
         calls.update(
             pipelines=pipelines,
             time_zone=time_zone,
             run=run,
             on_failure=on_failure,
             release=release,
+            **freshness,
         )
         return Definitions()
 
@@ -409,7 +436,9 @@ class ReleaseServer:
         self.reads: list[dict[str, object]] = []
         self.switch_to: str | None = None
 
-    def run_pipeline(self, pipeline_text, settings_text, *args, records, deploy) -> RunResult:
+    def run_pipeline(
+        self, pipeline_text, settings_text, *args, records, deploy, load_history
+    ) -> RunResult:
         env, transform, fingerprinting = args[1], args[6], args[8]
         dbt = fingerprinting.files.read_tree("dbt")
         self.reads.append(
@@ -494,3 +523,252 @@ def test_a_run_worker_started_after_the_switch_reads_the_new_release(release_ser
     ]
     assert first[RELEASE_TAG] == str(release_server.folders["A"])
     assert second[RELEASE_TAG] == str(release_server.folders["B"])
+
+
+CUSTOMERS_MODE = "        mode: full_refresh\n"
+LONG_AGO = datetime(2026, 1, 1, tzinfo=UTC)
+STAGE_POSTGRES = """  stage:
+    warehouse:
+      type: postgres
+      host: localhost
+      port: 15433
+      database: warehouse_stage
+      user: warehouse
+      password_env: WAREHOUSE_PASSWORD
+"""
+STAGE_DUCKDB = """  stage:
+    warehouse:
+      type: duckdb
+      path: .adops/warehouse_stage.duckdb
+"""
+
+
+@dataclass
+class FakeFreshnessStore:
+    """Plays WarehouseFreshnessStore: Last Loaded times and Alerted States in memory."""
+
+    states: dict[tuple[str, str], AlertedState] = field(default_factory=dict)
+    error: Exception | None = None
+    calls: list[str] = field(default_factory=list)
+    built: list[tuple[str, str]] = field(default_factory=list)
+
+    def build(
+        self, project: Path, kind: str, warehouse: ResolvedWarehouse, *, environment: str
+    ) -> "FakeFreshnessStore":
+        self.built.append((kind, environment))
+        return self
+
+    def last_loaded(self, pipeline: str, tables: Collection[str]) -> Mapping[str, datetime]:
+        self.calls.append("last_loaded")
+        return {}
+
+    def load(self, pipeline: str) -> Mapping[str, AlertedState]:
+        self.calls.append("load")
+        if self.error is not None:
+            raise self.error
+        return {table: state for (owner, table), state in self.states.items() if owner == pipeline}
+
+    def save(self, state: AlertedState) -> None:
+        self.calls.append("save")
+        self.states[(state.pipeline, state.table)] = state
+
+    def forget(self, pipeline: str, tables: Collection[str]) -> None:
+        self.calls.append("forget")
+
+
+@pytest.fixture
+def stale_limited(project: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    pipeline = project / "pipelines" / "shop_sync.yaml"
+    text = pipeline.read_text()
+    assert text.count(CUSTOMERS_MODE) == 1
+    pipeline.write_text(text.replace(CUSTOMERS_MODE, CUSTOMERS_MODE + "        stale_after: 1h\n"))
+    monkeypatch.delenv(WEBHOOK_VARIABLE, raising=False)
+    monkeypatch.delenv(FRESHNESS_INTERVAL_VARIABLE, raising=False)
+    return project
+
+
+@pytest.fixture
+def store(monkeypatch: pytest.MonkeyPatch) -> FakeFreshnessStore:
+    fake = FakeFreshnessStore()
+    monkeypatch.setattr(server, "WarehouseFreshnessStore", fake.build)
+    return fake
+
+
+def checker(project: Path, captured: dict[str, object], environment: str = "stage"):
+    load_definitions(environ(project, environment))
+    check = captured["check_freshness"]
+    assert callable(check)
+    return check
+
+
+def stale_customers(store: FakeFreshnessStore) -> None:
+    store.states[("shop_sync", "customers")] = AlertedState("shop_sync", "customers", LONG_AGO)
+
+
+def use_duckdb_stage(project: Path) -> ResolvedDuckDb:
+    settings = project / "adops.yaml"
+    text = settings.read_text()
+    assert text.count(STAGE_POSTGRES) == 1
+    settings.write_text(text.replace(STAGE_POSTGRES, STAGE_DUCKDB))
+    return ResolvedDuckDb(".adops/warehouse_stage.duckdb")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, DEFAULT_FRESHNESS_INTERVAL_SECONDS),
+        ("", DEFAULT_FRESHNESS_INTERVAL_SECONDS),
+        ("10", 10),
+    ],
+)
+def test_the_freshness_interval_comes_from_its_variable(project, captured, value, expected):
+    values = environ(project)
+    if value is not None:
+        values[FRESHNESS_INTERVAL_VARIABLE] = value
+
+    load_definitions(values)
+
+    assert captured["freshness_interval_seconds"] == expected
+    assert DEFAULT_FRESHNESS_INTERVAL_SECONDS == 60
+
+
+@pytest.mark.parametrize("value", ["0", "abc", "-5", "1.5"])
+def test_a_bad_freshness_interval_is_refused(project, value):
+    values = {**environ(project), FRESHNESS_INTERVAL_VARIABLE: value}
+
+    with pytest.raises(ServerConfigError) as raised:
+        load_definitions(values)
+
+    assert str(raised.value) == BAD_FRESHNESS_INTERVAL
+
+
+def test_the_freshness_interval_leaves_the_settings_marker_unchanged(project, monkeypatch):
+    settings = load_project_settings((project / "adops.yaml").read_text())
+    monkeypatch.delenv(FRESHNESS_INTERVAL_VARIABLE, raising=False)
+    without = settings_marker(settings, "stage")
+    monkeypatch.setenv(FRESHNESS_INTERVAL_VARIABLE, "10")
+
+    assert settings_marker(settings, "stage") == without
+
+
+@pytest.mark.parametrize("environment", ["stage", "prod"])
+def test_stage_and_prod_servers_get_a_freshness_sensor(stale_limited, environment):
+    definitions = load_definitions(environ(stale_limited, environment))
+
+    sensor = definitions.get_repository_def().get_sensor_def("adops_freshness_check")
+    assert sensor.minimum_interval_seconds == DEFAULT_FRESHNESS_INTERVAL_SECONDS
+    Definitions.validate_loadable(definitions)
+
+
+@pytest.mark.usefixtures("secrets_set")
+def test_a_stale_table_posts_one_stale_alert_without_a_lock_on_postgres(
+    stale_limited, captured, store, locks, monkeypatch, webhook
+):
+    monkeypatch.setattr(server, "build_warehouse_lock", locks.build)
+    stale_customers(store)
+    check = checker(stale_limited, captured)
+    monkeypatch.setenv(WEBHOOK_VARIABLE, webhook.url(TOKEN_PATH))
+
+    assert check() is None
+
+    [(path, _, body)] = webhook.requests
+    assert path == TOKEN_PATH
+    sent = json.loads(body)
+    assert sent["text"] == (
+        "Pipeline shop_sync table customers in Environment stage is stale: "
+        "never Loaded, Stale Limit 1h"
+    )
+    assert SENTINEL not in body.decode()
+    assert store.states[("shop_sync", "customers")].alerted_at is not None
+    assert store.built == [("postgres", "stage")]
+    assert locks.timeouts == []
+    assert locks.events == []
+
+
+@pytest.mark.usefixtures("secrets_set")
+def test_without_a_webhook_a_tick_sends_nothing_but_records_first_seen(
+    stale_limited, captured, store, webhook
+):
+    check = checker(stale_limited, captured)
+
+    assert check() is None
+
+    assert webhook.requests == []
+    assert store.states[("shop_sync", "customers")].alerted_at is None
+
+
+@pytest.mark.usefixtures("secrets_set")
+def test_the_webhook_and_secrets_are_read_on_each_tick(
+    stale_limited, captured, store, monkeypatch, webhook
+):
+    stale_customers(store)
+    monkeypatch.delenv("WAREHOUSE_PASSWORD")
+    check = checker(stale_limited, captured)
+    assert check() == "freshness check failed (MissingSecretError)"
+
+    monkeypatch.setenv("WAREHOUSE_PASSWORD", SENTINEL)
+    (stale_limited / ".env").write_text(f"{WEBHOOK_VARIABLE}={webhook.url()}\n")
+
+    assert check() is None
+    assert len(webhook.requests) == 1
+
+
+@pytest.mark.usefixtures("secrets_set")
+def test_a_failing_webhook_becomes_a_problem_line_naming_the_table(
+    stale_limited, captured, store, monkeypatch, webhook
+):
+    stale_customers(store)
+    webhook.status = 500
+    monkeypatch.setenv(WEBHOOK_VARIABLE, webhook.url(TOKEN_PATH))
+
+    line = checker(stale_limited, captured)()
+
+    assert line == "freshness of shop_sync.customers: alert could not be sent (HTTPError)"
+    assert store.states[("shop_sync", "customers")].alerted_at is None
+
+
+@pytest.mark.usefixtures("secrets_set")
+def test_a_broken_warehouse_becomes_a_type_only_line(stale_limited, captured, store):
+    store.error = RuntimeError(f"postgresql://warehouse:{SENTINEL}@localhost/warehouse_stage")
+
+    line = checker(stale_limited, captured)()
+
+    assert line == "freshness check failed (RuntimeError)"
+    assert SENTINEL not in line
+
+
+def test_a_duckdb_tick_skips_while_a_run_holds_the_warehouse_lock(stale_limited, captured, store):
+    warehouse = use_duckdb_stage(stale_limited)
+    check = checker(stale_limited, captured)
+
+    with warehouse_lock(warehouse, stale_limited, "stage", timeout=0):
+        assert check() == WAREHOUSE_BUSY
+
+    assert store.calls == []
+    assert store.built == [("duckdb", "stage")]
+
+
+def test_a_duckdb_tick_tries_the_lock_once_and_closes_duckdb_before_release(
+    stale_limited, captured, monkeypatch
+):
+    warehouse = use_duckdb_stage(stale_limited)
+    timeouts: list[float] = []
+    real_lock = run_command.build_warehouse_lock
+
+    def spy(
+        warehouse: ResolvedWarehouse, project: Path, environment: str, timeout: float
+    ) -> AbstractContextManager[None]:
+        timeouts.append(timeout)
+        return real_lock(warehouse, project, environment, timeout)
+
+    monkeypatch.setattr(server, "build_warehouse_lock", spy)
+    check: Callable[[], str | None] = checker(stale_limited, captured)
+
+    assert check() is None
+
+    assert timeouts == [0]
+    with duckdb.connect(str(duckdb_file(stale_limited, warehouse.path))) as connection:
+        rows = connection.execute(
+            "SELECT pipeline, table_name, alerted_at FROM adops._adops_freshness_state"
+        ).fetchall()
+    assert rows == [("shop_sync", "customers", None)]

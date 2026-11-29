@@ -6,24 +6,41 @@ environment variable.
 
 import os
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 
 from adops.application.alerts import failure_alert, notify_failure
-from adops.application.ports import RunResult, StepReport, StepStatus
+from adops.application.freshness_check import check_freshness
+from adops.application.ports import (
+    ResolvedDuckDb,
+    RunResult,
+    StepReport,
+    StepStatus,
+    WarehouseLocked,
+)
 from adops.application.run_pipeline import InOrderOrchestrator
+from adops.domain.environment import Environment
 from adops.domain.loader import load_pipeline, load_project_settings
 from adops.domain.pipeline import Pipeline
 from adops.domain.schedule import runs_on_schedule
 from adops.domain.secret_reference import SecretReference
-from adops.infrastructure.dagster_server import Definitions, build_server_definitions
+from adops.infrastructure.dagster_server import (
+    DEFAULT_FRESHNESS_INTERVAL_SECONDS,
+    Definitions,
+    build_server_definitions,
+)
+from adops.infrastructure.freshness_state_store import WarehouseFreshnessStore
 from adops.infrastructure.webhook_alerts import WebhookAlertSender
 from adops.interface.run_command import (
     RUN_ERRORS,
+    build_clock,
+    build_warehouse_lock,
     error_lines,
     pipeline_files,
     project_env,
     read_settings,
+    resolve_environment_warehouse,
     run_in_environment,
 )
 from adops.interface.validate_command import validate_project
@@ -34,6 +51,11 @@ NOT_SCHEDULED = (
     "ADOPS_ENVIRONMENT must be stage or prod; got an Environment that cannot run on a Schedule"
 )
 ALERTS_OFF = "alerts are off: no webhook URL is set"
+FRESHNESS_INTERVAL_VARIABLE = "ADOPS_FRESHNESS_CHECK_SECONDS"
+BAD_FRESHNESS_INTERVAL = (
+    f"{FRESHNESS_INTERVAL_VARIABLE} must be a whole number of seconds, 1 or more"
+)
+WAREHOUSE_BUSY = "skipped: a run holds the Warehouse lock"
 
 
 class ServerConfigError(Exception):
@@ -53,6 +75,7 @@ def load_definitions(environ: Mapping[str, str]) -> Definitions:
         raise ServerConfigError(
             f"{ENVIRONMENT_VARIABLE}: Environment {environment} is not in adops.yaml"
         )
+    interval = _freshness_interval(environ)
     pipelines = _pipelines(project)
     first_steps = {name: pipeline.steps[0].name for name, pipeline in pipelines.items()}
     return build_server_definitions(
@@ -61,7 +84,22 @@ def load_definitions(environ: Mapping[str, str]) -> Definitions:
         _runner(project, environment, first_steps),
         _on_failure(project, settings.alert_webhook_env),
         release=str(project),
+        check_freshness=_freshness_checker(
+            project,
+            environment,
+            settings.environments[environment],
+            [pipeline for pipeline in pipelines.values() if pipeline.schedule is not None],
+            settings.alert_webhook_env,
+        ),
+        freshness_interval_seconds=interval,
     )
+
+
+def _freshness_interval(environ: Mapping[str, str]) -> int:
+    value = environ.get(FRESHNESS_INTERVAL_VARIABLE) or str(DEFAULT_FRESHNESS_INTERVAL_SECONDS)
+    if not value.isdigit() or int(value) < 1:
+        raise ServerConfigError(BAD_FRESHNESS_INTERVAL)
+    return int(value)
 
 
 def _pipelines(project: Path) -> dict[str, Pipeline]:
@@ -107,6 +145,57 @@ def _on_failure(project: Path, webhook: SecretReference | None) -> Callable[[Run
             print(problem, file=sys.stderr)
 
     return report_and_alert
+
+
+def _freshness_checker(
+    project: Path,
+    environment: str,
+    settings: Environment,
+    pipelines: Sequence[Pipeline],
+    webhook: SecretReference | None,
+) -> Callable[[], str | None]:
+    def check() -> str | None:
+        try:
+            problems = _check_freshness_once(project, environment, settings, pipelines, webhook)
+        except WarehouseLocked:
+            return WAREHOUSE_BUSY
+        except Exception as error:
+            # Only the type: store, driver and webhook errors may hold the DSN or the URL.
+            return f"freshness check failed ({type(error).__name__})"
+        return "\n".join(problems) or None
+
+    return check
+
+
+def _check_freshness_once(
+    project: Path,
+    environment: str,
+    settings: Environment,
+    pipelines: Sequence[Pipeline],
+    webhook: SecretReference | None,
+) -> list[str]:
+    # Read on each tick, so a secret or webhook URL changed in .env applies without a reload.
+    env = project_env(project)
+    warehouse = resolve_environment_warehouse(settings, env)
+    url = env.get(webhook.name) if webhook is not None else None
+    store = WarehouseFreshnessStore(
+        project, settings.warehouse.type, warehouse, environment=environment
+    )
+    # DuckDB allows one process at a time, so a tick never waits for a run: it tries once.
+    lock: AbstractContextManager[None] = (
+        build_warehouse_lock(warehouse, project, environment, timeout=0)
+        if isinstance(warehouse, ResolvedDuckDb)
+        else nullcontext()
+    )
+    with lock:
+        return check_freshness(
+            pipelines,
+            environment,
+            store,
+            store,
+            WebhookAlertSender(url) if url else None,
+            build_clock(),
+        )
 
 
 def print_failure(result: RunResult) -> None:

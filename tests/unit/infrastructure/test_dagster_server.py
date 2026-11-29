@@ -7,13 +7,17 @@ from dagster import (
     DagsterInstance,
     DagsterRunStatus,
     DefaultScheduleStatus,
+    DefaultSensorStatus,
     Definitions,
     JobDefinition,
     RunsFilter,
     ScheduleDefinition,
+    SensorDefinition,
     build_schedule_context,
+    build_sensor_context,
     in_process_executor,
 )
+from dagster._core.definitions.sensor_definition import SensorExecutionData
 from dagster._core.remote_origin import (
     InProcessCodeLocationOrigin,
     RemoteJobOrigin,
@@ -29,6 +33,9 @@ from adops.application.alerts import notify_stale_run
 from adops.application.ports import RunResult, StepReport, StepStatus
 from adops.domain.schedule import WEEKDAYS, Schedule
 from adops.infrastructure.dagster_server import (
+    DEFAULT_FRESHNESS_INTERVAL_SECONDS,
+    FRESHNESS_SENSOR,
+    NOTHING_TO_REPORT,
     RELEASE_TAG,
     STALE_RUN_FAILURE,
     build_server_definitions,
@@ -462,3 +469,95 @@ def test_no_secret_reaches_dagster_storage_or_the_line_after_a_sweep(tmp_path: P
     assert files
     assert all(SECRET.encode() not in content for content in files)
     assert all(b"hooks.example" not in content for content in files)
+
+
+def freshness_definitions(check: Callable[[], str | None] | None, **interval: int) -> Definitions:
+    return build_server_definitions(
+        [("orders", Schedule.parse("daily at 02:00"))],
+        "Europe/Berlin",
+        run=Server(passed()).run,
+        on_failure=lambda _: None,
+        release=RELEASE,
+        check_freshness=check,
+        **interval,
+    )
+
+
+def freshness_sensor(check: Callable[[], str | None]) -> SensorDefinition:
+    return freshness_definitions(check).get_repository_def().get_sensor_def(FRESHNESS_SENSOR)
+
+
+def freshness_tick(check: Callable[[], str | None]) -> SensorExecutionData:
+    return freshness_sensor(check).evaluate_tick(build_sensor_context())
+
+
+def test_without_a_freshness_check_there_is_no_sensor():
+    assert list(freshness_definitions(None).sensors or []) == []
+    assert list(two_pipelines().sensors or []) == []
+
+
+@pytest.mark.parametrize(
+    ("interval", "expected"),
+    [({}, DEFAULT_FRESHNESS_INTERVAL_SECONDS), ({"freshness_interval_seconds": 10}, 10)],
+)
+def test_the_freshness_sensor_starts_running_at_its_interval(interval, expected):
+    sensor = freshness_definitions(lambda: None, **interval).get_repository_def().get_sensor_def(
+        FRESHNESS_SENSOR
+    )
+    assert sensor.default_status == DefaultSensorStatus.RUNNING
+    assert sensor.minimum_interval_seconds == expected
+    assert DEFAULT_FRESHNESS_INTERVAL_SECONDS == 60
+    assert sensor.targets == []
+
+
+def test_definitions_with_the_jobless_freshness_sensor_load():
+    definitions = freshness_definitions(lambda: None)
+
+    Definitions.validate_loadable(definitions)
+    repository = definitions.get_repository_def()
+    assert repository.get_sensor_def(FRESHNESS_SENSOR).name == FRESHNESS_SENSOR
+    assert [job.name for job in repository.get_all_jobs()] == ["orders"]
+    assert repository.get_schedule_def("orders_schedule").job_name == "orders"
+
+
+def test_a_tick_reports_the_checkers_text():
+    data = freshness_tick(lambda: "freshness of orders.orders: alert could not be sent (URLError)")
+
+    assert data.run_requests == []
+    assert data.skip_message == "freshness of orders.orders: alert could not be sent (URLError)"
+
+
+def test_a_tick_with_nothing_to_report_still_says_it_checked():
+    calls: list[str] = []
+
+    def check() -> None:
+        calls.append("checked")
+
+    data = freshness_tick(check)
+
+    assert data.skip_message == NOTHING_TO_REPORT
+    assert calls == ["checked"]
+
+
+def test_a_raising_checker_becomes_a_type_only_line():
+    def check() -> str:
+        raise RuntimeError("postgresql://user:pw@host/warehouse")
+
+    data = freshness_tick(check)
+
+    assert data.skip_message == "freshness check failed (RuntimeError)"
+    assert "pw" not in data.skip_message
+    assert "postgresql" not in data.skip_message
+
+
+def test_the_checker_runs_on_every_tick_not_at_load():
+    calls: list[int] = []
+
+    def check() -> None:
+        calls.append(1)
+
+    sensor = freshness_sensor(check)
+    assert calls == []
+    sensor.evaluate_tick(build_sensor_context())
+    sensor.evaluate_tick(build_sensor_context())
+    assert calls == [1, 1]

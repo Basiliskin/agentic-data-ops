@@ -11,7 +11,9 @@ import pytest
 from typer.testing import CliRunner
 
 from adops.application.ports import (
+    LOADED,
     Clock,
+    LoadRecord,
     Orchestrator,
     ResolvedConnection,
     ResolvedDuckDb,
@@ -54,6 +56,7 @@ from adops.infrastructure.dbt_transform import (
 )
 from adops.infrastructure.deploy_state_store import WarehouseDeployStateStore
 from adops.infrastructure.dlt_sync import DltSync
+from adops.infrastructure.load_history_store import LOAD_HISTORY_TABLE, WarehouseLoadHistoryStore
 from adops.infrastructure.postgres_reverse_sync import PostgresReverseSync
 from adops.infrastructure.schema_snapshot_store import WarehouseSnapshotStore
 from adops.infrastructure.step_fingerprint_store import ProjectTree, WarehouseFingerprintStore
@@ -67,6 +70,7 @@ REAL_BUILD_SNAPSHOT_STORE = run_command.build_snapshot_store
 REAL_BUILD_FINGERPRINT_STORE = run_command.build_fingerprint_store
 REAL_BUILD_WAREHOUSE_LOCK = run_command.build_warehouse_lock
 REAL_BUILD_DEPLOY_STATE_STORE = run_command.build_deploy_state_store
+REAL_BUILD_LOAD_HISTORY_STORE = run_command.build_load_history_store
 DEFAULT_LAYOUT = SchemaLayout.default()
 
 SENTINEL = "s3cr3t-run-command-sentinel"
@@ -236,6 +240,39 @@ def fingerprint_store(monkeypatch):
         return store
 
     monkeypatch.setattr(run_command, "build_fingerprint_store", build)
+    return store
+
+
+@dataclass
+class InMemoryLoadHistory:
+    records: list[LoadRecord] = field(default_factory=list)
+    built_for: list[tuple[str, str, ResolvedWarehouse]] = field(default_factory=list)
+    error: Exception | None = None
+    locks: object | None = None
+
+    def mark(self, event: str) -> None:
+        if self.locks is not None:
+            self.locks.mark(event)
+
+    def record(self, records) -> None:
+        self.mark("record loads")
+        if self.error is not None:
+            raise self.error
+        self.records += records
+
+
+@pytest.fixture(autouse=True)
+def load_history(monkeypatch):
+    store = InMemoryLoadHistory()
+
+    def build(
+        project_dir: Path, environment: str, kind: str, warehouse: ResolvedWarehouse
+    ) -> InMemoryLoadHistory:
+        store.mark("build load history")
+        store.built_for.append((environment, kind, warehouse))
+        return store
+
+    monkeypatch.setattr(run_command, "build_load_history_store", build)
     return store
 
 
@@ -2447,3 +2484,149 @@ def test_the_deploy_state_store_lives_in_the_environments_warehouse(tmp_path):
     assert isinstance(store, WarehouseDeployStateStore)
     assert vars(store)["_pipelines_dir"] == tmp_path / ".adops" / "dlt" / "prod"
     assert vars(store)["_warehouse"] == warehouse
+
+
+LOAD_RECORD_PROBLEM = "load records could not be saved (WarehouseUnreachable)"
+
+
+def load_shapes(history: InMemoryLoadHistory) -> list[tuple[str, str | None, str, int | None]]:
+    return [(r.step, r.table, r.outcome, r.rows_loaded) for r in history.records]
+
+
+def test_a_stage_run_records_its_loads_in_the_stage_warehouse(
+    project, branch_project, load_history
+):
+    result = invoke(project, "--env", "stage")
+
+    assert result.exit_code == 0, result.output
+    assert load_history.built_for == [("stage", "postgres", STAGE_WAREHOUSE)]
+    assert load_shapes(load_history) == [
+        ("sync_shop", "customers", LOADED, 20),
+        ("sync_shop", "orders", LOADED, 2),
+        ("transform_shop", None, "passed", None),
+        ("push_stats", None, "passed", None),
+    ]
+    assert {r.environment for r in load_history.records} == {"stage"}
+    assert LOAD_RECORD_PROBLEM not in result.output
+
+
+def test_a_dev_load_records_nothing(project, branch_project, load_history):
+    result = invoke(project)
+
+    assert result.exit_code == 0, result.output
+    assert load_history.records == []
+
+
+def test_a_branch_run_never_builds_a_load_history_store(
+    project, branch_project, fingerprint_store, load_history
+):
+    stage_ran(project, fingerprint_store, BRANCH_PIPELINE)
+    edit_model(project)
+
+    result = invoke(project, "--branch", "feat")
+
+    assert result.exit_code == 0, result.output
+    assert load_history.built_for == [] and load_history.records == []
+
+
+@pytest.mark.usefixtures("sync")
+def test_load_records_are_built_and_written_inside_the_warehouse_lock(
+    stage_project, lock, marking, load_history
+):
+    load_history.locks = lock
+
+    result = invoke(stage_project, "--env", "stage")
+
+    assert result.exit_code == 0, result.output
+    assert lock.events == [
+        ("enter", "stage"),
+        ("build load history",),
+        ("work",),
+        ("record loads",),
+        ("exit", "stage"),
+    ]
+
+
+def test_a_load_history_failure_changes_no_step_and_logs_one_type_only_line(
+    project, branch_project, load_history
+):
+    working = invoke(project, "--env", "stage")
+    load_history.error = WarehouseUnreachable(f"postgresql://w:{STAGE_SECRET}@stage-warehouse/w")
+
+    failing = invoke(project, "--env", "stage")
+
+    assert failing.exit_code == working.exit_code == 0
+    assert step_lines(failing) == step_lines(working)
+    assert LOAD_RECORD_PROBLEM in failing.output.splitlines()
+    assert failing.output.replace(LOAD_RECORD_PROBLEM + "\n", "") == working.output
+    assert_no_secret(failing)
+    assert failing.output in run_log_texts(project, "stage")
+
+
+def test_a_load_history_failure_leaves_a_failed_run_failed(
+    project, branch_project, sync, load_history
+):
+    sync.sync_error = RuntimeError("down")
+    load_history.error = WarehouseUnreachable()
+
+    result = invoke(project, "--env", "stage")
+
+    assert result.exit_code == 1
+    assert LOAD_RECORD_PROBLEM in result.output.splitlines()
+    assert result.output.splitlines()[-1] == "Pipeline shop_sync failed in Environment stage."
+
+
+def test_the_load_history_store_lives_in_the_environments_warehouse(tmp_path):
+    warehouse = ResolvedDuckDb(path=tmp_path / "prod.duckdb")
+
+    store = REAL_BUILD_LOAD_HISTORY_STORE(tmp_path, "prod", "duckdb", warehouse)
+
+    assert isinstance(store, WarehouseLoadHistoryStore)
+    assert vars(store)["_pipelines_dir"] == tmp_path / ".adops" / "dlt" / "prod"
+    assert vars(store)["_warehouse"] == warehouse
+
+
+SELECT_LOADS = (
+    f"SELECT step, table_name, outcome, rows_loaded, started_at IS NOT NULL, "
+    f"finished_at >= started_at FROM adops.{LOAD_HISTORY_TABLE}"
+)
+
+
+def test_a_stage_run_on_duckdb_leaves_its_load_records_in_the_warehouse(
+    project, duckdb_project, monkeypatch
+):
+    duckdb_project("stage.duckdb")
+    settings = (project / "adops.yaml").read_text()
+    stage = settings.split("environments:\n")[1].replace("  dev:", "  stage:")
+    (project / "adops.yaml").write_text(settings + stage)
+    monkeypatch.setattr(run_command, "build_load_history_store", REAL_BUILD_LOAD_HISTORY_STORE)
+
+    result = invoke(project, "--env", "stage")
+
+    assert result.exit_code == 0, result.output
+    with duckdb.connect(str(project / "stage.duckdb"), read_only=True) as connection:
+        rows = connection.execute(SELECT_LOADS).fetchall()
+    assert rows == [("sync_shop", "customers", LOADED, 3, True, True)]
+
+
+@pytest.mark.usefixtures("orchestrator")
+def test_a_stage_run_on_postgres_leaves_its_load_records_in_the_warehouse(
+    project, sync, postgres_warehouse, monkeypatch
+):
+    warehouse = postgres_warehouse.connection
+    (project / "adops.yaml").write_text(
+        SETTINGS.replace("  dev:", "  stage:")
+        .replace("host: localhost, port: 5433", f"host: {warehouse.host}, port: {warehouse.port}")
+        .replace("database: w, user: w", f"database: {warehouse.database}, user: {warehouse.user}")
+        + SETTINGS.split("environments:\n")[1]
+    )
+    monkeypatch.setenv("ADOPS_TEST_WAREHOUSE_PASSWORD", warehouse.password)
+    monkeypatch.setattr(run_command, "build_load_history_store", REAL_BUILD_LOAD_HISTORY_STORE)
+
+    result = invoke(project, "--env", "stage")
+
+    assert result.exit_code == 0, result.output
+    assert sorted(postgres_warehouse.rows(SELECT_LOADS)) == [
+        ("sync_shop", "customers", LOADED, 20, True, True),
+        ("sync_shop", "orders", LOADED, 2, True, True),
+    ]

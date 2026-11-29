@@ -8,19 +8,19 @@
 - 2026-11-17 | horizon 1 | How do Branch Environment schemas line up with dlt datasets and dbt --defer --state, and where does stage dbt state live? — resolved by decision 2026-11-19
 - 2026-11-17 | horizon 1 | How can PR workflows reach the stage Warehouse without exposing secrets to forked PRs? — resolved by decision 2026-11-21
 - 2026-11-17 | horizon 1 | Which engine performs Reverse Sync into Postgres, how is the Preview diff computed without writing, and what are delete semantics? — resolved by decision 2026-11-19
-- 2026-11-17 | horizon 1 | Does the single adops.yaml Environment model hold up for stage/prod deployments and generated Branch Environments?
+- 2026-11-17 | horizon 1 | Does the single adops.yaml Environment model hold up for stage/prod deployments and generated Branch Environments? — resolved (settled by later horizons; MAP 2026-11-28 housekeeping)
 - 2026-11-17 | horizon 1 | How long and how stable is the Docker E2E job on GitHub Actions as Steps are added?
-- 2026-11-18 | horizon 2 | Do the planned horizon-2 names hold after execute (SchemaSnapshotStore, Clock, PlannedStep closures, CheckResult.check: str)?
-- 2026-11-18 | horizon 2 | How do you tell a dbt crash from a test failure in the dbtRunner result, and is `failures` ever null?
-- 2026-11-18 | horizon 2 | Is dbtRunner safe to call several times in one process and inside an in-process Dagster op?
-- 2026-11-18 | horizon 2 | Which dbt outputs (logs, compiled SQL, run_results messages, exception text) echo profile values or the host?
+- 2026-11-18 | horizon 2 | Do the planned horizon-2 names hold after execute (SchemaSnapshotStore, Clock, PlannedStep closures, CheckResult.check: str)? — resolved (settled by later horizons; MAP 2026-11-28 housekeeping)
+- 2026-11-18 | horizon 2 | How do you tell a dbt crash from a test failure in the dbtRunner result, and is `failures` ever null? — resolved (settled by later horizons; MAP 2026-11-28 housekeeping)
+- 2026-11-18 | horizon 2 | Is dbtRunner safe to call several times in one process and inside an in-process Dagster op? — resolved (settled by later horizons; MAP 2026-11-28 housekeeping)
+- 2026-11-18 | horizon 2 | Which dbt outputs (logs, compiled SQL, run_results messages, exception text) echo profile values or the host? — resolved (settled by later horizons; MAP 2026-11-28 housekeeping)
 - 2026-11-18 | horizon 2 | Does DuckDB's single-writer lock break when dlt, the snapshot store and dbt-duckdb open the same file in one run? — resolved by trial 2026-11-28 (promotion.md Recorded trials, DuckDB Server on AWS)
 - 2026-11-18 | horizon 2 | Which dbt-duckdb version does the lock resolve to, and does it pin duckdb against the installed 1.5.6? — resolved by decision 2026-11-18
 - 2026-11-18 | horizon 2 | Will a dbt build plus the failure scenarios fit the 20-minute Docker E2E job?
-- 2026-11-18 | horizon 2 | Do dlt destination connection failures surface a stable exception type to classify as 'Warehouse unreachable'?
-- 2026-11-18 | horizon 2 | Do dlt duckdb type mapping and identifier normalization differ enough from Postgres to break sources.yml, models or declared-Check measurements? — resolved by trial 2026-11-28 (promotion.md Recorded trials, DuckDB Server on AWS)
+- 2026-11-18 | horizon 2 | Do dlt destination connection failures surface a stable exception type to classify as 'Warehouse unreachable'? — resolved (settled by later horizons; MAP 2026-11-28 housekeeping)
+- 2026-11-18 | horizon 2 | Do dlt duckdb type mapping and identifier normalization differ enough from Postgres to break sources.yml, models or declared-Check measurements? — resolved by trial 2026-11-28 — see horizon-02 roadmap.md
 - 2026-11-18 | horizon 2 | Which horizon redacts dlt load-failure output (row values, tracebacks) so a failed load never prints Source data? — resolved by decision 2026-11-18
-- 2026-11-18 | horizon 2 | When a Source column drops NOT NULL, the Warehouse column keeps it and the next load fails with a raw constraint error (row values on Postgres) — relax it automatically, or report it as a Breaking Change?
+- 2026-11-18 | horizon 2 | When a Source column drops NOT NULL, the Warehouse column keeps it and the next load fails with a raw constraint error (row values on Postgres) — relax it automatically, or report it as a Breaking Change? — resolved (settled by later horizons; MAP 2026-11-28 housekeeping)
 - 2026-11-18 | horizon 3 | DbtTransform reports a dbt source test under the source name, not its table; fix _tested_model (e.g. from test_metadata model kwarg) before users write source tests
 - 2026-11-19 | horizon 6 | How does a GitHub-hosted runner reach the stage Warehouse when stage is localhost Postgres or a local DuckDB file? — resolved by decision 2026-11-21; see ADR-0016, ADR-0014 clar.
 - 2026-11-19 | horizon 6 | Does merge→stage run every Pipeline or only changed ones, given stage writes the fingerprints branches compare against? — resolved by decision 2026-11-21
@@ -34,7 +34,7 @@
 - 2026-11-20 | horizon 7 | How does the Server find 'the latest release tag': semver ordering, GitHub Releases, or the newest annotated tag by date? What counts as a release — resolved by decision 2026-11-21; see ADR-0016, ADR-0014 clar.
 - 2026-11-20 | horizon 7 | How does a new version reach the running Dagster code location: reload the code location in place, restart containers, or switch a symlink to a — resolved by decision 2026-11-21; see ADR-0016, ADR-0014 clar.
 - 2026-11-20 | horizon 7 | Which Pipelines count as 'changed' when a version is accepted: a git diff of pipeline and dbt files, or Step Fingerprints compared with stage's saved ones (decided in horizon 6 — resolved by decision 2026-11-21
-- 2026-11-20 | horizon 7 | Do runs started right after a version is accepted share the single run slot and queue behind scheduled runs, and does a Pipeline with no Schedule run only at that moment?
+- 2026-11-20 | horizon 7 | Do runs started right after a version is accepted share the single run slot and queue behind scheduled runs, and does a Pipeline with no Schedule run only at that moment? — resolved by decision 2026-11-29 (freshness: stale_after refused without a Schedule; deploy runs every no-Schedule Pipeline, ADR-0014)
 - 2026-11-20 | horizon 7 | In horizon 8, does the bind-mounted folder from horizon 7 stay supported (dev/demo) next to Git-pull mode, or does Git-pull replace it on stage/prod? — resolved by decision 2026-11-21; see ADR-0016, ADR-0014 clar.
 - 2026-11-20 | horizon 7 | How often does the Server poll Git, and who sets that? A Dagster sensor/schedule inside the daemon, or a separate loop/container? — resolved by decision 2026-11-21; see ADR-0016, ADR-0014 clar.
 - 2026-11-21 | horizon 7 | If the Server dies mid-run, the run stays STARTED (server/dagster.yaml has no run_monitoring), so the skip-overlap rule skips every tick. Enable run monitoring, or clear stale — resolved by decision 2026-11-22
@@ -66,5 +66,6 @@
 - 2026-11-27 | horizon 17 | Does a deploy need a new store for 'new accepted-change record'? The Warehouse may already be enough: schema_snapshot_store.py and accept_schema.py hold — resolved by decision 2026-11-27 (Deploy State table)
 - 2026-11-27 | horizon 17 | What should count as 'any adops.yaml change'? A raw-bytes hash would rerun everything on whitespace or comment edits. A canonical hash of the parsed settings — resolved by decision 2026-11-27 (Settings Marker)
 - 2026-11-27 | horizon 17 | What happens to the deploy's changed-only run when a rerun Step fails partway? Steps before it saved fingerprints, later ones did not. Will the next deploy correctly rerun from — resolved by decision 2026-11-28
-- 2026-11-27 | horizon 17 | When the first deploy after upgrade runs everything in prod, does saving fingerprints there have any side effects on the prod Warehouse adops schema? Examples: new table creation — see horizon-17 roadmap.md
-- 2026-11-27 | horizon 17 | Can a deploy's changed-only run and a scheduled full run of the same Pipeline overlap in a way that leaves fingerprints out of step with data? For example, the scheduled run finishes — see horizon-17 roadmap.md
+- 2026-11-27 | horizon 17 | When the first deploy after upgrade runs everything in prod, does saving fingerprints there have any side effects on the prod Warehouse adops schema? Examples: new table creation — see horizon-17 roadmap.md — resolved (settled by later horizons; MAP 2026-11-28 housekeeping)
+- 2026-11-27 | horizon 17 | Can a deploy's changed-only run and a scheduled full run of the same Pipeline overlap in a way that leaves fingerprints out of step with data? For example, the scheduled run finishes — see horizon-17 roadmap.md — resolved (settled by later horizons; MAP 2026-11-28 housekeeping)
+- 2026-11-29 | horizon 21 | Server cannot load a Project with 2+ Pipelines (duplicate op name run_pipeline in dagster_server._pipeline_job); fixed in 0.3.4 (b0100c2) — resolved

@@ -20,6 +20,7 @@ from demo_project import WAREHOUSE_DATABASES, Demo, connect, dagster_meta, init_
 from dotenv import dotenv_values
 
 import adops
+from adops.application.alerts import TABLE_RECOVERED_MESSAGE, TABLE_STALE_MESSAGE
 from adops.application.run_pipeline import current_fingerprints
 from adops.domain.loader import load_pipeline
 from adops.infrastructure.dagster_server import RELEASE_TAG
@@ -532,3 +533,76 @@ def test_deploy_while_a_run_is_held_keeps_its_release_folder(
     finally:
         took = time.monotonic() - began
         print(f"\nheld-run deploy case [{server.demo.warehouse_kind}] took {took:.0f}s")
+
+
+STALE_TABLE = "customers"
+STALE_AFTER = "2m"
+FRESHNESS_CHECK_SECONDS = 10
+STALE_ALERT_DEADLINE_SECONDS = 200
+RECOVERY_DEADLINE_SECONDS = 180
+
+
+@pytest.fixture
+def stale_limit(server_demo):
+    """2m, not 1m: the normal ~60 s gap between every-minute loads must never pass the limit."""
+    pipeline = server_demo.project / "current" / "pipelines" / f"{PIPELINE}.yaml"
+    table = f"      - name: {STALE_TABLE}\n"
+    limited = pipeline.read_text().replace(table, f"{table}        stale_after: {STALE_AFTER}\n")
+    assert limited != pipeline.read_text()
+    pipeline.write_text(limited)
+    set_env(server_demo.project, ADOPS_FRESHNESS_CHECK_SECONDS=FRESHNESS_CHECK_SECONDS)
+
+
+def received(receiver, message):
+    alerts = [json.loads(body) for body in receiver.bodies]
+    return [alert for alert in alerts if alert.get("message") == message]
+
+
+def wait_for_alert(server, receiver, message, deadline_seconds):
+    deadline = time.monotonic() + deadline_seconds
+    while not (alerts := received(receiver, message)):
+        if time.monotonic() > deadline:
+            pytest.fail(
+                f"no alert '{message}' within {deadline_seconds}s; bodies: {receiver.bodies}\n"
+                f"dagster_daemon log tail:\n{server.daemon_log_tail()}"
+            )
+        time.sleep(POLL_SECONDS)
+    return alerts
+
+
+def set_schedule(server, action):
+    command = [
+        *server.compose, "exec", "-T", SERVER_SERVICES[0],
+        "dagster", "schedule", action, SCHEDULE, "-w", "/project/server/workspace.yaml",
+    ]  # fmt: skip
+    subprocess.run(command, cwd=server.demo.project, check=True, capture_output=True)
+
+
+@pytest.mark.parametrize("demo", ["postgres"], indirect=True)
+def test_paused_schedule_sends_one_stale_alert_then_a_recovery_notice(
+    alert_receiver, stale_limit, server
+):
+    began = time.monotonic()
+    try:
+        wait_for_scheduled_success(server)
+        assert received(alert_receiver, TABLE_STALE_MESSAGE) == []
+        set_schedule(server, "stop")
+
+        [stale] = wait_for_alert(
+            server, alert_receiver, TABLE_STALE_MESSAGE, STALE_ALERT_DEADLINE_SECONDS
+        )
+        set_schedule(server, "start")
+        [recovered] = wait_for_alert(
+            server, alert_receiver, TABLE_RECOVERED_MESSAGE, RECOVERY_DEADLINE_SECONDS
+        )
+
+        assert len(received(alert_receiver, TABLE_STALE_MESSAGE)) == 1
+        for alert in (stale, recovered):
+            assert (alert["pipeline"], alert["table"]) == (PIPELINE, STALE_TABLE)
+            assert (alert["environment"], alert["stale_limit"]) == ("stage", STALE_AFTER)
+        assert stale["last_loaded"] is not None
+        assert recovered["last_loaded"] > stale["last_loaded"]
+        assert f"table {STALE_TABLE} in Environment stage is stale" in stale["text"]
+    finally:
+        took = time.monotonic() - began
+        print(f"\nfreshness case [{server.demo.warehouse_kind}] took {took:.0f}s")

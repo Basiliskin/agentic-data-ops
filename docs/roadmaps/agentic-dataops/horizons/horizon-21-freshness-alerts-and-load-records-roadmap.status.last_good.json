@@ -1,0 +1,251 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-21-freshness-alerts-and-load-records-roadmap.json",
+  "roadmapTask": "freshness alerts: each table declares how stale it may get; the Server alerts when a table hasn't loaded in time (including a Schedule that stopped or was paused) and sends a recovery notice; record per-run load time and row counts so the later OpenTelemetry work can export them",
+  "createdAt": "2026-11-29T06:26:25Z",
+  "updatedAt": "2026-11-29T08:50:28Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "stale-limit-on-sync-tables",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-11-29T06:26:25Z",
+      "baseRef": "d669707095e6cc4def71d132d3e5139cdac2c8fd",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/{blockers,decisions,discoveries,state}.md, next-horizon-brief.md (deleted), archive/next-horizon-brief-horizon-18.md, horizons/horizon-21-*. Changed: src/adops/domain/pipeline.py, tests/unit/domain/test_pipeline.py, tests/unit/domain/test_branch_environment.py. SyncTable gains stale_after (Field exclude=True, fullmatch [1-9][0-9]*[mhd], RuleViolation) + stale_limit timedelta; Pipeline validator refuses stale_after without a Schedule at steps[i].tables[j].stale_after; pinned pre-change Sync fingerprint c4d33e50… asserted with stale_after None/1m/2d. branch_environment.py needed no change (Field exclude suffices). Grader note: `stale_after: 6` (YAML int) is refused with pydantic string_type message, not the shape hint. ruff format --check flags 11 pre-existing files (none touched here; not a CI gate).",
+      "unplannedFiles": [],
+      "completedAt": "2026-11-29T06:47:22Z",
+      "gateRun": "ruff check: pass; pytest tests/unit --cov (100% line+branch): pass; pytest tests/e2e -m e2e (14): pass; manual adops validate on demo project: no-schedule exit 1 with message, scheduled exit 0",
+      "gradeResult": {
+        "phaseId": "stale-limit-on-sync-tables",
+        "overallPass": true,
+        "dimensions": [
+          {
+            "dimensionId": "stale-after-parsing",
+            "score": 9,
+            "minScore": 7,
+            "pass": true
+          },
+          {
+            "dimensionId": "schedule-required-refusal",
+            "score": 9,
+            "minScore": 8,
+            "pass": true
+          },
+          {
+            "dimensionId": "fingerprint-unchanged",
+            "score": 10,
+            "minScore": 8,
+            "pass": true,
+            "evidence": "pin reproduced by grader from base d669707; also asserts stale_after absent and skip_checks null"
+          },
+          {
+            "dimensionId": "domain-layer-purity",
+            "score": 10,
+            "minScore": 8,
+            "pass": true,
+            "evidence": "side-by-side test proves freshness Check and stale_after coexist"
+          }
+        ],
+        "summary": "Complete; gap: unquoted int stale_after gets pydantic generic string error, not the 30m/6h/2d hint"
+      }
+    },
+    {
+      "phaseId": "load-records-for-stage-and-prod-runs",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-11-29T06:50:16Z",
+      "baseRef": "d669707095e6cc4def71d132d3e5139cdac2c8fd",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/{blockers,decisions,discoveries,state}.md, next-horizon-brief.md (deleted), archive/, horizons/horizon-21-*, plus phase 1 files src/adops/domain/pipeline.py, tests/unit/domain/test_pipeline.py, tests/unit/domain/test_branch_environment.py. Changed: src/adops/application/{ports,run_pipeline}.py, src/adops/infrastructure/load_history_store.py (new), src/adops/interface/run_command.py, tests/unit/application/{fakes,test_run_pipeline}.py, tests/unit/infrastructure/test_load_history_store.py (new), tests/unit/interface/test_run_command.py; unplanned: postgres fixtures moved from tests/unit/infrastructure/conftest.py (deleted) to tests/unit/conftest.py so interface tests can use a real Postgres Warehouse; test_dagster_orchestrator.py gets the both-orchestrators timing test; test_server.py fake run_pipeline takes the new load_history kwarg. Change: LoadRecord/LoadHistory port + RunResult.problems; TimedStep wraps tasks after _saving_fingerprints (stage/prod only); records built by load_records() from the final RunResult after deploy-state save, uuid4 run id; store failure adds a type-only problem line rendered by result_output; WarehouseLoadHistoryStore lazily creates adops._adops_load_history (TIMESTAMPTZ, BIGINT); run_in_environment passes build_load_history_store(...) inside the lock; branch path passes nothing.",
+      "unplannedFiles": [
+        "tests/unit/conftest.py",
+        "tests/unit/infrastructure/conftest.py",
+        "tests/unit/infrastructure/test_dagster_orchestrator.py",
+        "tests/unit/interface/test_server.py"
+      ],
+      "completedAt": "2026-11-29T07:21:00Z",
+      "gateRun": "ruff check: pass; ADOPS_TEST_POSTGRES_DSN=… pytest tests/unit --cov (2321, 100% line+branch): pass; pytest tests/e2e -m e2e (14): pass",
+      "gradeResult": {
+        "phaseId": "load-records-for-stage-and-prod-runs",
+        "dimensionScores": [
+          {
+            "dimensionId": "record-shape-from-final-result",
+            "score": 10,
+            "pass": true,
+            "evidence": "each shape rule a named test, plus deploy-state save failure carried into stored outcome"
+          },
+          {
+            "dimensionId": "timing-on-both-orchestrators",
+            "score": 10,
+            "pass": true,
+            "evidence": "same Pipeline through Dagster and InOrder gives identical records apart from run_id"
+          },
+          {
+            "dimensionId": "stage-prod-only-and-failure-isolation",
+            "score": 9,
+            "pass": true,
+            "evidence": "dev/branch write nothing; failing store keeps exit code and step lines, adds type-only line via result_output; prod tested only at application level, Run Log check is containment"
+          },
+          {
+            "dimensionId": "warehouse-store-on-both-engines",
+            "score": 9,
+            "pass": true,
+            "evidence": "DuckDB+Postgres round trip incl NULLs and fresh Warehouse; unreachable/locked raise WarehouseUnreachable; handle-release test is same-process only"
+          },
+          {
+            "dimensionId": "cross-cutting-layer-placement",
+            "score": 10,
+            "pass": true,
+            "evidence": "stdlib+ports only in application; store built only in run_command; test asserts build/record happen inside the lock"
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "freshness-check",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-11-29T07:21:48Z",
+      "baseRef": "d669707095e6cc4def71d132d3e5139cdac2c8fd",
+      "baseDirty": true,
+      "notes": "already dirty at start: phase 1-2 changes and horizon-21 docs (see those rows); ports.py, fakes.py were already dirty from phase 2 and gain freshness additions here. Changed: src/adops/domain/freshness.py (new), src/adops/application/{freshness_check.py (new), alerts.py, ports.py}, src/adops/infrastructure/freshness_state_store.py (new), tests/unit/domain/test_freshness.py (new), tests/unit/application/{test_freshness_check.py (new), test_alerts.py, fakes.py}, tests/unit/infrastructure/test_freshness_state_store.py (new). Change: pure judge_freshness/first_seen/after_sent over frozen AlertedState; check_freshness reads the Clock once per pass, forgets states of tables without a Stale Limit, records first-seen, sends TableStaleAlert/TableRecoveredNotice and saves only after a successful send, prefixing failed-send lines with the table; WarehouseFreshnessStore implements LastLoadedReader (max finished_at of loaded sync records) and AlertedStateStore over adops._adops_freshness_state with upsert and lazy create. Store errors (WarehouseUnreachable) propagate from check_freshness; phase 4 turns them into a problem line. Webhook text for the new types is left to phase 4 (current payload() else-branch omits the table name).",
+      "unplannedFiles": [],
+      "completedAt": "2026-11-29T07:45:28Z",
+      "gradeResult": {
+        "phaseId": "freshness-check",
+        "dimensionScores": [
+          {
+            "dimensionId": "judge-freshness-rule",
+            "score": 10,
+            "pass": true,
+            "evidence": "13-row table covers both clock starts at the exact boundary (+1s alerts), Load-equal-to-alerted_at edge, Load-then-stale-again recovers; frozen state with FrozenInstanceError asserted; no clock read in domain"
+          },
+          {
+            "dimensionId": "use-case-send-then-save",
+            "score": 10,
+            "pass": true,
+            "evidence": "save only after a successful send; failed alert and recovery retried; no-webhook then webhook; forget on lost limit and rename; no-schedule reads nothing; clock.reads==1 over two Pipelines and a failing send does not stop the next Pipeline"
+          },
+          {
+            "dimensionId": "alert-types-no-secrets",
+            "score": 9,
+            "pass": true,
+            "evidence": "exact field set asserted, frozen, in Alert union, distinct from StaleRunAlert, helpers return a type-only problem line; 9 because the no-secret test never routes a real secret near the payload"
+          },
+          {
+            "dimensionId": "freshness-store-sql",
+            "score": 10,
+            "pass": true,
+            "evidence": "DuckDB+Postgres; later failed/check_failed/transform/other-pipeline/null-finish records ignored; upsert leaves count 1; empty Warehouse returns empty without creating the schema; DuckDB file reopened after each of the four calls; unreachable errors carry no driver text"
+          },
+          {
+            "dimensionId": "layer-split-freshness",
+            "score": 10,
+            "pass": true,
+            "evidence": "import listings show only allowed modules; ports typed on domain AlertedState; check_freshness receives reader, store, sender and clock and builds no adapter"
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": "ruff check: pass; ADOPS_TEST_POSTGRES_DSN=… pytest tests/unit --cov (2392, 100% line+branch): pass; pytest tests/e2e -m e2e (14): pass"
+    },
+    {
+      "phaseId": "freshness-checker-on-server",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-11-29T07:46:45Z",
+      "baseRef": "d669707095e6cc4def71d132d3e5139cdac2c8fd",
+      "baseDirty": true,
+      "notes": "already dirty at start: phases 1-3 changes and horizon-21 docs (see those rows); tests/unit/interface/test_server.py was already dirty from phase 2. Changed: src/adops/infrastructure/{dagster_server.py, webhook_alerts.py}, src/adops/interface/server.py, tests/unit/infrastructure/{test_dagster_server.py, test_webhook_alerts.py}, tests/unit/interface/test_server.py. Change: build_server_definitions takes an optional check_freshness callable + interval and adds a jobless RUNNING sensor adops_freshness_check whose ticks always return a SkipReason (type-only text on error, \"freshness checked: nothing to report\" on None); payload() matches every Alert type with assert_never and gives Stale Alert / Recovery Notice their own text; server.load_definitions reads ADOPS_FRESHNESS_CHECK_SECONDS (default 60, refuses non-positive/non-integer) and builds a per-tick checker that re-reads .env, resolves the Warehouse, builds WebhookAlertSender only when the URL is set, and on DuckDB takes build_warehouse_lock(timeout=0) (WarehouseLocked -> \"skipped: a run holds the Warehouse lock\"); Postgres takes no lock. Found: Server load fails for 2+ Pipelines (duplicate op name run_pipeline) - pre-existing, recorded in discoveries/blockers, not fixed here. Post-grade: Postgres no-lock test now patches server.build_warehouse_lock (was vacuous).",
+      "unplannedFiles": [],
+      "completedAt": "2026-11-29T08:10:22Z",
+      "gradeResult": {
+        "phaseId": "freshness-checker-on-server",
+        "dimensionScores": [
+          {
+            "dimensionId": "sensor-in-definitions",
+            "score": 9,
+            "minScore": 8,
+            "passed": true
+          },
+          {
+            "dimensionId": "tick-never-raises",
+            "score": 9,
+            "minScore": 8,
+            "passed": true
+          },
+          {
+            "dimensionId": "duckdb-lock-skip",
+            "score": 7,
+            "minScore": 7,
+            "passed": true
+          },
+          {
+            "dimensionId": "webhook-payload-branches",
+            "score": 9,
+            "minScore": 7,
+            "passed": true
+          },
+          {
+            "dimensionId": "interface-infra-boundary",
+            "score": 9,
+            "minScore": 8,
+            "passed": true
+          }
+        ],
+        "overallPass": true,
+        "summary": "Passed. Grader found the Postgres no-lock assertion vacuous (locks fixture patched run_command, server binds build_warehouse_lock by name); after grading the test was fixed to patch server.build_warehouse_lock and shown to fail when Postgres takes a lock."
+      },
+      "gateRun": [
+        "ruff check: pass",
+        "pytest tests/unit --cov: pass (2428, 100%)",
+        "pytest tests/e2e -m e2e: pass (14, 16m)"
+      ]
+    },
+    {
+      "phaseId": "freshness-alert-e2e-and-docs",
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "startedAt": "2026-11-29T08:39:23Z",
+      "baseRef": "b0100c2ff50cfe895adfeb2789c694cd6e083972",
+      "baseDirty": true,
+      "notes": "already dirty at start (phases 1-4, uncommitted): docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/next-horizon-brief.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/alerts.py,src/adops/application/ports.py,src/adops/application/run_pipeline.py,src/adops/domain/pipeline.py,src/adops/infrastructure/dagster_server.py,src/adops/infrastructure/webhook_alerts.py,src/adops/interface/run_command.py,src/adops/interface/server.py,tests/unit/application/fakes.py,tests/unit/application/test_alerts.py,tests/unit/application/test_run_pipeline.py,tests/unit/conftest.py,tests/unit/domain/test_branch_environment.py,tests/unit/domain/test_pipeline.py,tests/unit/infrastructure/conftest.py,tests/unit/infrastructure/test_dagster_orchestrator.py,tests/unit/infrastructure/test_dagster_server.py,tests/unit/infrastructure/test_webhook_alerts.py,tests/unit/interface/test_run_command.py,tests/unit/interface/test_server.py,docs/roadmaps/agentic-dataops/archive/next-horizon-brief-horizon-18.md,docs/roadmaps/agentic-dataops/horizons/horizon-21-freshness-alerts-and-load-records-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-21-freshness-alerts-and-load-records-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-21-freshness-alerts-and-load-records-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-21-freshness-alerts-and-load-records-roadmap.status.last_good.json,src/adops/application/freshness_check.py,src/adops/domain/freshness.py,src/adops/infrastructure/freshness_state_store.py,src/adops/infrastructure/load_history_store.py,tests/unit/application/test_freshness_check.py,tests/unit/domain/test_freshness.py,tests/unit/infrastructure/test_freshness_state_store.py,tests/unit/infrastructure/test_load_history_store.py || Changed: .github/workflows/ci.yml, tests/e2e/test_server.py, GLOSSARY.md, README.md, docs/adr/0014-schedules-run-on-a-pull-based-server.md, docs/playbooks/run-stage-and-prod-on-a-mac.md. Splits CI e2e into a 2-entry matrix (amendment 1) and adds a Postgres-only Server e2e case: stale_after 2m + 10s checker, pause Schedule -> one Stale Alert, start -> Recovery Notice; docs add 7 glossary terms, dated ADR-0014 clarification, playbook Freshness alerts section, README feature line. Pre-change CI e2e: 17:01-19:14 of 20 min (runs 46165791533..46181062988). Local: new case 204s (1 passed in 291.78s incl. image build); unit 2429 passed, 100% cov.",
+      "amendments": [
+        {
+          "phaseId": "freshness-alert-e2e-and-docs",
+          "at": "2026-11-29T08:41:38Z",
+          "reason": "Last 4 green CI e2e jobs took 17:01-19:14 of the 20-minute limit (pytest 19:02 on run 46181062988); the ~4-5 min case cannot fit by shortening waits. User chose (2026-11-29) to split e2e into two parallel CI jobs, each keeping the 20-minute limit.",
+          "changes": [
+            {
+              "field": "filesAffected",
+              "before": "tests/e2e/test_server.py, GLOSSARY.md, docs/adr/0014-schedules-run-on-a-pull-based-server.md, docs/playbooks/run-stage-and-prod-on-a-mac.md, README.md",
+              "after": "the same five files plus .github/workflows/ci.yml"
+            },
+            {
+              "field": "changes",
+              "before": "add the case only if about 4-5 more minutes fit under 20 minutes, otherwise shorten its waits until it fits",
+              "after": "split the ci.yml e2e job into a 2-entry matrix (sync tests + Server-on-DuckDB cases; Server-on-Postgres cases incl. the new one), timeout-minutes 20 each, then add the case"
+            },
+            {
+              "field": "expectedResult",
+              "before": "the full e2e job still finishes within 20 minutes",
+              "after": "each of the two e2e CI jobs finishes within 20 minutes"
+            }
+          ]
+        }
+      ],
+      "unplannedFiles": [
+        ".github/workflows/ci.yml (covered by amendment 1)"
+      ],
+      "gateRun": [
+        "uv run ruff check: pass",
+        "uv run pytest tests/unit --cov (ADOPS_TEST_POSTGRES_DSN set): pass, 2429 passed, 100% coverage",
+        "uv run pytest tests/e2e -m e2e -k \"stale or freshness\" -v -s: pass (case 204s)",
+        "ci.yml parses; matrix selections cover all 15 e2e cases, no overlap",
+        "g10: no tag created"
+      ]
+    }
+  ]
+}

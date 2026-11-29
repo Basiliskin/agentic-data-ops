@@ -1,12 +1,17 @@
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import assert_never
+from uuid import uuid4
 
 from adops.application.ports import (
+    LOADED,
     MASK,
     Clock,
     DeployStateStore,
+    LoadHistory,
+    LoadRecord,
     Orchestrator,
     ProjectFiles,
     ResolvedConnection,
@@ -248,6 +253,29 @@ class FingerprintSavingStep:
                 f"Step {self.name}: step fingerprint store: {type(error).__name__}"
             )
         raise failure
+
+
+StepTimes = MutableMapping[str, tuple[datetime, datetime]]
+
+
+@dataclass(frozen=True)
+class TimedStep:
+    """Notes when the Step started and finished by the injected Clock, whether it passed or not."""
+
+    task: StepTask
+    clock: Clock
+    times: StepTimes
+
+    @property
+    def name(self) -> str:
+        return self.task.name
+
+    def __call__(self, sync: Sync) -> StepOutcome:
+        started = self.clock.now()
+        try:
+            return self.task(sync)
+        finally:
+            self.times[self.name] = (started, self.clock.now())
 
 
 @dataclass(frozen=True)
@@ -577,12 +605,14 @@ def run_pipeline(
     *,
     records: Sequence[AcceptedChangeRecord] = (),
     deploy: DeployRun | None = None,
+    load_history: LoadHistory | None = None,
 ) -> RunResult:
     """Run a Pipeline; a Branch run uses stage's settings under the Branch Environment's name.
 
     Outside dev, the Pipeline's accepted-change records let Sync Steps past the Breaking Changes
     they cover; dev accepts by hand with accept-schema. A deploy run reruns only from its start
     Step and, once it passes, marks the Pipeline's records seen in the Environment's Deploy State.
+    A stage or prod run given a `load_history` records a Load Record for every Step it ran.
     """
     if branch is not None and deploy is not None:
         raise ValueError("a run is either a Branch run or a deploy run, not both")
@@ -618,13 +648,75 @@ def run_pipeline(
     )
     if fingerprinting is not None and saves_stage_fingerprint(environment_name):
         plan = _saving_fingerprints(plan, pipeline, fingerprinting)
+    times: StepTimes = {}
+    history = load_history if saves_stage_fingerprint(environment_name) else None
+    if history is not None:
+        plan = _timed(plan, clock, times)
     executed = (orchestrator or InOrderOrchestrator()).execute(plan, sync)
     result = RunResult(
         executed.pipeline, executed.environment, not_rerun(pipeline.steps[:first]) + executed.steps
     )
     if deploy is not None and result.succeeded:
-        return _saving_seen_records(result, deploy.store, [r.id for r in pipeline_records])
+        result = _saving_seen_records(result, deploy.store, [r.id for r in pipeline_records])
+    if history is not None:
+        return _recording_loads(result, pipeline, history, times)
     return result
+
+
+def _timed(plan: RunPlan, clock: Clock, times: StepTimes) -> RunPlan:
+    steps = tuple(TimedStep(task, clock, times) for task in plan.steps)
+    return RunPlan(plan.pipeline, plan.environment, steps)
+
+
+def _recording_loads(
+    result: RunResult, pipeline: Pipeline, history: LoadHistory, times: StepTimes
+) -> RunResult:
+    try:
+        history.record(load_records(str(uuid4()), result, pipeline, times))
+        return result
+    except Exception as error:
+        # Only the type: the store's error text may hold a Warehouse secret.
+        problem = f"load records could not be saved ({type(error).__name__})"
+    return replace(result, problems=(*result.problems, problem))
+
+
+def load_records(
+    run_id: str, result: RunResult, pipeline: Pipeline, times: StepTimes
+) -> tuple[LoadRecord, ...]:
+    """The final result's Load Records; Steps left unchanged or deferred did not run."""
+    steps = {step.name: step for step in pipeline.steps}
+    records: list[LoadRecord] = []
+    for report in result.steps:
+        if report.status in (StepStatus.UNCHANGED, StepStatus.DEFERRED):
+            continue
+        step = steps[report.name]
+        started, finished = times.get(report.name, (None, None))
+        base = LoadRecord(
+            run_id,
+            result.pipeline,
+            result.environment,
+            report.name,
+            step.type,
+            None,
+            str(report.status),
+            started,
+            finished,
+            None,
+        )
+        if isinstance(step, SyncStep):
+            outcome = LOADED if report.status is StepStatus.PASSED else base.outcome
+            records += (
+                replace(
+                    base,
+                    table=table.name,
+                    outcome=outcome,
+                    rows_loaded=report.rows_loaded.get(table.name),
+                )
+                for table in step.tables
+            )
+        else:
+            records.append(base)
+    return tuple(records)
 
 
 def _saving_seen_records(

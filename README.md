@@ -30,6 +30,11 @@ as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yo
 - **Data quality checks built in.** Unique keys, not-null, accepted values, minimum row counts,
   freshness, no row loss, and a max-change guard on reverse sync. A failed check stops the run, so
   later steps never see bad data.
+- **Alerts when a table stops loading.** Separate from the `freshness` check (which runs inside a
+  run), `stale_after: 6h` on a table makes the stage and prod Server send one alert when that table
+  hasn't loaded in time, for example because its schedule stopped or was paused, and one recovery
+  notice once it loads again. Each run also records its load times and row counts in the warehouse.
+  See [freshness alerts](docs/playbooks/run-stage-and-prod-on-a-mac.md#freshness-alerts).
 - **Schema change detection.** When a source table drops or changes a column (schema drift), adops
   stops before loading anything. You accept intended changes with one command, and that acceptance
   reaches stage and prod through Git.

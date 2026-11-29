@@ -1,9 +1,16 @@
 import json
 from dataclasses import asdict
+from typing import assert_never
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from adops.application.alerts import Alert, FailureAlert
+from adops.application.alerts import (
+    Alert,
+    FailureAlert,
+    StaleRunAlert,
+    TableRecoveredNotice,
+    TableStaleAlert,
+)
 
 TIMEOUT_SECONDS = 10.0
 SCHEMES = ("http", "https")
@@ -34,12 +41,31 @@ class WebhookAlertSender:
             pass
 
 
-def payload(alert: Alert) -> dict[str, str]:
-    if isinstance(alert, FailureAlert):
-        text = (
-            f"Pipeline {alert.pipeline} failed in Environment {alert.environment} "
-            f"at Step {alert.step}: {alert.message}"
-        )
-    else:
-        text = f"Pipeline {alert.pipeline} in Environment {alert.environment}: {alert.message}"
+def payload(alert: Alert) -> dict[str, str | None]:
+    match alert:
+        case FailureAlert():
+            text = (
+                f"Pipeline {alert.pipeline} failed in Environment {alert.environment} "
+                f"at Step {alert.step}: {alert.message}"
+            )
+        case StaleRunAlert():
+            text = f"Pipeline {alert.pipeline} in Environment {alert.environment}: {alert.message}"
+        case TableStaleAlert():
+            text = (
+                f"Pipeline {alert.pipeline} table {alert.table} in Environment "
+                f"{alert.environment} is stale: {_loaded(alert.last_loaded)}, "
+                f"Stale Limit {alert.stale_limit}"
+            )
+        case TableRecoveredNotice():
+            text = (
+                f"Pipeline {alert.pipeline} table {alert.table} in Environment "
+                f"{alert.environment} has recovered: {_loaded(alert.last_loaded)}, "
+                f"Stale Limit {alert.stale_limit}"
+            )
+        case _:
+            assert_never(alert)
     return {"text": text, **asdict(alert)}
+
+
+def _loaded(last_loaded: str | None) -> str:
+    return "never Loaded" if last_loaded is None else f"last Loaded {last_loaded}"

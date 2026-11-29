@@ -1,14 +1,22 @@
+import dataclasses
 import json
 from dataclasses import asdict
+from datetime import UTC, datetime
 
 from adops.application.alerts import (
     STALE_RUN_MESSAGE,
+    TABLE_RECOVERED_MESSAGE,
+    TABLE_STALE_MESSAGE,
     Alert,
     FailureAlert,
     StaleRunAlert,
+    TableRecoveredNotice,
+    TableStaleAlert,
     failure_alert,
     notify_failure,
     notify_stale_run,
+    notify_table_recovered,
+    notify_table_stale,
 )
 from adops.application.ports import RunResult, StepReport, StepStatus
 
@@ -95,3 +103,85 @@ def test_a_failing_stale_run_sender_becomes_a_line_with_only_the_error_type():
     assert line == "alert could not be sent (ConnectionRefusedError)"
     assert "SENTINEL" not in line
     assert "hooks.example" not in line
+
+
+LOADED_AT = datetime(2026, 11, 29, 8, 0, tzinfo=UTC)
+TABLE_ALERT_FIELDS = ["pipeline", "table", "environment", "last_loaded", "stale_limit", "message"]
+
+
+def test_table_stale_alert_sends_names_the_iso_load_time_and_the_limit():
+    sender = RecordingSender()
+
+    assert notify_table_stale("shop", "orders", "prod", LOADED_AT, "6h", sender) is None
+    assert sender.sent == [
+        TableStaleAlert(
+            "shop", "orders", "prod", "2026-11-29T08:00:00+00:00", "6h", TABLE_STALE_MESSAGE
+        )
+    ]
+
+
+def test_table_stale_alert_for_a_never_loaded_table_has_no_load_time():
+    sender = RecordingSender()
+
+    notify_table_stale("shop", "orders", "stage", None, "2d", sender)
+
+    assert sender.sent == [TableStaleAlert("shop", "orders", "stage", None, "2d")]
+
+
+def test_table_recovered_notice_sends_the_new_load_time():
+    sender = RecordingSender()
+
+    assert notify_table_recovered("shop", "orders", "prod", LOADED_AT, "6h", sender) is None
+    assert sender.sent == [
+        TableRecoveredNotice(
+            "shop", "orders", "prod", LOADED_AT.isoformat(), "6h", TABLE_RECOVERED_MESSAGE
+        )
+    ]
+
+
+def test_table_recovered_notice_with_no_load_time_keeps_none():
+    sender = RecordingSender()
+
+    notify_table_recovered("shop", "orders", "prod", None, "6h", sender)
+
+    assert sender.sent[0].last_loaded is None
+
+
+def test_table_stale_and_recovered_alerts_carry_exactly_the_name_only_fields():
+    for kind in (TableStaleAlert, TableRecoveredNotice):
+        assert [field.name for field in dataclasses.fields(kind)] == TABLE_ALERT_FIELDS
+        assert kind.__dataclass_params__.frozen
+
+
+def test_table_stale_and_recovered_payloads_serialise_without_any_secret():
+    sender = RecordingSender()
+
+    notify_table_stale("shop", "orders", "prod", LOADED_AT, "6h", sender)
+    notify_table_recovered("shop", "orders", "prod", LOADED_AT, "6h", sender)
+
+    for alert in sender.sent:
+        dumped = json.dumps(asdict(alert))
+        assert "SENTINEL" not in dumped
+        assert "postgres://" not in dumped
+
+
+def test_table_alerts_are_not_stale_run_alerts_and_say_something_else():
+    messages = {STALE_RUN_MESSAGE, TABLE_STALE_MESSAGE, TABLE_RECOVERED_MESSAGE}
+
+    assert len(messages) == 3
+    assert not issubclass(TableStaleAlert, StaleRunAlert)
+    assert TableStaleAlert.__name__ != StaleRunAlert.__name__
+    assert "crash" not in TABLE_STALE_MESSAGE
+
+
+def test_a_failing_table_stale_sender_becomes_a_line_with_only_the_error_type():
+    line = notify_table_stale("shop", "orders", "prod", LOADED_AT, "6h", BrokenSender())
+
+    assert line == "alert could not be sent (ConnectionRefusedError)"
+    assert "SENTINEL" not in line
+
+
+def test_a_failing_table_recovered_sender_becomes_a_line_with_only_the_error_type():
+    line = notify_table_recovered("shop", "orders", "prod", LOADED_AT, "6h", BrokenSender())
+
+    assert line == "alert could not be sent (ConnectionRefusedError)"

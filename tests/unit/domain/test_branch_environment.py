@@ -17,7 +17,7 @@ from adops.domain.branch_environment import (
 )
 from adops.domain.errors import PipelineValidationError
 from adops.domain.names import IDENTIFIER
-from adops.domain.pipeline import Pipeline
+from adops.domain.pipeline import Pipeline, Step
 
 
 def staging_schema(name: str, source: str) -> str:
@@ -372,3 +372,37 @@ def test_the_raw_schema_var_check_escapes_the_source_name():
 
     assert uses_raw_schema_var(files, "a.b") is False
     assert uses_raw_schema_var(files, "aXb") is True
+
+
+ORDERS_SYNC_FINGERPRINT = "c4d33e5001482b8bc6bc3bc2052b12b4ee43c246fccbd14c367852a77ed9181a"
+
+
+def orders_sync(**table: str) -> Step:
+    (step,) = Pipeline.model_validate(
+        {
+            "name": "shop",
+            "schedule": "hourly",
+            "steps": [
+                {
+                    "type": "sync",
+                    "name": "sync_shop",
+                    "source": "shop",
+                    "tables": [
+                        {"name": "orders", "mode": "full_refresh", "primary_key": "id", **table}
+                    ],
+                }
+            ],
+        }
+    ).steps
+    return step
+
+
+@pytest.mark.parametrize("stale_after", [None, "1m", "2d"])
+def test_a_stale_limit_leaves_the_sync_step_fingerprint_unchanged(stale_after):
+    table = {} if stale_after is None else {"stale_after": stale_after}
+    step_json = canonical_step_json(orders_sync(**table))
+
+    assert "stale_after" not in step_json
+    assert '"cursor":null' in step_json
+    assert '"skip_checks":null' in step_json
+    assert step_fingerprint(step_json, {}) == ORDERS_SYNC_FINGERPRINT

@@ -12,6 +12,7 @@ from dagster import (
     DagsterInstance,
     DagsterRunStatus,
     DefaultScheduleStatus,
+    DefaultSensorStatus,
     Definitions,
     Failure,
     JobDefinition,
@@ -22,6 +23,8 @@ from dagster import (
     RunsFilter,
     ScheduleDefinition,
     ScheduleEvaluationContext,
+    SensorDefinition,
+    SensorEvaluationContext,
     SkipReason,
     in_process_executor,
     job,
@@ -43,6 +46,9 @@ IN_PROGRESS = [
 STALE = [DagsterRunStatus.STARTING, DagsterRunStatus.STARTED]
 STALE_RUN_FAILURE = "Marked failed when the Server started: the run was left running by a crash."
 RELEASE_TAG = "adops/release"
+FRESHNESS_SENSOR = "adops_freshness_check"
+DEFAULT_FRESHNESS_INTERVAL_SECONDS = 60
+NOTHING_TO_REPORT = "freshness checked: nothing to report"
 
 
 def build_server_definitions(
@@ -53,10 +59,13 @@ def build_server_definitions(
     *,
     release: str,
     retry_delay_seconds: int = RETRY_DELAY_SECONDS,
+    check_freshness: Callable[[], str | None] | None = None,
+    freshness_interval_seconds: int = DEFAULT_FRESHNESS_INTERVAL_SECONDS,
 ) -> Definitions:
     """`run` reads any secret itself, inside the run worker; none goes into run config or tags.
 
     `release` is the Project folder `run` reads; each run is tagged RELEASE_TAG with it.
+    `check_freshness`, when given, runs on every tick of a sensor the daemon starts by itself.
     """
     jobs = [
         _pipeline_job(name, run, on_failure, release, retry_delay_seconds) for name, _ in pipelines
@@ -66,7 +75,12 @@ def build_server_definitions(
         for job_def, (_, schedule) in zip(jobs, pipelines, strict=True)
         if schedule is not None
     ]
-    return Definitions(jobs=jobs, schedules=schedules)
+    sensors = (
+        []
+        if check_freshness is None
+        else [_freshness_sensor(check_freshness, freshness_interval_seconds)]
+    )
+    return Definitions(jobs=jobs, schedules=schedules, sensors=sensors)
 
 
 def clear_stale_runs(instance: DagsterInstance, notify: Callable[[str], object]) -> list[str]:
@@ -159,4 +173,21 @@ def _schedule(job_def: JobDefinition, schedule: Schedule, time_zone: str) -> Sch
         execution_timezone=time_zone,
         default_status=DefaultScheduleStatus.RUNNING,
         execution_fn=evaluate,
+    )
+
+
+def _freshness_sensor(check: Callable[[], str | None], interval: int) -> SensorDefinition:
+    def evaluate(_: SensorEvaluationContext) -> SkipReason:
+        try:
+            text = check()
+        except Exception as error:
+            # Only the type: a raised error may hold a DSN or the webhook URL.
+            text = f"freshness check failed ({type(error).__name__})"
+        return SkipReason(text or NOTHING_TO_REPORT)
+
+    return SensorDefinition(
+        name=FRESHNESS_SENSOR,
+        evaluation_fn=evaluate,
+        minimum_interval_seconds=interval,
+        default_status=DefaultSensorStatus.RUNNING,
     )

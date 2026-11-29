@@ -6,6 +6,7 @@ from typing import Protocol, runtime_checkable
 
 from adops.domain.checks import CheckResult, LoadFacts, SourceFacts
 from adops.domain.deploy_rerun import DeployState
+from adops.domain.freshness import AlertedState
 from adops.domain.pipeline import SyncStep, SyncTable
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.reverse_sync_diff import Diff, PreviewSample, Row
@@ -186,6 +187,24 @@ class StepFingerprintStore(Protocol):
 
 
 @runtime_checkable
+class LastLoadedReader(Protocol):
+    def last_loaded(self, pipeline: str, tables: Collection[str]) -> Mapping[str, datetime]:
+        """Each table's latest Loaded Sync record; a table never Loaded is left out."""
+        ...
+
+
+@runtime_checkable
+class AlertedStateStore(Protocol):
+    """Keeps each table's Alerted State between Freshness Checker passes."""
+
+    def load(self, pipeline: str) -> Mapping[str, AlertedState]: ...
+
+    def save(self, state: AlertedState) -> None: ...
+
+    def forget(self, pipeline: str, tables: Collection[str]) -> None: ...
+
+
+@runtime_checkable
 class DeployStateStore(Protocol):
     """An Environment's Deploy State: its Settings Marker and the record ids it has run with."""
 
@@ -277,6 +296,7 @@ class RunResult:
     pipeline: str
     environment: str
     steps: tuple[StepReport, ...]
+    problems: tuple[str, ...] = ()
 
     @property
     def succeeded(self) -> bool:
@@ -286,6 +306,34 @@ class RunResult:
     def retryable(self) -> bool:
         first_failure = next((s for s in self.steps if s.status not in SUCCEEDED), None)
         return first_failure is not None and first_failure.retryable
+
+
+LOADED = "loaded"
+
+
+@dataclass(frozen=True)
+class LoadRecord:
+    """One Step's result in one stage or prod run; a Sync Step has one record per table.
+
+    `outcome` is LOADED for a table of a passed Sync Step, otherwise the Step's status.
+    Times are None for a Step that never started.
+    """
+
+    run_id: str
+    pipeline: str
+    environment: str
+    step: str
+    step_kind: str
+    table: str | None
+    outcome: str
+    started_at: datetime | None
+    finished_at: datetime | None
+    rows_loaded: int | None
+
+
+@runtime_checkable
+class LoadHistory(Protocol):
+    def record(self, records: Sequence[LoadRecord]) -> None: ...
 
 
 @runtime_checkable

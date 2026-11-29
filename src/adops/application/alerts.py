@@ -1,6 +1,7 @@
 """Alerts the Server sends: names, fixed text and the sanitized Step error only."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
 from adops.application.ports import SUCCEEDED, RunResult
@@ -24,7 +25,31 @@ class StaleRunAlert:
     message: str = STALE_RUN_MESSAGE
 
 
-Alert = FailureAlert | StaleRunAlert
+TABLE_STALE_MESSAGE = "this table has not Loaded within its Stale Limit"
+TABLE_RECOVERED_MESSAGE = "this table Loaded again after its Stale Alert"
+
+
+@dataclass(frozen=True)
+class TableStaleAlert:
+    pipeline: str
+    table: str
+    environment: str
+    last_loaded: str | None
+    stale_limit: str
+    message: str = TABLE_STALE_MESSAGE
+
+
+@dataclass(frozen=True)
+class TableRecoveredNotice:
+    pipeline: str
+    table: str
+    environment: str
+    last_loaded: str | None
+    stale_limit: str
+    message: str = TABLE_RECOVERED_MESSAGE
+
+
+Alert = FailureAlert | StaleRunAlert | TableStaleAlert | TableRecoveredNotice
 
 
 class AlertSender(Protocol):
@@ -47,6 +72,34 @@ def notify_failure(result: RunResult, sender: AlertSender) -> str | None:
 
 def notify_stale_run(pipeline: str, environment: str, sender: AlertSender) -> str | None:
     return _notify(StaleRunAlert(pipeline, environment), sender)
+
+
+def notify_table_stale(
+    pipeline: str,
+    table: str,
+    environment: str,
+    last_loaded: datetime | None,
+    stale_limit: str,
+    sender: AlertSender,
+) -> str | None:
+    alert = TableStaleAlert(pipeline, table, environment, _iso(last_loaded), stale_limit)
+    return _notify(alert, sender)
+
+
+def notify_table_recovered(
+    pipeline: str,
+    table: str,
+    environment: str,
+    last_loaded: datetime | None,
+    stale_limit: str,
+    sender: AlertSender,
+) -> str | None:
+    alert = TableRecoveredNotice(pipeline, table, environment, _iso(last_loaded), stale_limit)
+    return _notify(alert, sender)
+
+
+def _iso(moment: datetime | None) -> str | None:
+    return None if moment is None else moment.isoformat()
 
 
 def _notify(alert: Alert, sender: AlertSender) -> str | None:

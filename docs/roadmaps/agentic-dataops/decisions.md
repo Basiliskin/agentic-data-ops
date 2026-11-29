@@ -150,3 +150,13 @@
 - 2026-11-28 | horizon 20 | The DuckDB AWS trial uses one runner with labels adops-stage,adops-prod and one Server switched by ADOPS_ENVIRONMENT; supersedes the map line's 'two runners' — user choice, keeps horizon 16's one-Server rule
 - 2026-11-28 | horizon 20 | Small bugs the DuckDB trial finds are fixed in horizon 20 with unit tests; big ones (stuck STARTED run, DuckDB corruption, type mapping) are recorded for a later horizon — user choice
 - 2026-11-28 | horizon 20 | The user runs scripts/trial-ec2.sh up and down; Claude drives the 7 trial checks on the Trial machine over SSH and writes the trial record — user choice
+- 2026-11-29 | horizon 21 | Load Records live in adops._adops_load_history in each stage/prod Warehouse, one row per Step per run (per table for Sync); dev and Branch runs record nothing — user choice
+- 2026-11-29 | horizon 21 | The Stale Limit is a new Sync-table key stale_after: <n>m|<n>h|<n>d; the in-run `freshness` Check is unchanged — user choice
+- 2026-11-29 | horizon 21 | A table counts as Loaded when its Sync Step passes its Checks, even with 0 rows; UNCHANGED/DEFERRED Steps do not reset freshness — user choice
+- 2026-11-29 | horizon 21 | One Stale Alert, silence, then one Recovery Notice; Recovery = Loaded after the alert was sent; Alerted State in adops._adops_freshness_state, not a Dagster cursor — user choice
+- 2026-11-29 | horizon 21 | stale_after on a Pipeline with no Schedule is refused ('stale_after needs a Schedule on this Pipeline') by the Pipeline model, so validate, run and the Server all enforce it — user choice
+- 2026-11-29 | horizon 21 | stale_after is excluded from the Step Fingerprint, so editing only a Stale Limit never reruns a Step on deploy
+- 2026-11-29 | horizon 21 | Freshness Checker = Dagster sensor on the stage/prod Server, every ADOPS_FRESHNESS_CHECK_SECONDS (default 60, outside adops.yaml so the Settings Marker is unchanged); on DuckDB it — see horizon-21 roadmap.md
+- 2026-11-29 | horizon 21 | Load Records carry a uuid4 run id minted per run, not the Dagster run id (retries reuse it); a failed write adds a type-only problem line and never fails the run
+- 2026-11-29 | horizon 21 | Freshness proof is unit tests plus one Postgres-only Server e2e case (pause Schedule -> Stale Alert, unpause -> Recovery Notice) — user choice
+- 2026-11-29 | horizon 21 | CI e2e runs as two parallel matrix jobs (sync + Server-on-DuckDB; Server-on-Postgres), each keeping timeout-minutes 20; the single job was at 19 of 20 min — user choice

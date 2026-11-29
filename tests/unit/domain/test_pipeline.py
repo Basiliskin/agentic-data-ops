@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 import pytest
 
 from adops.domain.checks import CheckName, SyncMode
@@ -486,3 +488,106 @@ def test_a_bad_schedule_is_one_value_free_problem_at_the_schedule_field(line):
 
     assert problem.startswith("schedule: ")
     assert "SENTINEL_9f3" not in problem
+
+
+SCHEDULED = "schedule: hourly\n"
+
+
+def stale_table(stale_after: str) -> str:
+    return pipeline_with_tables(
+        "      - name: orders\n"
+        "        mode: full_refresh\n"
+        "        primary_key: id\n"
+        f"        stale_after: {stale_after!r}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("stale_after", "limit"),
+    [
+        ("1m", timedelta(minutes=1)),
+        ("30m", timedelta(minutes=30)),
+        ("6h", timedelta(hours=6)),
+        ("2d", timedelta(days=2)),
+        ("90m", timedelta(minutes=90)),
+    ],
+)
+def test_a_stale_limit_is_parsed_into_a_timedelta(stale_after, limit):
+    (table,) = load_pipeline(stale_table(stale_after) + SCHEDULED).steps[0].tables
+
+    assert table.stale_after == stale_after
+    assert table.stale_limit == limit
+
+
+def test_a_table_without_a_stale_limit_has_none():
+    (table,) = load_pipeline(VALID).steps[0].tables[:1]
+
+    assert (table.stale_after, table.stale_limit) == (None, None)
+
+
+@pytest.mark.parametrize(
+    "stale_after",
+    ["0m", "00h", "01h", "1.5h", "6", "6w", "-1h", "6hx", "6h30m", "16h ", " 6h", "6H", "", "h"],
+)
+def test_a_malformed_stale_limit_is_rejected_at_its_path_without_echoing_it(stale_after):
+    assert problems_of(stale_table(stale_after) + SCHEDULED) == (
+        "steps[0].tables[0].stale_after: stale_after must look like 30m, 6h or 2d",
+    )
+
+
+def test_a_stale_limit_that_is_not_text_is_rejected():
+    text = stale_table("6h").replace("'6h'", "6")
+
+    (problem,) = problems_of(text + SCHEDULED)
+
+    assert problem.startswith("steps[0].tables[0].stale_after: ")
+
+
+def test_a_stale_limit_without_a_schedule_is_rejected_at_each_table_that_has_one():
+    text = """
+name: shop_sync
+steps:
+  - name: sync_crm
+    source: crm
+    tables:
+      - {name: leads, mode: full_refresh, primary_key: id}
+  - name: build
+    type: transform
+    project: dbt
+  - name: sync_shop
+    source: shop
+    tables:
+      - {name: customers, mode: full_refresh, primary_key: id}
+      - {name: orders, mode: full_refresh, primary_key: id, stale_after: 6h}
+      - {name: items, mode: full_refresh, primary_key: id, stale_after: 2d}
+"""
+
+    problems = problems_of(text)
+
+    assert problems == (
+        "steps[2].tables[1].stale_after: stale_after needs a Schedule on this Pipeline",
+        "steps[2].tables[2].stale_after: stale_after needs a Schedule on this Pipeline",
+    )
+    assert all("stale_after needs a Schedule on this Pipeline" in p for p in problems)
+
+
+def test_a_stale_limit_with_a_schedule_is_accepted():
+    pipeline = load_pipeline(stale_table("6h") + SCHEDULED)
+
+    assert pipeline.schedule is not None
+    assert pipeline.steps[0].tables[0].stale_limit == timedelta(hours=6)
+
+
+def test_a_freshness_check_and_a_stale_limit_live_side_by_side():
+    text = pipeline_with_tables(
+        "      - name: orders\n"
+        "        mode: full_refresh\n"
+        "        primary_key: id\n"
+        "        stale_after: 6h\n"
+        "        checks: [{type: freshness, column: updated_at, max_age_hours: 24}]\n"
+    )
+
+    (table,) = load_pipeline(text + SCHEDULED).steps[0].tables
+
+    assert table.declared_check_names() == ("freshness(updated_at)",)
+    assert table.stale_limit == timedelta(hours=6)

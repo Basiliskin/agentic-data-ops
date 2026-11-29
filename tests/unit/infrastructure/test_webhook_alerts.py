@@ -7,14 +7,18 @@ from adops.application.alerts import (
     Alert,
     FailureAlert,
     StaleRunAlert,
+    TableRecoveredNotice,
+    TableStaleAlert,
     notify_failure,
     notify_stale_run,
+    notify_table_stale,
 )
 from adops.application.ports import RunResult, StepReport, StepStatus
 from adops.infrastructure.webhook_alerts import (
     TIMEOUT_SECONDS,
     UnsupportedWebhookScheme,
     WebhookAlertSender,
+    payload,
 )
 
 ALERT = FailureAlert("shop_sync", "prod", "sync_shop", "Source shop is unreachable")
@@ -25,6 +29,9 @@ FAILED = RunResult(
 )
 STALE = StaleRunAlert("shop_sync", "prod")
 TOKEN_PATH = "/services/SENTINEL_TOKEN"
+LOADED_AT = "2026-11-29T06:00:00+00:00"
+TABLE_STALE = TableStaleAlert("shop_sync", "orders", "prod", LOADED_AT, "2h")
+TABLE_RECOVERED = TableRecoveredNotice("shop_sync", "orders", "prod", LOADED_AT, "2h")
 
 
 def closed_port() -> int:
@@ -112,10 +119,82 @@ def test_an_unreachable_webhook_for_a_stale_run_is_reported_without_the_url():
     assert line == "alert could not be sent (URLError)"
 
 
-@pytest.mark.parametrize("alert", [ALERT, STALE])
+@pytest.mark.parametrize("alert", [ALERT, STALE, TABLE_STALE, TABLE_RECOVERED])
 @pytest.mark.parametrize("url", ["ftp://hooks.example/SENTINEL_TOKEN", "file:///etc/passwd"])
 def test_every_alert_type_is_posted_only_to_http_and_https(alert: Alert, url: str):
     with pytest.raises(UnsupportedWebhookScheme) as raised:
         WebhookAlertSender(url).send(alert)
 
     assert str(raised.value) == "the alert webhook must be an http or https URL"
+
+
+def test_a_stale_alert_posts_its_own_text_with_table_and_stale_limit(webhook):
+    WebhookAlertSender(webhook.url(TOKEN_PATH)).send(TABLE_STALE)
+
+    [(_, content_type, body)] = webhook.requests
+    assert content_type == "application/json"
+    sent = json.loads(body)
+    assert sent == {
+        "text": (
+            "Pipeline shop_sync table orders in Environment prod is stale: "
+            "last Loaded 2026-11-29T06:00:00+00:00, Stale Limit 2h"
+        ),
+        "pipeline": "shop_sync",
+        "table": "orders",
+        "environment": "prod",
+        "last_loaded": LOADED_AT,
+        "stale_limit": "2h",
+        "message": "this table has not Loaded within its Stale Limit",
+    }
+    assert all("http" not in str(value) and "SENTINEL" not in str(value) for value in sent.values())
+
+
+def test_a_recovery_notice_posts_its_own_text():
+    assert payload(TABLE_RECOVERED) == {
+        "text": (
+            "Pipeline shop_sync table orders in Environment prod has recovered: "
+            "last Loaded 2026-11-29T06:00:00+00:00, Stale Limit 2h"
+        ),
+        "pipeline": "shop_sync",
+        "table": "orders",
+        "environment": "prod",
+        "last_loaded": LOADED_AT,
+        "stale_limit": "2h",
+        "message": "this table Loaded again after its Stale Alert",
+    }
+
+
+@pytest.mark.parametrize(
+    ("alert", "state"),
+    [
+        (TableStaleAlert("shop_sync", "orders", "prod", None, "2h"), "is stale"),
+        (TableRecoveredNotice("shop_sync", "orders", "prod", None, "2h"), "has recovered"),
+    ],
+)
+def test_a_table_that_never_loaded_reads_never_loaded(alert: Alert, state: str):
+    sent = payload(alert)
+
+    assert sent["text"] == (
+        f"Pipeline shop_sync table orders in Environment prod {state}: "
+        "never Loaded, Stale Limit 2h"
+    )
+    assert sent["last_loaded"] is None
+
+
+def test_table_alerts_never_read_as_a_stale_run():
+    for alert in (TABLE_STALE, TABLE_RECOVERED):
+        assert "left running" not in str(payload(alert)["text"])
+        assert "orders" in str(payload(alert)["text"])
+
+
+def test_an_unknown_alert_type_is_refused():
+    with pytest.raises(AssertionError):
+        payload(object())  # type: ignore[arg-type]
+
+
+def test_an_unreachable_webhook_for_a_stale_table_is_reported_without_the_url():
+    url = f"http://127.0.0.1:{closed_port()}{TOKEN_PATH}"
+
+    line = notify_table_stale("shop_sync", "orders", "prod", None, "2h", WebhookAlertSender(url))
+
+    assert line == "alert could not be sent (URLError)"

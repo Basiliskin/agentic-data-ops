@@ -150,6 +150,60 @@ If you want separate run history per Environment, give each Environment its own 
 create a second database in the `dagster_meta` container and change `DAGSTER_PG_DB` in `.env` when
 you switch. adops does not set this up for you.
 
+## Freshness alerts
+
+A Server can alert when a table stops loading. Add `stale_after` to a Sync table in a Pipeline
+that has a Schedule:
+
+```yaml
+schedule: "daily at 02:00"
+name: shop_sync
+steps:
+  - name: sync_shop
+    source: shop
+    tables:
+      - name: customers
+        stale_after: 26h
+```
+
+`stale_after` takes minutes, hours or days (`30m`, `6h`, `2d`). On a Pipeline with no Schedule,
+`adops validate`, `adops run` and the Server refuse it with `stale_after needs a Schedule on this
+Pipeline`. It is not the `freshness` Check: that Check runs inside a run and fails the Step when a
+column's newest value is too old. `stale_after` is checked by the Server between runs, so it also
+catches a Schedule that stopped or was paused.
+
+The Server's `adops_freshness_check` sensor checks every 60 seconds. To change that, set
+`ADOPS_FRESHNESS_CHECK_SECONDS` in `.env` (a whole number of seconds, 1 or more) and restart the
+Server. When a table has not been Loaded within its limit, the alert webhook gets one Stale Alert:
+
+```text
+Pipeline shop_sync table customers in Environment stage is stale: last Loaded 2026-11-29T02:00:41+00:00, Stale Limit 26h
+```
+
+Nothing more is sent while the table stays stale. Once it is Loaded again, one Recovery Notice
+follows:
+
+```text
+Pipeline shop_sync table customers in Environment stage has recovered: last Loaded 2026-11-30T02:00:39+00:00, Stale Limit 26h
+```
+
+Things to know:
+
+- **A table counts as Loaded** when its Sync Step passes its Checks in a stage or prod run, even
+  with 0 rows. A deploy that reruns nothing (every Step `unchanged in <env>`) does not count, so it
+  does not reset the clock.
+- **On a DuckDB Warehouse an alert can be late by up to one run attempt.** DuckDB lets only one
+  process open the file, so a check that finds a run holding the Warehouse lock skips that tick
+  (`skipped: a run holds the Warehouse lock`) and the next free tick sends the alert.
+- **A Server that is down sends no alerts.** The check runs on the Server, so it cannot report the
+  Server itself being stopped.
+- **Pausing carries across stage and prod.** Like a Schedule, the sensor's on/off state lives in the
+  shared Dagster database, so pausing `adops_freshness_check` on stage leaves it paused for prod.
+  What each table was alerted for lives in each Environment's own Warehouse
+  (`adops._adops_freshness_state`), so stage and prod never share it.
+- Each stage and prod run also writes Load Records (start and finish time, outcome and rows loaded
+  per Step and table) to `adops._adops_load_history` in that Environment's Warehouse.
+
 ## Recorded trial
 
 Tried on 2026-11-23 on a Mac (macOS 27.2.1, Apple silicon) with **OrbStack 2.2.5, Docker Engine

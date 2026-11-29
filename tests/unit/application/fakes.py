@@ -1,8 +1,9 @@
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from adops.application.ports import (
+    LoadRecord,
     ResolvedConnection,
     ResolvedWarehouse,
     ReverseSyncRead,
@@ -11,6 +12,7 @@ from adops.application.ports import (
 )
 from adops.domain.checks import LoadFacts, SourceFacts
 from adops.domain.deploy_rerun import DeployState
+from adops.domain.freshness import AlertedState
 from adops.domain.pipeline import SyncStep, SyncTable
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.reverse_sync_diff import Diff, Row
@@ -269,6 +271,36 @@ class FixedClock:
         return self.moment
 
 
+@dataclass
+class TickingClock:
+    """A Clock that moves one second forward after every read."""
+
+    moment: datetime = NOW
+
+    def now(self) -> datetime:
+        current = self.moment
+        self.moment += timedelta(seconds=1)
+        return current
+
+
+def tick(n: int) -> datetime:
+    """The moment TickingClock returns on its n-th read, counting from 0."""
+    return NOW + timedelta(seconds=n)
+
+
+@dataclass
+class FakeLoadHistory:
+    """Keeps every Load Record it is given, in order, unless told to fail."""
+
+    records: list[LoadRecord] = field(default_factory=list)
+    fail_with: Exception | None = None
+
+    def record(self, records: Sequence[LoadRecord]) -> None:
+        if self.fail_with is not None:
+            raise self.fail_with
+        self.records += records
+
+
 def dbt_test(
     name: str, table: str = "customer_orders", status: str = "pass", failures: int | None = 0
 ) -> DbtTestFacts:
@@ -475,3 +507,37 @@ class FakeProjectFiles:
     def read_tree(self, relative_dir: str) -> Mapping[str, bytes]:
         self.reads.append(relative_dir)
         return dict(self.trees.get(relative_dir, {}))
+
+
+@dataclass
+class FakeLastLoadedReader:
+    """Each Pipeline's last Loaded time per table, as the Load Records would give it."""
+
+    loaded: dict[str, dict[str, datetime]] = field(default_factory=dict)
+    reads: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
+
+    def last_loaded(self, pipeline: str, tables: Collection[str]) -> Mapping[str, datetime]:
+        self.reads.append((pipeline, tuple(tables)))
+        known = self.loaded.get(pipeline, {})
+        return {table: known[table] for table in tables if table in known}
+
+
+@dataclass
+class FakeAlertedStateStore:
+    """Holds Alerted States per Pipeline in memory, keyed by table, and records every call."""
+
+    states: dict[str, dict[str, AlertedState]] = field(default_factory=dict)
+    saves: list[AlertedState] = field(default_factory=list)
+    forgotten: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
+
+    def load(self, pipeline: str) -> Mapping[str, AlertedState]:
+        return dict(self.states.get(pipeline, {}))
+
+    def save(self, state: AlertedState) -> None:
+        self.saves.append(state)
+        self.states.setdefault(state.pipeline, {})[state.table] = state
+
+    def forget(self, pipeline: str, tables: Collection[str]) -> None:
+        self.forgotten.append((pipeline, tuple(tables)))
+        for table in tables:
+            self.states.get(pipeline, {}).pop(table, None)

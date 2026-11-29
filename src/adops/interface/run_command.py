@@ -12,6 +12,7 @@ from dotenv import dotenv_values
 from adops.application.ports import (
     Clock,
     DeployStateStore,
+    LoadHistory,
     Orchestrator,
     ProjectFiles,
     ResolvedConnection,
@@ -74,6 +75,7 @@ from adops.infrastructure.dagster_orchestrator import DagsterOrchestrator, JobCo
 from adops.infrastructure.dbt_transform import DbtTransform
 from adops.infrastructure.deploy_state_store import WarehouseDeployStateStore
 from adops.infrastructure.dlt_sync import DltSync
+from adops.infrastructure.load_history_store import WarehouseLoadHistoryStore
 from adops.infrastructure.postgres_reverse_sync import PostgresReverseSync
 from adops.infrastructure.run_log_store import write_run_log
 from adops.infrastructure.schema_snapshot_store import WarehouseSnapshotStore
@@ -187,6 +189,12 @@ def build_deploy_state_store(
     project: Path, environment: str, kind: str, warehouse: ResolvedWarehouse
 ) -> DeployStateStore:
     return WarehouseDeployStateStore(project, kind, warehouse, environment=environment)
+
+
+def build_load_history_store(
+    project: Path, environment: str, kind: str, warehouse: ResolvedWarehouse
+) -> LoadHistory:
+    return WarehouseLoadHistoryStore(project, kind, warehouse, environment=environment)
 
 
 def build_project_files(project: Path) -> ProjectFiles:
@@ -544,6 +552,7 @@ def run_in_environment(
             fingerprinting,
             records=records,
             deploy=deploy,
+            load_history=build_load_history_store(project, environment, kind, warehouse),
         )
 
     return _holding_lock(
@@ -782,6 +791,7 @@ def result_output(result: RunResult) -> list[OutputLine]:
             lines += (OutputLine(text) for text in _preview_lines(step.preview))
         if step.error:
             lines.append(OutputLine(f"  {step.error}", err=True))
+    lines += (OutputLine(problem, err=True) for problem in result.problems)
     lines += _summary_lines(result)
     return lines
 

@@ -160,6 +160,38 @@ _Avoid_: mutex, run lock, concurrency limit
 The name of a secret (e.g. `APP_DB_PASSWORD`) used in configuration in place of its value.
 _Avoid_: credential, secret (when meaning the name)
 
+### Freshness
+
+**Stale Limit**:
+How long a Sync table may go without being Loaded before the Server sends a Stale Alert, written as `stale_after: 30m`, `6h` or `2d` on the table in the Pipeline file. It needs a Schedule on the Pipeline (otherwise `stale_after needs a Schedule on this Pipeline`), is checked only on the stage and prod Server, and is not part of the Step Fingerprint, so changing it never reruns a Step.
+Not to be confused with the `freshness` Check, which runs inside a run and fails the Step when a column's newest value is older than `max_age_hours`.
+_Avoid_: freshness (alone), SLA, staleness threshold
+
+**Loaded**:
+A table is Loaded when its Sync Step passed its Checks in a stage or prod run, even with 0 rows. A Step that was not rerun (`unchanged` or deferred) does not count, so a deploy that reruns nothing does not reset the Stale Limit.
+_Avoid_: refreshed, synced, updated
+
+**Load Record**:
+One row in `adops._adops_load_history` in the stage or prod Warehouse per Step per run (per table for Sync), with the run id, outcome, start and finish time and rows loaded. dev and Branch runs record nothing.
+_Avoid_: run log (the Run Log is the printed text), audit row
+
+**Freshness Checker**:
+The `adops_freshness_check` sensor on the stage and prod Server. Every `ADOPS_FRESHNESS_CHECK_SECONDS` (default 60) it compares each table's last Loaded time with its Stale Limit and sends a Stale Alert or Recovery Notice. A Server that is down checks nothing and sends nothing.
+_Avoid_: freshness job, monitor, watchdog
+
+**Stale Alert**:
+The one webhook message sent when a table has not been Loaded within its Stale Limit (`... is stale: last Loaded <time>, Stale Limit <limit>`). No repeat follows while the table stays stale.
+Not to be confused with the stale-run alert, which `adops server-recover` sends when it marks a run left running by a Server crash as failed.
+_Avoid_: freshness failure, staleness warning
+
+**Recovery Notice**:
+The one webhook message sent when a table that got a Stale Alert is Loaded again (`... has recovered: last Loaded <time>, Stale Limit <limit>`).
+_Avoid_: all-clear, resolved alert
+
+**Alerted State**:
+What the Freshness Checker remembers per table between checks: when it first saw the table and whether a Stale Alert is outstanding. It lives in `adops._adops_freshness_state` in that Environment's Warehouse, not in Dagster, so stage and prod sharing one Dagster database never mix it up.
+_Avoid_: sensor cursor, alert status
+
 ### Actors
 
 **Assistant**:
