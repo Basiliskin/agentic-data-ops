@@ -73,7 +73,32 @@ services:
       - -w
       - /project/server/workspace.yaml
 
+  # Started only by `docker compose --profile grafana up -d`. adops sends to this collector once
+  # .env sets the OTLP endpoint; edit otel/collector.yaml to filter or forward.
+  otel_collector:
+    profiles: [grafana]
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    command: ["--config", "/etc/otelcol-contrib/collector.yaml"]
+    ports:
+      - "127.0.0.1:${ADOPS_OTLP_PORT:?set ADOPS_OTLP_PORT in .env}:4318"
+    volumes:
+      - ./otel/collector.yaml:/etc/otelcol-contrib/collector.yaml:ro
+    depends_on:
+      - lgtm
+
+  # Grafana with Tempo, Loki and Prometheus in one container; anyone who can reach the port is admin.
+  lgtm:
+    profiles: [grafana]
+    image: grafana/otel-lgtm:0.41.2
+    ports:
+      - "127.0.0.1:${ADOPS_GRAFANA_PORT:?set ADOPS_GRAFANA_PORT in .env}:3000"
+    volumes:
+      - ./otel/grafana/provisioning/dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/adops.yaml:ro
+      - ./otel/grafana/dashboards:/otel-lgtm/grafana/conf/provisioning/dashboards/adops:ro
+      - lgtm_data:/data
+
 volumes:
   shop_data:
   warehouse_data:
   dagster_meta_data:
+  lgtm_data:

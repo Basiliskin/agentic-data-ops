@@ -8,6 +8,7 @@ from typing import Annotated, NamedTuple, NoReturn
 
 import typer
 from dotenv import dotenv_values
+from opentelemetry.util.re import parse_env_headers
 
 from adops.application.ports import (
     Clock,
@@ -21,6 +22,7 @@ from adops.application.ports import (
     ReverseSyncPreview,
     ReverseSyncRead,
     RunResult,
+    RunTelemetry,
     SchemaSnapshotStore,
     StepFingerprintStore,
     StepReport,
@@ -76,6 +78,7 @@ from adops.infrastructure.dbt_transform import DbtTransform
 from adops.infrastructure.deploy_state_store import WarehouseDeployStateStore
 from adops.infrastructure.dlt_sync import DltSync
 from adops.infrastructure.load_history_store import WarehouseLoadHistoryStore
+from adops.infrastructure.otel_export import OtlpRunTelemetry
 from adops.infrastructure.postgres_reverse_sync import PostgresReverseSync
 from adops.infrastructure.run_log_store import write_run_log
 from adops.infrastructure.schema_snapshot_store import WarehouseSnapshotStore
@@ -89,6 +92,9 @@ ACCEPTED_RECORDS_DIR = "accepted"
 DOTENV_FILE = ".env"
 DAGSTER_FILE = "dagster.yaml"
 COMPUTE_LOG_DIR = Path(".adops") / "dagster" / "compute_logs"
+OTEL_ENDPOINT_VARIABLE = "OTEL_EXPORTER_OTLP_ENDPOINT"
+OTEL_HEADERS_VARIABLE = "OTEL_EXPORTER_OTLP_HEADERS"
+OTEL_TIMEOUT_SECONDS = 5.0
 
 
 DEFAULT_LAYOUT = SchemaLayout.default()
@@ -195,6 +201,15 @@ def build_load_history_store(
     project: Path, environment: str, kind: str, warehouse: ResolvedWarehouse
 ) -> LoadHistory:
     return WarehouseLoadHistoryStore(project, kind, warehouse, environment=environment)
+
+
+def build_otel_export(env: Mapping[str, str], environment: str) -> OtlpRunTelemetry | None:
+    """An OTLP exporter for a stage or prod run, only when the endpoint variable is set."""
+    endpoint = env.get(OTEL_ENDPOINT_VARIABLE, "").strip()
+    if not endpoint or environment not in FINGERPRINT_ENVIRONMENTS:
+        return None
+    headers = parse_env_headers(env.get(OTEL_HEADERS_VARIABLE, ""), liberal=True)
+    return OtlpRunTelemetry.to_endpoint(endpoint, headers, timeout_seconds=OTEL_TIMEOUT_SECONDS)
 
 
 def build_project_files(project: Path) -> ProjectFiles:
@@ -410,10 +425,34 @@ def run_project(
 
     With `changed`, a stage or prod run reruns only from the Pipeline's first changed Step.
     Writes one Run Log holding what `adops run` prints for it, unless the Environment or
-    Pipeline name cannot safely name a Run Log file.
+    Pipeline name cannot safely name a Run Log file. A stage or prod run also sends its
+    telemetry when the Project sets an OTLP endpoint.
     """
+    telemetry = None if branch is not None else build_otel_export(project_env(project), environment)
     try:
-        result = _run_project(project, pipeline, environment, branch, lock_timeout, changed)
+        result = _run_and_log(
+            project, pipeline, environment, branch, lock_timeout, changed, telemetry
+        )
+    except Exception:
+        _shut_down(telemetry)
+        raise
+    export_run_lines(project, result, telemetry)
+    return result
+
+
+def _run_and_log(
+    project: Path,
+    pipeline: str,
+    environment: str,
+    branch: str | None,
+    lock_timeout: float,
+    changed: bool,
+    telemetry: RunTelemetry | None,
+) -> RunResult:
+    try:
+        result = _run_project(
+            project, pipeline, environment, branch, lock_timeout, changed, telemetry
+        )
     except RUN_ERRORS as error:
         # A Run Log problem never changes the run's outcome.
         with suppress(Exception):
@@ -431,6 +470,7 @@ def _run_project(
     branch: str | None,
     lock_timeout: float,
     changed: bool,
+    telemetry: RunTelemetry | None,
 ) -> RunResult:
     with _scoped_environ(_dagster_environ(project)):
         if branch is None:
@@ -441,6 +481,7 @@ def _run_project(
                 build_orchestrator(project),
                 lock_timeout=lock_timeout,
                 changed=changed,
+                telemetry=telemetry,
             )
         settings_text, pipeline_text = read_project_files(project, pipeline)
         return _run_branch(
@@ -478,6 +519,32 @@ def _write_run_log(project: Path, environment: str, pipeline: str, lines: Sequen
     build_run_log_writer()(project, environment, pipeline, build_clock().now(), text)
 
 
+def export_run_lines(project: Path, result: RunResult, telemetry: OtlpRunTelemetry | None) -> None:
+    """Send a recorded run's masked result lines with its run_id, then flush and stop.
+
+    A run without a run_id recorded no loads (dev, Branch, never started), so it sends none.
+    Every exporter error is swallowed: a down collector only means missing data.
+    """
+    if telemetry is None:
+        return
+    if result.run_id is not None:
+        with suppress(Exception):
+            telemetry.export_result_lines(
+                result.run_id,
+                result.pipeline,
+                result.environment,
+                result_lines(result),
+                _secret_values(project),
+            )
+    _shut_down(telemetry)
+
+
+def _shut_down(telemetry: OtlpRunTelemetry | None) -> None:
+    if telemetry is not None:
+        with suppress(Exception):
+            telemetry.shutdown(OTEL_TIMEOUT_SECONDS)
+
+
 def _secret_values(project: Path) -> list[str]:
     """Best effort: when adops.yaml or .env cannot be read, the text is already redacted."""
     try:
@@ -505,11 +572,13 @@ def run_in_environment(
     *,
     lock_timeout: float = DEFAULT_LOCK_TIMEOUT,
     changed: bool = False,
+    telemetry: RunTelemetry | None = None,
 ) -> RunResult:
     """Run a Pipeline in a named Environment, holding its Warehouse lock for the whole run.
 
     With `changed`, the Deploy Plan is made inside the lock, from the Environment's saved
     fingerprints and Deploy State. The Project files and .env are read at call time.
+    `telemetry` gets the Load Records the run writes.
     """
     settings_text, pipeline_text = read_project_files(project, pipeline)
     env = project_env(project)
@@ -553,6 +622,7 @@ def run_in_environment(
             records=records,
             deploy=deploy,
             load_history=build_load_history_store(project, environment, kind, warehouse),
+            telemetry=telemetry,
         )
 
     return _holding_lock(

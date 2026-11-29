@@ -25,6 +25,7 @@ from adops.domain.loader import (
 from adops.domain.pipeline import SyncStep
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.transform import TransformStep
+from adops.infrastructure import otel_export
 from adops.infrastructure.git_start import GitStart
 from adops.infrastructure.release_folders import prepare_release, switch_current
 from adops.interface import cli, init_command
@@ -34,6 +35,13 @@ runner = CliRunner()
 
 SERVER_FILES = {"Dockerfile", "server/dagster.yaml", "server/workspace.yaml"}
 SERVER_SERVICES = {"dagster_daemon", "dagster_webserver"}
+OTEL_SERVICES = {"otel_collector", "lgtm"}
+OTEL_FILES = {
+    "otel/collector.yaml",
+    "otel/grafana/dashboards/adops-runs.json",
+    "otel/grafana/provisioning/dashboards.yaml",
+}
+GRAFANA_DASHBOARDS = "/otel-lgtm/grafana/conf/provisioning/dashboards"
 WORKSPACE = "/project/server/workspace.yaml"
 PULL_REQUEST_WORKFLOW = ".github/workflows/adops-pull-request.yml"
 STAGE_WORKFLOW = ".github/workflows/adops-stage.yml"
@@ -45,33 +53,38 @@ SERVER_COMPOSE_RUN = (
     'docker compose --project-directory "$ADOPS_SERVER_DIR" --profile server run --rm --no-deps'
 )
 
-DEMO_FILES = SERVER_FILES | WORKFLOW_FILES | {
-    ".claude/skills/adops-breaking-change/SKILL.md",
-    ".claude/skills/adops-build/SKILL.md",
-    ".claude/skills/adops-promote/SKILL.md",
-    ".claude/skills/adops-setup/SKILL.md",
-    ".claude/skills/adops-share/SKILL.md",
-    ".claude/skills/adops-test-in-dev/SKILL.md",
-    ".env.example",
-    ".gitignore",
-    ".mcp.json",
-    "adops.yaml",
-    "dagster.yaml",
-    "dbt/dbt_project.yml",
-    "dbt/models/customer_orders.sql",
-    "dbt/models/customer_stats.sql",
-    "dbt/models/customers.sql",
-    "dbt/models/orders.sql",
-    "dbt/models/schema.yml",
-    "dbt/models/sources.yml",
-    "docker-compose.yml",
-    "pipelines/shop_sync.yaml",
-    "seed/01_shop.sql",
-    "seed/02_shop_dev.sql",
-    "seed/03_shop_prod.sql",
-    "warehouse_init/01_stage.sql",
-    "warehouse_init/02_prod.sql",
-}
+DEMO_FILES = (
+    SERVER_FILES
+    | WORKFLOW_FILES
+    | OTEL_FILES
+    | {
+        ".claude/skills/adops-breaking-change/SKILL.md",
+        ".claude/skills/adops-build/SKILL.md",
+        ".claude/skills/adops-promote/SKILL.md",
+        ".claude/skills/adops-setup/SKILL.md",
+        ".claude/skills/adops-share/SKILL.md",
+        ".claude/skills/adops-test-in-dev/SKILL.md",
+        ".env.example",
+        ".gitignore",
+        ".mcp.json",
+        "adops.yaml",
+        "dagster.yaml",
+        "dbt/dbt_project.yml",
+        "dbt/models/customer_orders.sql",
+        "dbt/models/customer_stats.sql",
+        "dbt/models/customers.sql",
+        "dbt/models/orders.sql",
+        "dbt/models/schema.yml",
+        "dbt/models/sources.yml",
+        "docker-compose.yml",
+        "pipelines/shop_sync.yaml",
+        "seed/01_shop.sql",
+        "seed/02_shop_dev.sql",
+        "seed/03_shop_prod.sql",
+        "warehouse_init/01_stage.sql",
+        "warehouse_init/02_prod.sql",
+    }
+)
 
 
 def listing(root):
@@ -362,17 +375,20 @@ def test_plain_gitignore_keeps_secrets_and_run_logs_out(plain):
 
 
 @pytest.mark.parametrize(
-    ("mode", "databases"),
-    [("demo", {"shop", "warehouse", "dagster_meta"}), ("plain", {"dagster_meta"})],
+    ("mode", "databases", "optional"),
+    [
+        ("demo", {"shop", "warehouse", "dagster_meta"}, OTEL_SERVICES),
+        ("plain", {"dagster_meta"}, set()),
+    ],
 )
 def test_compose_without_a_profile_starts_only_pinned_ready_checked_postgres(
-    request, mode, databases
+    request, mode, databases, optional
 ):
     services = compose_services(request.getfixturevalue(mode))
     default = {name: service for name, service in services.items() if "profiles" not in service}
 
     assert set(default) == databases
-    assert set(services) == databases | SERVER_SERVICES
+    assert set(services) == databases | SERVER_SERVICES | optional
     for service in default.values():
         assert service["image"] == "postgres:17-alpine"
         assert "pg_isready" in " ".join(service["healthcheck"]["test"])
@@ -424,6 +440,120 @@ def test_demo_env_example_says_the_server_runs_stage_or_prod_one_at_a_time(demo)
     text = (demo / ".env.example").read_text()
 
     assert "stage or prod. One Server runs per machine at a time" in text
+
+
+def prometheus_name(name, suffix):
+    return name.replace(".", "_") + suffix
+
+
+STEP_METRIC_NAMES = {
+    prometheus_name(otel_export.STEP_DURATION, "_seconds_sum"),
+    prometheus_name(otel_export.STEP_DURATION, "_seconds_count"),
+    prometheus_name(otel_export.STEP_ROWS_LOADED, "_total"),
+    prometheus_name(otel_export.STEP_RUNS, "_total"),
+}
+
+
+def dashboard(demo):
+    return json.loads((demo / "otel/grafana/dashboards/adops-runs.json").read_text())
+
+
+def test_demo_grafana_profile_is_opt_in_and_published_only_on_localhost(demo):
+    services = compose_services(demo)
+    ports = {name: services[name]["ports"] for name in OTEL_SERVICES}
+
+    assert {
+        name for name, service in services.items() if "grafana" in service.get("profiles", [])
+    } == (OTEL_SERVICES)
+    assert ports == {
+        "otel_collector": ["127.0.0.1:${ADOPS_OTLP_PORT:?set ADOPS_OTLP_PORT in .env}:4318"],
+        "lgtm": ["127.0.0.1:${ADOPS_GRAFANA_PORT:?set ADOPS_GRAFANA_PORT in .env}:3000"],
+    }
+    for name in SERVER_SERVICES:
+        assert not OTEL_SERVICES & set(services[name]["depends_on"])
+
+
+def test_demo_otel_and_grafana_images_are_pinned_to_an_exact_version(demo):
+    services = compose_services(demo)
+
+    assert re.fullmatch(
+        r"otel/opentelemetry-collector-contrib:\d+\.\d+\.\d+", services["otel_collector"]["image"]
+    )
+    assert re.fullmatch(r"grafana/otel-lgtm:\d+\.\d+\.\d+", services["lgtm"]["image"])
+
+
+def test_demo_otel_collector_pipelines_name_only_defined_components(demo):
+    config = yaml.safe_load((demo / "otel/collector.yaml").read_text())
+    pipelines = config["service"]["pipelines"]
+
+    assert set(pipelines) == {"traces", "metrics", "logs"}
+    for pipeline in pipelines.values():
+        for section in ("receivers", "processors", "exporters"):
+            assert set(pipeline[section]) <= set(config[section]), section
+    assert config["receivers"]["otlp"]["protocols"] == {"http": {"endpoint": "0.0.0.0:4318"}}
+    assert config["exporters"]["otlp_http/lgtm"] == {"endpoint": "http://lgtm:4318"}
+    assert "attributes/drop_table:" in (demo / "otel/collector.yaml").read_text()
+
+
+def test_demo_env_example_sets_otel_ports_and_leaves_the_otlp_endpoint_off(demo):
+    text = (demo / ".env.example").read_text()
+    env = dotenv_values(demo / ".env.example")
+
+    assert env["ADOPS_OTLP_PORT"] == "4318"
+    assert env["ADOPS_GRAFANA_PORT"] != env["DAGSTER_WEBSERVER_PORT"]
+    assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in env
+    assert "# OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318\n" in text
+    assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in (demo / "docker-compose.yml").read_text()
+
+
+def test_demo_grafana_dashboard_queries_step_metrics_without_rate(demo):
+    exprs = [target["expr"] for panel in dashboard(demo)["panels"] for target in panel["targets"]]
+
+    assert exprs
+    for expr in exprs:
+        assert set(re.findall(r"adops_[a-z_]+", expr)) <= STEP_METRIC_NAMES, expr
+        assert re.search(r"adops_[a-z_]+", expr), expr
+        assert "rate(" not in expr
+    assert STEP_METRIC_NAMES <= set(re.findall(r"adops_[a-z_]+", " ".join(exprs)))
+
+
+def test_demo_grafana_dashboard_uses_the_lgtm_prometheus_datasource(demo):
+    parsed = dashboard(demo)
+    sources = [panel["datasource"] for panel in parsed["panels"]]
+    sources += [target["datasource"] for panel in parsed["panels"] for target in panel["targets"]]
+    sources += [variable["datasource"] for variable in parsed["templating"]["list"]]
+
+    assert {json.dumps(source, sort_keys=True) for source in sources} == {
+        json.dumps({"type": "prometheus", "uid": "prometheus"}, sort_keys=True)
+    }
+
+
+def test_demo_grafana_provisioning_reads_the_folder_compose_mounts_the_dashboard_into(demo):
+    provisioning = yaml.safe_load((demo / "otel/grafana/provisioning/dashboards.yaml").read_text())
+    mounts = dict(
+        volume.removesuffix(":ro").split(":", 1)
+        for volume in compose_services(demo)["lgtm"]["volumes"]
+    )
+    folder = provisioning["providers"][0]["options"]["path"]
+
+    assert (
+        mounts["./otel/grafana/provisioning/dashboards.yaml"] == f"{GRAFANA_DASHBOARDS}/adops.yaml"
+    )
+    assert mounts["./otel/grafana/dashboards"] == folder
+    assert folder.startswith(f"{GRAFANA_DASHBOARDS}/")
+
+
+def test_demo_copies_the_otel_grafana_profile_files_unchanged(demo):
+    template = init_command.TEMPLATES / "demo"
+
+    for name in OTEL_FILES:
+        assert (demo / name).read_bytes() == template.joinpath(name).read_bytes(), name
+
+
+def test_ci_checks_the_wheel_ships_every_otel_grafana_profile_file():
+    loop = CI_WORKFLOW.read_text().split("for file in .env.example")[1].split("; do")[0]
+
+    assert OTEL_FILES <= set(loop.split())
 
 
 def test_prod_workflow_says_how_to_point_prod_at_its_machine_in_either_project(project):

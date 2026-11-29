@@ -51,7 +51,9 @@ jobs:
                       .claude/skills/adops-setup/SKILL.md .claude/skills/adops-build/SKILL.md \
                       .claude/skills/adops-test-in-dev/SKILL.md .claude/skills/adops-share/SKILL.md \
                       .claude/skills/adops-promote/SKILL.md \
-                      .claude/skills/adops-breaking-change/SKILL.md; do
+                      .claude/skills/adops-breaking-change/SKILL.md \
+                      otel/collector.yaml otel/grafana/provisioning/dashboards.yaml \
+                      otel/grafana/dashboards/adops-runs.json; do
             grep -qF "adops/templates/demo/$file" <<< "$listing" || { echo "missing $file"; exit 1; }
           done
           for file in plain/adops.yaml plain/docker-compose.yml plain/.env.example plain/.mcp.json \

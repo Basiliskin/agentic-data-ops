@@ -21,6 +21,7 @@ from adops.application.ports import (
     ReverseSyncRead,
     RunPlan,
     RunResult,
+    RunTelemetry,
     SchemaSnapshotStore,
     SourceUnreachable,
     StepFingerprintStore,
@@ -606,13 +607,15 @@ def run_pipeline(
     records: Sequence[AcceptedChangeRecord] = (),
     deploy: DeployRun | None = None,
     load_history: LoadHistory | None = None,
+    telemetry: RunTelemetry | None = None,
 ) -> RunResult:
     """Run a Pipeline; a Branch run uses stage's settings under the Branch Environment's name.
 
     Outside dev, the Pipeline's accepted-change records let Sync Steps past the Breaking Changes
     they cover; dev accepts by hand with accept-schema. A deploy run reruns only from its start
     Step and, once it passes, marks the Pipeline's records seen in the Environment's Deploy State.
-    A stage or prod run given a `load_history` records a Load Record for every Step it ran.
+    A stage or prod run given a `load_history` records a Load Record for every Step it ran,
+    and hands the same records to `telemetry`.
     """
     if branch is not None and deploy is not None:
         raise ValueError("a run is either a Branch run or a deploy run, not both")
@@ -659,7 +662,7 @@ def run_pipeline(
     if deploy is not None and result.succeeded:
         result = _saving_seen_records(result, deploy.store, [r.id for r in pipeline_records])
     if history is not None:
-        return _recording_loads(result, pipeline, history, times)
+        return _recording_loads(result, pipeline, history, telemetry, times)
     return result
 
 
@@ -669,15 +672,31 @@ def _timed(plan: RunPlan, clock: Clock, times: StepTimes) -> RunPlan:
 
 
 def _recording_loads(
-    result: RunResult, pipeline: Pipeline, history: LoadHistory, times: StepTimes
+    result: RunResult,
+    pipeline: Pipeline,
+    history: LoadHistory,
+    telemetry: RunTelemetry | None,
+    times: StepTimes,
 ) -> RunResult:
+    run_id = str(uuid4())
+    records = load_records(run_id, result, pipeline, times)
+    problems = result.problems
     try:
-        history.record(load_records(str(uuid4()), result, pipeline, times))
-        return result
+        history.record(records)
     except Exception as error:
         # Only the type: the store's error text may hold a Warehouse secret.
-        problem = f"load records could not be saved ({type(error).__name__})"
-    return replace(result, problems=(*result.problems, problem))
+        problems = (*problems, f"load records could not be saved ({type(error).__name__})")
+    if telemetry is not None:
+        _exporting(telemetry, records)
+    return replace(result, problems=problems, run_id=run_id)
+
+
+def _exporting(telemetry: RunTelemetry, records: Sequence[LoadRecord]) -> None:
+    # A down collector shows only as missing data, never as a run problem.
+    try:
+        telemetry.export(records)
+    except Exception:
+        pass
 
 
 def load_records(

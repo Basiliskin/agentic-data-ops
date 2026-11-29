@@ -301,6 +301,19 @@ class FakeLoadHistory:
         self.records += records
 
 
+@dataclass
+class FakeTelemetry:
+    """Keeps each export call's records, one entry per call, unless told to fail."""
+
+    exports: list[tuple[LoadRecord, ...]] = field(default_factory=list)
+    fail_with: Exception | None = None
+
+    def export(self, records: Sequence[LoadRecord]) -> None:
+        self.exports.append(tuple(records))
+        if self.fail_with is not None:
+            raise self.fail_with
+
+
 def dbt_test(
     name: str, table: str = "customer_orders", status: str = "pass", failures: int | None = 0
 ) -> DbtTestFacts:

@@ -11,12 +11,21 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 import psycopg
 import pytest
 import yaml
-from demo_project import WAREHOUSE_DATABASES, Demo, connect, dagster_meta, init_demo, warehouse
+from demo_project import (
+    ADOPS,
+    WAREHOUSE_DATABASES,
+    Demo,
+    connect,
+    dagster_meta,
+    init_demo,
+    warehouse,
+)
 from dotenv import dotenv_values
 
 import adops
@@ -606,3 +615,151 @@ def test_paused_schedule_sends_one_stale_alert_then_a_recovery_notice(
     finally:
         took = time.monotonic() - began
         print(f"\nfreshness case [{server.demo.warehouse_kind}] took {took:.0f}s")
+
+
+OTEL_SERVICES = ("otel_collector", "lgtm")
+OTEL_DEADLINE_SECONDS = 180
+DASHBOARD_UID = "adops-runs"
+STEP_RUNS_METRIC = "adops_step_runs_total"
+
+
+@dataclass(frozen=True)
+class GrafanaProfile:
+    project: Path
+    compose: list
+    url: str
+
+    def logs(self):
+        logs = [*self.compose, "logs", "--no-color", "--tail", "80", *OTEL_SERVICES]
+        result = subprocess.run(logs, cwd=self.project, capture_output=True, text=True)
+        return result.stdout + result.stderr
+
+    def get(self, path, **query):
+        url = f"{self.url}{path}"
+        if query:
+            url += "?" + urlencode(query)
+        with urlopen(url, timeout=30) as response:
+            return json.load(response)
+
+    def proxy(self, datasource_type, path, **query):
+        return self.get(
+            f"/api/datasources/proxy/uid/{self.datasource_uid(datasource_type)}{path}", **query
+        )
+
+    def datasource_uid(self, datasource_type):
+        [uid] = [ds["uid"] for ds in self.get("/api/datasources") if ds["type"] == datasource_type]
+        return uid
+
+
+@pytest.fixture
+def grafana_profile(demo):
+    """The demo's grafana profile on free ports, with adops pointed at its collector."""
+    project = demo.project
+    otlp_port, grafana_port = free_port(), free_port()
+    set_env(
+        project,
+        ADOPS_OTLP_PORT=otlp_port,
+        ADOPS_GRAFANA_PORT=grafana_port,
+        OTEL_EXPORTER_OTLP_ENDPOINT=f"http://127.0.0.1:{otlp_port}",
+    )
+    name = f"adops-e2e-otel-{uuid.uuid4().hex[:8]}"
+    compose = ["docker", "compose", "-p", name, "--profile", "grafana"]
+    profile = GrafanaProfile(project, compose, f"http://127.0.0.1:{grafana_port}")
+    try:
+        subprocess.run([*compose, "up", "-d", "--wait", *OTEL_SERVICES], cwd=project, check=True)
+        poll_otel(profile, "Grafana", lambda: profile.get("/api/health")["database"] == "ok")
+        yield profile
+    finally:
+        subprocess.run([*compose, "down", "-v"], cwd=project, check=True)
+
+
+def poll_otel(profile, signal, read):
+    deadline = time.monotonic() + OTEL_DEADLINE_SECONDS
+    while True:
+        try:
+            if found := read():
+                return found
+        except (OSError, ValueError, KeyError):
+            pass
+        if time.monotonic() > deadline:
+            pytest.fail(
+                f"no {signal} within {OTEL_DEADLINE_SECONDS}s through Grafana\n"
+                f"collector and lgtm logs:\n{profile.logs()}"
+            )
+        time.sleep(POLL_SECONDS)
+
+
+def otlp_spans(trace):
+    for batch in trace.get("batches") or trace.get("resourceSpans") or []:
+        for scope in batch.get("scopeSpans") or batch.get("instrumentationLibrarySpans") or []:
+            yield from scope["spans"]
+
+
+def span_attribute(span, key):
+    for attribute in span.get("attributes", []):
+        if attribute["key"] == key:
+            return attribute["value"].get("stringValue")
+    return None
+
+
+def traced_run_ids(profile):
+    found = profile.proxy("tempo", "/api/search", q='{resource.service.name="adops"}', limit=20)
+    run_ids = set()
+    for summary in found.get("traces", []):
+        trace = profile.proxy("tempo", f"/api/traces/{summary['traceID']}")
+        roots = [span for span in otlp_spans(trace) if not span.get("parentSpanId")]
+        run_ids |= {span_attribute(root, "run_id") for root in roots}
+    return run_ids
+
+
+def step_run_samples(profile):
+    found = profile.proxy("prometheus", "/api/v1/query", query=STEP_RUNS_METRIC)
+    return found["data"]["result"]
+
+
+def logged_run_ids(profile):
+    end = time.time_ns()
+    found = profile.proxy(
+        "loki",
+        "/loki/api/v1/query_range",
+        query='{service_name="adops"}',
+        start=end - 3600 * 10**9,
+        end=end,
+    )
+    streams = found["data"]["result"]
+    return {stream["stream"].get("run_id") for stream in streams if stream["values"]}
+
+
+@pytest.mark.parametrize("demo", ["postgres"], indirect=True)
+def test_server_exports_otel_to_the_grafana_profile(demo, grafana_profile):
+    began = time.monotonic()
+    try:
+        result = subprocess.run(
+            [ADOPS, "run", "--all", "--env", "stage"],
+            cwd=demo.project,
+            capture_output=True,
+            text=True,
+            env={k: v for k, v in os.environ.items() if k != "DAGSTER_HOME"},
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        recorded = {
+            run_id
+            for (run_id,) in warehouse(
+                demo, "SELECT DISTINCT run_id FROM adops._adops_load_history", "stage"
+            )
+        }
+        assert len(recorded) == 1
+
+        traced = poll_otel(grafana_profile, "trace", lambda: traced_run_ids(grafana_profile))
+        samples = poll_otel(grafana_profile, "metric", lambda: step_run_samples(grafana_profile))
+        logged = poll_otel(grafana_profile, "log", lambda: logged_run_ids(grafana_profile))
+
+        assert traced == recorded
+        assert {sample["metric"]["environment"] for sample in samples} == {"stage"}
+        assert logged == recorded
+        dashboard = grafana_profile.get(f"/api/dashboards/uid/{DASHBOARD_UID}")["dashboard"]
+        exprs = json.dumps(dashboard["panels"])
+        assert STEP_RUNS_METRIC in exprs
+    finally:
+        took = time.monotonic() - began
+        print(f"\nOTel export case [{demo.warehouse_kind}] took {took:.0f}s")

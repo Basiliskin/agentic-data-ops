@@ -1,5 +1,6 @@
 import uuid
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
 import pytest
@@ -25,6 +26,7 @@ from fakes import (
     FakeProjectFiles,
     FakeReverseSync,
     FakeSnapshotStore,
+    FakeTelemetry,
     FakeTransform,
     FixedClock,
     RecordingSync,
@@ -50,6 +52,7 @@ from adops.application.ports import (
     ReverseSync,
     RunPlan,
     RunResult,
+    RunTelemetry,
     SchemaSnapshotStore,
     SourceUnreachable,
     StepFingerprintStore,
@@ -2529,6 +2532,7 @@ def run_recording(
     fingerprinting: StepFingerprinting | None = None,
     deploy: DeployRun | None = None,
     clock: Clock | None = None,
+    telemetry: FakeTelemetry | None = None,
 ) -> RunResult:
     return run_pipeline(
         pipeline,
@@ -2544,6 +2548,7 @@ def run_recording(
         fingerprinting,
         deploy=deploy,
         load_history=history,
+        telemetry=telemetry,
     )
 
 
@@ -2741,3 +2746,135 @@ def test_a_failing_load_history_leaves_the_steps_and_adds_one_type_only_problem(
     assert result.steps == working.steps and result.succeeded
     assert result.problems == ("load records could not be saved (WarehouseUnreachable)",)
     assert_no_secret_in(repr(result))
+
+
+def test_the_telemetry_fake_satisfies_its_port():
+    assert isinstance(FakeTelemetry(), RunTelemetry)
+
+
+def test_a_stage_run_exports_the_stored_records_once_after_storing_them():
+    order: list[str] = []
+
+    class OrderedHistory(FakeLoadHistory):
+        def record(self, records: Sequence[LoadRecord]) -> None:
+            order.append("record")
+            super().record(records)
+
+    class OrderedTelemetry(FakeTelemetry):
+        def export(self, records: Sequence[LoadRecord]) -> None:
+            order.append("export")
+            super().export(records)
+
+    history, telemetry = OrderedHistory(), OrderedTelemetry()
+    sync = RecordingSync(load_facts={"orders": healthy_load(5), "order_items": healthy_load(7)})
+
+    run_recording(history, pipeline=PIPELINE, sync=sync, telemetry=telemetry)
+
+    assert order == ["record", "export"]
+    assert telemetry.exports == [tuple(history.records)]
+    assert [r.table for r in telemetry.exports[0] if r.step == "orders"] == [
+        "orders",
+        "order_items",
+    ]
+
+
+def test_a_prod_run_exports_its_stored_records_as_telemetry():
+    history, telemetry = FakeLoadHistory(), FakeTelemetry()
+
+    run_recording(history, environment="prod", telemetry=telemetry)
+
+    assert telemetry.exports == [tuple(history.records)]
+    assert {r.environment for r in telemetry.exports[0]} == {"prod"}
+
+
+def test_a_dev_run_exports_no_telemetry():
+    telemetry = FakeTelemetry()
+
+    result = run_recording(FakeLoadHistory(), environment="dev", telemetry=telemetry)
+
+    assert telemetry.exports == []
+    assert result.run_id is None
+
+
+def test_a_branch_run_exports_no_telemetry_and_has_no_run_id():
+    telemetry = FakeTelemetry()
+    fingerprinting = StepFingerprinting(FakeFingerprintStore(), dbt_files())
+
+    result = run_pipeline(
+        BRANCH_PIPELINE,
+        BRANCH_SETTINGS,
+        BRANCH,
+        BRANCH_ENV,
+        RecordingSync(),
+        FakeSnapshotStore(),
+        TickingClock(),
+        None,
+        FakeTransform(),
+        FakeReverseSync(),
+        fingerprinting,
+        plan_branch_run(BRANCH_PIPELINE, BRANCH, fingerprinting),
+        load_history=FakeLoadHistory(),
+        telemetry=telemetry,
+    )
+
+    assert result.succeeded
+    assert telemetry.exports == []
+    assert result.run_id is None
+
+
+def test_a_failing_load_history_still_exports_telemetry():
+    history = FakeLoadHistory(fail_with=WarehouseUnreachable("down"))
+    stored, telemetry = FakeLoadHistory(), FakeTelemetry()
+    run_recording(stored)
+
+    result = run_recording(history, telemetry=telemetry)
+
+    [exported] = telemetry.exports
+    assert [replace(r, run_id="") for r in exported] == [
+        replace(r, run_id="") for r in stored.records
+    ]
+    assert {r.run_id for r in exported} == {result.run_id}
+    assert result.problems == ("load records could not be saved (WarehouseUnreachable)",)
+
+
+def test_a_failing_telemetry_export_leaves_the_run_result_unchanged():
+    baseline = run_recording(FakeLoadHistory())
+    history = FakeLoadHistory()
+    telemetry = FakeTelemetry(fail_with=ConnectionError(f"otlp {WAREHOUSE_PASSWORD}"))
+
+    result = run_recording(history, telemetry=telemetry)
+
+    assert len(telemetry.exports) == 1
+    assert replace(result, run_id=None) == replace(baseline, run_id=None)
+    assert result.problems == baseline.problems
+    assert history.records == list(telemetry.exports[0])
+    assert_no_secret_in(repr(result))
+
+
+def test_the_run_id_on_the_result_is_the_one_on_every_load_record():
+    history = FakeLoadHistory()
+
+    result = run_recording(history, pipeline=PIPELINE)
+
+    assert len({r.step for r in history.records}) >= 2
+    assert {r.run_id for r in history.records} == {result.run_id}
+
+
+def test_a_run_without_telemetry_still_stores_its_run_id():
+    history = FakeLoadHistory()
+
+    result = run_recording(history, environment="prod")
+
+    assert result.run_id is not None
+    assert {r.run_id for r in history.records} == {result.run_id}
+
+
+def test_a_deploy_that_reruns_nothing_exports_nothing_and_has_no_run_id():
+    telemetry = FakeTelemetry()
+
+    result = run_recording(
+        FakeLoadHistory(), deploy=DeployRun(None, FakeDeployStateStore()), telemetry=telemetry
+    )
+
+    assert telemetry.exports == []
+    assert result.run_id is None

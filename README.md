@@ -35,6 +35,10 @@ as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yo
   hasn't loaded in time, for example because its schedule stopped or was paused, and one recovery
   notice once it loads again. Each run also records its load times and row counts in the warehouse.
   See [freshness alerts](docs/playbooks/run-stage-and-prod-on-a-mac.md#freshness-alerts).
+- **Run traces and metrics over OpenTelemetry.** Set one endpoint and stage and prod runs send a
+  trace per run, Step durations, rows loaded and outcomes over OTLP, with secrets masked. The demo
+  has an optional Grafana dashboard for them. See
+  [telemetry](docs/playbooks/run-stage-and-prod-on-a-mac.md#telemetry-opentelemetry-and-grafana).
 - **Schema change detection.** When a source table drops or changes a column (schema drift), adops
   stops before loading anything. You accept intended changes with one command, and that acceptance
   reaches stage and prod through Git.

@@ -1,0 +1,282 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.json",
+  "roadmapTask": "OpenTelemetry profile: export run traces and metrics from Load Records through a local OTel collector, optional Grafana compose profile, tests that no span/metric/log carries a secret",
+  "createdAt": "2026-11-29T10:59:56Z",
+  "updatedAt": "2026-11-29T15:03:15Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "run-telemetry-port-and-run-id",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-11-29T10:59:56Z",
+      "baseRef": "e0a07b56ad72c9fa81f3f2a71254eb6266d1290e",
+      "baseDirty": true,
+      "unplannedFiles": [],
+      "notes": "Already dirty at start (not this phase): docs/roadmaps/agentic-dataops/{blockers,decisions,discoveries,state}.md and the horizon-22 roadmap .json/.md. Changed: src/adops/application/ports.py, src/adops/application/run_pipeline.py, tests/unit/application/fakes.py, tests/unit/application/test_run_pipeline.py. Adds RunTelemetry port (export(records)), RunResult.run_id (default None), run_pipeline(telemetry=...) exporting the stored Load Records once after history.record in its own silent try/except; FakeTelemetry + 10 tests.",
+      "completedAt": "2026-11-29T11:20:23Z",
+      "gradeResult": {
+        "phaseId": "run-telemetry-port-and-run-id",
+        "dimensionScores": [
+          {
+            "dimensionId": "stage-prod-export-mirrors-store",
+            "score": 9,
+            "pass": true,
+            "evidence": "Equality (==), single call, record-before-export order and per-table Sync records asserted for stage; prod equality; dev and Branch export nothing. Not 10: order checked for stage only, and the stage test name lacks 'telemetry' so -k telemetry skips it."
+          },
+          {
+            "dimensionId": "store-and-export-fail-independently",
+            "score": 10,
+            "pass": true,
+            "evidence": "Both directions tested; export failure compares whole RunResult (minus run_id) to a no-telemetry baseline. 10: the swallowed export error carries a secret and assert_no_secret_in proves it does not leak."
+          },
+          {
+            "dimensionId": "run-id-on-result",
+            "score": 10,
+            "pass": true,
+            "evidence": "Multi-Step stage run_id equality, dev/Branch None, single uuid4 site. 10: no-op deploy also asserted None and prod without telemetry still gets a matching run_id."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": "ruff check: pass; ADOPS_TEST_POSTGRES_DSN=… pytest tests/unit --cov (2439, 100% line+branch): pass; uv sync --locked: pass; pytest tests/e2e -m e2e: pass"
+    },
+    {
+      "phaseId": "otlp-telemetry-adapter",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-11-29T13:43:18Z",
+      "baseRef": "e0a07b56ad72c9fa81f3f2a71254eb6266d1290e",
+      "baseDirty": true,
+      "notes": "Already dirty at start (phase 1 + memory, uncommitted): docs/roadmaps/agentic-dataops/{blockers,decisions,discoveries,state}.md, src/adops/application/ports.py, src/adops/application/run_pipeline.py, tests/unit/application/fakes.py, tests/unit/application/test_run_pipeline.py, horizon-22 roadmap files. Changed: pyproject.toml, uv.lock (opentelemetry-sdk + exporter-otlp-proto-http 1.45.2), src/adops/infrastructure/otel_export.py (new), tests/unit/infrastructure/test_otel_export.py (new), tests/unit/otel_support.py (new); discoveries.md +3 lines. OtlpRunTelemetry(span_exporter, metric_reader, log_exporter) + to_endpoint(endpoint, headers, timeout_seconds): private providers, Run Trace + Step Metrics + re-masked result-line logs, bounded silent shutdown via daemon thread. Beyond changes[]: NullHandler on the opentelemetry logger (SDK warnings would print to stderr) and an explicit INVALID_SPAN context (SDK falls back to the current span on an empty Context). preHealRef=722d9b9ee7c518bb9d43507b9de914870d328d15 Healer: re-graded private-providers-no-global-leak only (fix touched to_endpoint + its test); other 5 scores carried forward from the first sheet. No 10->9 demotions (each 10 named an above-bar reason). Compensation known: delete otel_export.py, otel_support.py, test_otel_export.py and uv remove opentelemetry-sdk opentelemetry-exporter-otlp-proto-http; not needed.",
+      "unplannedFiles": [],
+      "gateRun": "uv sync --locked: pass; uv run ruff check: pass; ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov --cov-report=term-missing: pass (2468, 100% line+branch), run before grade and again after healer fix; test_otel_export.py: 29 pass ~3.4s. Not run: g2 Docker e2e (tests/e2e/**, ci.yml untouched; adapter not yet on any run path)",
+      "failures": [
+        {
+          "at": "2026-11-29T13:56:55Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "grade",
+          "detail": "private-providers-no-global-leak 7/8: OTLP exporters merge OTEL_EXPORTER_OTLP_HEADERS / <SIGNAL>_HEADERS from os.environ under explicit headers; untested",
+          "dimensionIds": [
+            "private-providers-no-global-leak"
+          ],
+          "resolvedBy": "healer-fix",
+          "resolution": "to_endpoint passes an explicit requests.Session and overwrites each exporter client headers with the explicit ones; ambient-header env test added; re-grade 9/8"
+        }
+      ],
+      "completedAt": "2026-11-29T14:02:19Z",
+      "gradeResult": {
+        "phaseId": "otlp-telemetry-adapter",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "private-providers-no-global-leak",
+            "score": 9,
+            "pass": true,
+            "evidence": "Re-graded after healer fix: globals stay proxies, resource exactly service.name=adops under OTEL_RESOURCE_ATTRIBUTES, root handlers unchanged, grep clean; explicit Session + _only_explicit_headers drop ambient OTEL_EXPORTER_OTLP_*HEADERS, asserted against a local collector. Not 10: requests trust_env proxies/netrc and client-cert env vars still apply."
+          },
+          {
+            "dimensionId": "run-trace-shape",
+            "score": 10,
+            "pass": true,
+            "evidence": "4 spans/1 trace, exact ns times, exact keys, ERROR+no events, root spans earliest..latest, per-table children; above 9: ambient dbt span cannot become root parent (tested) and missing-time edges pinned."
+          },
+          {
+            "dimensionId": "step-metric-names-and-labels",
+            "score": 10,
+            "pass": true,
+            "evidence": "Constants pinned, unit s, exact label sets on every point of all 3 instruments, no run_id, sums asserted; above 9: per-table label values on Sync rows_loaded points asserted."
+          },
+          {
+            "dimensionId": "log-lines-remasked-and-correlated",
+            "score": 10,
+            "pass": true,
+            "evidence": "N logs in order, raw sentinel masked, attrs exact, trace/span id equal root, unknown run trace_id 0; above 9: ambient current span gives no false correlation (tested)."
+          },
+          {
+            "dimensionId": "bounded-silent-shutdown",
+            "score": 8,
+            "pass": true,
+            "evidence": "Closed port <3s, raising exporter, hanging exporter <1.5s, subprocess prints nothing; meter-provider shutdown not asserted; sequential flush in one thread may drop metrics/logs if traces use the whole timeout."
+          },
+          {
+            "dimensionId": "secret-scan-helper-reach",
+            "score": 8,
+            "pass": true,
+            "evidence": "Shared helper walks every surface incl. tuples; parametrized negative tests on 6 surfaces with clean baseline; header case covered by wire asserts not the helper; no negative case for span/metric name or log attribute."
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "connect-otel-to-runs",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-11-29T14:16:37Z",
+      "baseRef": "e0a07b56ad72c9fa81f3f2a71254eb6266d1290e",
+      "baseDirty": true,
+      "notes": "Already dirty at start (phases 1-2 + memory, uncommitted): docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,pyproject.toml,src/adops/application/ports.py,src/adops/application/run_pipeline.py,tests/unit/application/fakes.py,tests/unit/application/test_run_pipeline.py,uv.lock,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.status.last_good.json,src/adops/infrastructure/otel_export.py,tests/unit/infrastructure/test_otel_export.py,tests/unit/otel_support.py | Changed: src/adops/interface/run_command.py, src/adops/interface/server.py, tests/unit/interface/test_run_command.py, tests/unit/interface/test_server.py, tests/unit/otel_support.py (unplanned: InMemoryEndpoints stand-in for to_endpoint + root_spans/metric_points, shared by both test modules). build_otel_export(env, environment) gates on a non-blank endpoint and stage/prod; run_project and server._runner build one exporter per Pipeline run, pass telemetry to run_in_environment -> run_pipeline (not _run_branch), and export_run_lines sends masked result lines when run_id is set, then always shuts down (bounded, errors swallowed); run_project also shuts down when the run raises. OTEL_TIMEOUT_SECONDS=5 for exporter timeout and shutdown. | Graded by fresh subagent: both 10s named above-bar reasons, no 10->9 demotions. A first gate run without ADOPS_TEST_POSTGRES_DSN errored on 81 Postgres tests (env, not code); rerun with the DSN green. Compensation: none.",
+      "unplannedFiles": [
+        "tests/unit/otel_support.py"
+      ],
+      "completedAt": "2026-11-29T14:29:23Z",
+      "gateRun": [
+        "g1: uv run ruff check && ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov: pass (2491, 100%)",
+        "g4: uv sync --locked: pass",
+        "g2/g3: not applicable (no tests/e2e, ci.yml or templates paths touched)"
+      ],
+      "gradeResult": {
+        "phaseId": "connect-otel-to-runs",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "endpoint-gates-construction",
+            "score": 10,
+            "minScore": 8,
+            "passed": true
+          },
+          {
+            "dimensionId": "stage-prod-only-scope",
+            "score": 9,
+            "minScore": 8,
+            "passed": true
+          },
+          {
+            "dimensionId": "result-lines-match-run-log",
+            "score": 10,
+            "minScore": 8,
+            "passed": true
+          },
+          {
+            "dimensionId": "down-collector-is-invisible",
+            "score": 9,
+            "minScore": 8,
+            "passed": true
+          },
+          {
+            "dimensionId": "end-to-end-secret-scan",
+            "score": 9,
+            "minScore": 9,
+            "passed": true
+          }
+        ],
+        "summary": "All five pass; gaps: no --changed/deploy export test, no Server down-collector time bound, Server secret scan uses a stubbed run_pipeline."
+      }
+    },
+    {
+      "phaseId": "grafana-profile-demo-template",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-11-29T14:39:49Z",
+      "baseRef": "e0a07b56ad72c9fa81f3f2a71254eb6266d1290e",
+      "baseDirty": true,
+      "notes": "Already dirty at start (phases 1-3 uncommitted): docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,pyproject.toml,src/adops/application/ports.py,src/adops/application/run_pipeline.py,src/adops/interface/run_command.py,src/adops/interface/server.py,tests/unit/application/fakes.py,tests/unit/application/test_run_pipeline.py,tests/unit/interface/test_run_command.py,tests/unit/interface/test_server.py,uv.lock,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.status.last_good.json,src/adops/infrastructure/otel_export.py,tests/unit/infrastructure/test_otel_export.py,tests/unit/otel_support.py | Phase 4 changed: src/adops/templates/demo/docker-compose.yml (grafana profile: otel_collector contrib 0.166.0 on 127.0.0.1:${ADOPS_OTLP_PORT}, lgtm 0.41.2 on 127.0.0.1:${ADOPS_GRAFANA_PORT}, lgtm_data volume), .env.example (ADOPS_OTLP_PORT=4318, ADOPS_GRAFANA_PORT=3001, commented endpoint), new otel/collector.yaml, otel/grafana/provisioning/dashboards.yaml, otel/grafana/dashboards/adops-runs.json (8 panels, sum_over_time over $__range/$__interval since each run exports once at shutdown), tests/unit/interface/test_init_command.py (+10 otel/grafana tests, updated profile-less compose test), ci.yml demo wheel loop, playbook Telemetry section, README bullet. Amendment 1: Grafana port 3001.",
+      "unplannedFiles": [],
+      "amendments": [
+        {
+          "at": "2026-11-29T14:46:08Z",
+          "by": "execute",
+          "reason": "Contract set ADOPS_GRAFANA_PORT=3000, but the demo .env.example has DAGSTER_WEBSERVER_PORT=3000 and the webserver runs with network_mode: host, so Grafana on 127.0.0.1:3000 would clash with a running Server. Grafana goes on 3001; the goal (localhost-only, port from .env) is unchanged.",
+          "grounding": "src/adops/templates/demo/.env.example DAGSTER_WEBSERVER_PORT=3000; discovery conflict: network_mode host",
+          "before": {
+            "changes": [
+              "Add uncommented ADOPS_OTLP_PORT=4318 and ADOPS_GRAFANA_PORT=3000 to .env.example, and OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 commented out, never referenced as ${...} in compose."
+            ]
+          },
+          "after": {
+            "changes": [
+              "Add uncommented ADOPS_OTLP_PORT=4318 and ADOPS_GRAFANA_PORT=3001 to .env.example (3001, not 3000: the Server webserver uses network_mode host and DAGSTER_WEBSERVER_PORT=3000, so publishing Grafana on 127.0.0.1:3000 would clash), and OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 commented out, never referenced as ${...} in compose."
+            ]
+          }
+        }
+      ],
+      "gateRun": [
+        "g1 uv run ruff check && uv run pytest tests/unit --cov: pass (2500 passed, 100%)",
+        "g3 uv build --wheel + unzip -l: every otel/ file listed: pass",
+        "g4 uv sync --locked: pass",
+        "docker compose config --services (no profile = shop warehouse dagster_meta, unchanged vs HEAD; --profile grafana adds lgtm otel_collector); --profile grafana --profile server config -q: pass",
+        "otelcol-contrib:0.166.0 validate --config otel/collector.yaml: pass; docker manifest inspect grafana/otel-lgtm:0.41.2: exists"
+      ],
+      "completedAt": "2026-11-29T14:48:26Z",
+      "gradeResult": {
+        "phaseId": "grafana-profile-demo-template",
+        "dimensionScores": [
+          {
+            "dimensionId": "profile-is-opt-in-and-local",
+            "score": 9,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "profile-only services on 127.0.0.1 tested; docker compose config checked by hand, not by a test"
+          },
+          {
+            "dimensionId": "images-pinned",
+            "score": 10,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "anchored fullmatch x.y.z rejects :0.41, :latest, -rc tags; contrib image supports the attributes example"
+          },
+          {
+            "dimensionId": "dashboard-queries-real-metric-names",
+            "score": 9,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "names derived from otel_export constants, no rate(); suffixes typed in test and variable queries unchecked"
+          },
+          {
+            "dimensionId": "env-example-and-collector-config",
+            "score": 10,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "test resolves every pipeline component and pins in-container 0.0.0.0:4318 receiver; otelcol validate exit 0"
+          },
+          {
+            "dimensionId": "files-shipped-and-documented",
+            "score": 9,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "byte-compare init test, wheel loop guarded by test, playbook+README anchor correct; Grafana steps not run live"
+          }
+        ],
+        "overallPass": true,
+        "healerHint": ""
+      }
+    },
+    {
+      "phaseId": "grafana-profile-e2e",
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "startedAt": "2026-11-29T14:49:26Z",
+      "baseRef": "e0a07b56ad72c9fa81f3f2a71254eb6266d1290e",
+      "baseDirty": true,
+      "notes": "already dirty at start: .github/workflows/ci.yml,README.md,docs/playbooks/run-stage-and-prod-on-a-mac.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,pyproject.toml,src/adops/application/ports.py,src/adops/application/run_pipeline.py,src/adops/interface/run_command.py,src/adops/interface/server.py,src/adops/templates/demo/.env.example,src/adops/templates/demo/docker-compose.yml,tests/unit/application/fakes.py,tests/unit/application/test_run_pipeline.py,tests/unit/interface/test_init_command.py,tests/unit/interface/test_run_command.py,tests/unit/interface/test_server.py,uv.lock,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.status.last_good.json,src/adops/infrastructure/otel_export.py,src/adops/templates/demo/otel/,tests/unit/infrastructure/test_otel_export.py,tests/unit/otel_support.py | changed: tests/e2e/test_server.py (new test_server_exports_otel_to_the_grafana_profile + GrafanaProfile fixture, postgres-only), src/adops/infrastructure/otel_export.py (keep SDK default Content-Type/User-Agent under explicit headers), tests/unit/infrastructure/test_otel_export.py (content-type assert); amendment 1 added the last two to filesAffected after a real collector returned 415. Local e2e: case 13s, 62s with fixtures; CI job time not yet measured (needs a push).",
+      "amendments": [
+        {
+          "at": "2026-11-29T14:58:11Z",
+          "by": "execute",
+          "reason": "The e2e run against a real collector got HTTP 415 Unsupported Media Type on every signal: otel_export._only_explicit_headers replaces the exporter header dict wholesale and drops the SDK default Content-Type: application/x-protobuf (and User-Agent). Unit tests used a fake collector that accepts any content type. The goal (prove export works end to end) is unchanged; a two-line adapter fix plus a unit assert is required for the e2e case to pass.",
+          "grounding": "manual probe against otel/opentelemetry-collector-contrib:0.166.0 printed Failed to export spans/metrics/logs batch code: 415; opentelemetry/exporter/otlp/proto/http/__init__.py _OTLP_HTTP_HEADERS",
+          "before": {
+            "filesAffected": [
+              "tests/e2e/test_server.py",
+              "tests/e2e/conftest.py"
+            ]
+          },
+          "after": {
+            "filesAffected": [
+              "tests/e2e/test_server.py",
+              "tests/e2e/conftest.py",
+              "src/adops/infrastructure/otel_export.py",
+              "tests/unit/infrastructure/test_otel_export.py"
+            ],
+            "changes": [
+              "Keep the SDK default OTLP/HTTP headers (Content-Type application/x-protobuf, User-Agent) under the explicit headers in _only_explicit_headers, still dropping ambient OTEL_EXPORTER_OTLP_*HEADERS.",
+              "Assert content-type application/x-protobuf in the unit test that sends all three signals to a local HTTP collector."
+            ]
+          }
+        }
+      ],
+      "unplannedFiles": []
+    }
+  ]
+}

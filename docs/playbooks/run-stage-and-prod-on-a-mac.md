@@ -204,6 +204,47 @@ Things to know:
 - Each stage and prod run also writes Load Records (start and finish time, outcome and rows loaded
   per Step and table) to `adops._adops_load_history` in that Environment's Warehouse.
 
+## Telemetry (OpenTelemetry and Grafana)
+
+Stage and prod runs can send a trace per run, Step metrics and their result lines over
+OpenTelemetry (OTLP over HTTP). The demo Project has an optional `grafana` profile with an OTel
+collector and Grafana (with Tempo, Loki and Prometheus) to view them on this Mac.
+
+1. Check free disk first. The Grafana image is over 1 GB:
+
+   ```bash
+   df -h /
+   ```
+
+2. Turn sending on: in `.env`, uncomment this line.
+
+   ```bash
+   OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+   ```
+
+3. Start the collector and Grafana:
+
+   ```bash
+   docker compose --profile grafana up -d
+   ```
+
+4. Run a Pipeline in stage (`adops run shop_sync --env stage`), or let the Server run it. Open
+   Grafana at `http://127.0.0.1:3001` (`ADOPS_GRAFANA_PORT` in `.env`) and pick the **adops runs**
+   dashboard. Traces are under Explore → Tempo, result lines under Explore → Loki.
+
+Things to know:
+
+- **Only stage and prod runs send anything.** dev and Branch runs, and runs that never started,
+  send nothing.
+- **A retried scheduled run gives one trace per attempt.**
+- **To filter or forward, edit `otel/collector.yaml`.** It has a commented example that drops an
+  attribute, and its exporter can point at your own backend instead of Grafana. Restart with
+  `docker compose --profile grafana restart otel_collector`.
+- **Grafana has no login here.** Anyone who can reach its port is an admin, so the profile
+  publishes both ports on `127.0.0.1` only. Reach it from another machine through an SSH tunnel.
+- **A stopped collector does not fail a run.** adops sends nothing and carries on; turn sending off
+  by commenting the line out again.
+
 ## Recorded trial
 
 Tried on 2026-11-23 on a Mac (macOS 27.2.1, Apple silicon) with **OrbStack 2.2.5, Docker Engine

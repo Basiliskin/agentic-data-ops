@@ -160,3 +160,11 @@
 - 2026-11-29 | horizon 21 | Load Records carry a uuid4 run id minted per run, not the Dagster run id (retries reuse it); a failed write adds a type-only problem line and never fails the run
 - 2026-11-29 | horizon 21 | Freshness proof is unit tests plus one Postgres-only Server e2e case (pause Schedule -> Stale Alert, unpause -> Recovery Notice) — user choice
 - 2026-11-29 | horizon 21 | CI e2e runs as two parallel matrix jobs (sync + Server-on-DuckDB; Server-on-Postgres), each keeping timeout-minutes 20; the single job was at 19 of 20 min — user choice
+- 2026-11-29 | horizon 22 | OTel telemetry is exported only for stage/prod runs, built only from the Load Records they write; dev, Branch and never-started runs export nothing — user choice
+- 2026-11-29 | horizon 22 | Telemetry is sent only when OTEL_EXPORTER_OTLP_ENDPOINT is set (project_env, process env wins); OTLP over HTTP; off by default — user choice
+- 2026-11-29 | horizon 22 | Result lines are exported as OTel logs, masked again at export; scheduled Server runs send their result lines but still write no Run Log file (h11 stands) — user choice
+- 2026-11-29 | horizon 22 | A failed or unreachable collector is silent: no problem line, no change to outcome, exit code, CLI or Run Log text; shutdown is bounded — user choice
+- 2026-11-29 | horizon 22 | adops uses private OTel Tracer/Meter/Logger providers and never sets the global ones — because dbt uses the global tracer and its spans can hold SQL
+- 2026-11-29 | horizon 22 | run_id goes on spans and logs only, never as a metric label; a retried scheduled run gives one trace per attempt — because metric cardinality must stay bounded
+- 2026-11-29 | horizon 22 | The demo 'grafana' compose profile is a pinned standalone OTel collector on 127.0.0.1:4318 forwarding to one pinned grafana/otel-lgtm with one dashboard — user choice
+- 2026-11-29 | horizon 22 | OTel proof is unit tests with in-memory exporters + a Secret Scan, plus one Postgres-only e2e case in the 'Server on Postgres' CI job — user choice

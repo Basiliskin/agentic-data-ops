@@ -297,6 +297,7 @@ class RunResult:
     environment: str
     steps: tuple[StepReport, ...]
     problems: tuple[str, ...] = ()
+    run_id: str | None = None
 
     @property
     def succeeded(self) -> bool:
@@ -334,6 +335,11 @@ class LoadRecord:
 @runtime_checkable
 class LoadHistory(Protocol):
     def record(self, records: Sequence[LoadRecord]) -> None: ...
+
+
+@runtime_checkable
+class RunTelemetry(Protocol):
+    def export(self, records: Sequence[LoadRecord]) -> None: ...
 
 
 @runtime_checkable

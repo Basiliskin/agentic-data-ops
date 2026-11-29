@@ -15,6 +15,7 @@ from adops.application.freshness_check import check_freshness
 from adops.application.ports import (
     ResolvedDuckDb,
     RunResult,
+    RunTelemetry,
     StepReport,
     StepStatus,
     WarehouseLocked,
@@ -35,8 +36,10 @@ from adops.infrastructure.webhook_alerts import WebhookAlertSender
 from adops.interface.run_command import (
     RUN_ERRORS,
     build_clock,
+    build_otel_export,
     build_warehouse_lock,
     error_lines,
+    export_run_lines,
     pipeline_files,
     project_env,
     read_settings,
@@ -113,19 +116,35 @@ def _runner(
     project: Path, environment: str, first_steps: Mapping[str, str]
 ) -> Callable[[str], RunResult]:
     def run(pipeline: str) -> RunResult:
-        # A run waiting for the Warehouse lock holds the single run slot
-        # (max_concurrent_runs: 1), so later scheduled runs queue behind it. This is accepted.
-        try:
-            return run_in_environment(project, pipeline, environment, InOrderOrchestrator())
-        except RUN_ERRORS as error:
-            message = "; ".join(error_lines(error))
-        except Exception as error:
-            # Only the type: an unexpected error was never redacted and may hold a secret.
-            message = type(error).__name__
-        failed = StepReport(first_steps[pipeline], StepStatus.FAILED, error=message)
-        return RunResult(pipeline, environment, (failed,))
+        # Built per run, so a retry is its own trace; the Server writes no Run Log file.
+        telemetry = build_otel_export(project_env(project), environment)
+        result = _run_once(project, pipeline, environment, first_steps[pipeline], telemetry)
+        export_run_lines(project, result, telemetry)
+        return result
 
     return run
+
+
+def _run_once(
+    project: Path,
+    pipeline: str,
+    environment: str,
+    first_step: str,
+    telemetry: RunTelemetry | None,
+) -> RunResult:
+    # A run waiting for the Warehouse lock holds the single run slot
+    # (max_concurrent_runs: 1), so later scheduled runs queue behind it. This is accepted.
+    try:
+        return run_in_environment(
+            project, pipeline, environment, InOrderOrchestrator(), telemetry=telemetry
+        )
+    except RUN_ERRORS as error:
+        message = "; ".join(error_lines(error))
+    except Exception as error:
+        # Only the type: an unexpected error was never redacted and may hold a secret.
+        message = type(error).__name__
+    failed = StepReport(first_step, StepStatus.FAILED, error=message)
+    return RunResult(pipeline, environment, (failed,))
 
 
 def _on_failure(project: Path, webhook: SecretReference | None) -> Callable[[RunResult], None]:

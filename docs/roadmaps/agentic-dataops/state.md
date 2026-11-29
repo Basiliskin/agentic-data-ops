@@ -43,3 +43,4 @@
 - 2026-11-28 | horizon 20 | completed | 2 phases | 0 amendments | DuckDB Server on AWS: all 7 checks passed after 2 small fixes (DuckDB close race after flock, dlt leftover load after kill -9); min size 2 vCPU/8 GB/20 GB
 - 2026-11-29 | horizon 21 | planned | 5 phases (Stale Limit key, Load Records, freshness check, Server sensor, e2e+docs); gate passed after heal (0 blockers, 1 major fixed)
 - 2026-11-29 | horizon 21 | completed | 5 phases | 1 amendment (phase 5: CI e2e split into 2 matrix jobs) | 0 overrides
+- 2026-11-29 | horizon 22 | planned | 5 phases (telemetry port + run id, OTLP adapter, connect to CLI/Server runs, Grafana Profile in demo, e2e read-back); gate passed after heal (0 blockers, 1 major fixed)

@@ -2,6 +2,7 @@ import json
 import os
 import re
 import shutil
+import socket
 from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
@@ -14,9 +15,12 @@ import pytest
 import yaml
 from dagster import DagsterInstance, Definitions, execute_job, instance_for_test
 from dagster._core.definitions.reconstruct import ReconstructableJob, ReconstructableRepository
+from otel_support import InMemoryEndpoints, root_spans, secret_scan
 from typer.testing import CliRunner
 
 from adops.application.ports import (
+    LOADED,
+    LoadRecord,
     ResolvedDuckDb,
     ResolvedWarehouse,
     RunResult,
@@ -34,6 +38,7 @@ from adops.infrastructure.dagster_server import (
     build_server_definitions,
 )
 from adops.infrastructure.dlt_sync import duckdb_file
+from adops.infrastructure.otel_export import OtlpRunTelemetry
 from adops.infrastructure.warehouse_lock import warehouse_lock
 from adops.interface import cli, run_command, server
 from adops.interface.server import (
@@ -163,16 +168,17 @@ def test_runs_go_through_run_in_environment_with_the_in_order_orchestrator(
     calls = []
     passed = RunResult("shop_sync", "stage", (StepReport("sync_shop", StepStatus.PASSED),))
 
-    def run_in_environment(project_dir, pipeline, environment, orchestrator):
-        calls.append((project_dir, pipeline, environment, orchestrator))
+    def run_in_environment(project_dir, pipeline, environment, orchestrator, *, telemetry):
+        calls.append((project_dir, pipeline, environment, orchestrator, telemetry))
         return passed
 
     monkeypatch.setattr(server, "run_in_environment", run_in_environment)
     load_definitions(environ(project))
 
     assert captured["run"]("shop_sync") is passed
-    [(project_dir, pipeline, environment, orchestrator)] = calls
+    [(project_dir, pipeline, environment, orchestrator, telemetry)] = calls
     assert (project_dir, pipeline, environment) == (project.resolve(), "shop_sync", "stage")
+    assert telemetry is None
     assert isinstance(orchestrator, InOrderOrchestrator)
 
 
@@ -237,7 +243,7 @@ def test_a_missing_secret_becomes_the_failed_result_adops_run_prints(
 
 
 def test_an_unexpected_error_keeps_only_its_type_name(project, captured, monkeypatch):
-    def explode(*_):
+    def explode(*_, **__):
         raise RuntimeError(f"postgres://u:{SENTINEL}@h")
 
     monkeypatch.setattr(server, "run_in_environment", explode)
@@ -252,7 +258,7 @@ def test_an_unexpected_error_keeps_only_its_type_name(project, captured, monkeyp
 
 
 def test_a_failed_run_reaches_on_failure_from_the_dagster_job(project, monkeypatch):
-    def explode(*_):
+    def explode(*_, **__):
         raise RuntimeError(SENTINEL)
 
     failures: list[RunResult] = []
@@ -309,7 +315,7 @@ def alerting(project: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv(WEBHOOK_VARIABLE, raising=False)
     assert f"alert_webhook_env: {WEBHOOK_VARIABLE}\n" in (project / "adops.yaml").read_text()
 
-    def explode(*_):
+    def explode(*_, **__):
         raise RuntimeError(SENTINEL)
 
     monkeypatch.setattr(server, "run_in_environment", explode)
@@ -437,7 +443,7 @@ class ReleaseServer:
         self.switch_to: str | None = None
 
     def run_pipeline(
-        self, pipeline_text, settings_text, *args, records, deploy, load_history
+        self, pipeline_text, settings_text, *args, records, deploy, load_history, telemetry
     ) -> RunResult:
         env, transform, fingerprinting = args[1], args[6], args[8]
         dbt = fingerprinting.files.read_tree("dbt")
@@ -772,3 +778,110 @@ def test_a_duckdb_tick_tries_the_lock_once_and_closes_duckdb_before_release(
             "SELECT pipeline, table_name, alerted_at FROM adops._adops_freshness_state"
         ).fetchall()
     assert rows == [("shop_sync", "customers", None)]
+
+
+HEADER_TOKEN = "otel-server-header-token"
+OTEL_VALUES = {
+    "WAREHOUSE_PASSWORD": SENTINEL,
+    "SHOP_PASSWORD": f"{SENTINEL}-shop",
+    "OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector.internal:4318",
+    "OTEL_EXPORTER_OTLP_HEADERS": f"Authorization=Bearer {HEADER_TOKEN}",
+}
+RUN_ID = "11111111-2222-3333-4444-555555555555"
+LEAK = f"Step sync_shop: password {SENTINEL} rejected"
+
+
+@pytest.fixture
+def otel(project, monkeypatch):
+    (project / ".env").write_text("".join(f"{k}={v}\n" for k, v in OTEL_VALUES.items()))
+    for name in OTEL_VALUES:
+        monkeypatch.delenv(name, raising=False)
+    endpoints = InMemoryEndpoints()
+    monkeypatch.setattr(OtlpRunTelemetry, "to_endpoint", endpoints)
+    return endpoints
+
+
+@pytest.fixture
+def leaking_run(locks, monkeypatch):
+    def run_pipeline(*_, telemetry=None, **__):
+        moment = datetime(2026, 11, 29, 6, tzinfo=UTC)
+        record = LoadRecord(
+            RUN_ID,
+            "shop_sync",
+            "stage",
+            "sync_shop",
+            "sync",
+            "customers",
+            LOADED,
+            moment,
+            moment,
+            3,
+        )
+        if telemetry is not None:
+            telemetry.export([record])
+        failed = StepReport("sync_shop", StepStatus.FAILED, error=LEAK)
+        return RunResult("shop_sync", "stage", (failed,), run_id=RUN_ID)
+
+    monkeypatch.setattr(run_command, "run_pipeline", run_pipeline)
+
+
+@pytest.mark.usefixtures("leaking_run")
+def test_a_scheduled_run_exports_its_masked_result_lines_and_writes_no_run_log(
+    project, captured, otel
+):
+    load_definitions(environ(project))
+
+    result = captured["run"]("shop_sync")
+
+    [run] = otel.runs
+    [root] = root_spans(run)
+    assert root.attributes["run_id"] == RUN_ID
+    expected = [line.replace(SENTINEL, "***") for line in run_command.result_lines(result)]
+    assert [log.log_record.body for log in run.logs] == expected
+    assert "  Step sync_shop: password *** rejected" in expected
+    for log in run.logs:
+        assert log.log_record.attributes["run_id"] == RUN_ID
+        assert log.log_record.trace_id == root.context.trace_id
+    assert not (project / ".adops" / "logs").exists()
+    secrets = [*OTEL_VALUES.values(), HEADER_TOKEN, SENTINEL]
+    assert secret_scan(run, secrets) == []
+
+
+@pytest.mark.usefixtures("leaking_run")
+def test_each_scheduled_run_builds_and_shuts_down_its_own_exporter(project, captured, otel):
+    load_definitions(environ(project))
+
+    captured["run"]("shop_sync")
+    captured["run"]("shop_sync")
+
+    assert len(otel.built) == len(otel.runs) == 2
+
+
+def test_a_scheduled_run_that_fails_early_exports_nothing(project, captured, otel, locks):
+    locks.error = WarehouseLocked("stage", 0)
+    load_definitions(environ(project))
+
+    result = captured["run"]("shop_sync")
+
+    assert not result.succeeded
+    [run] = otel.runs
+    assert run.spans == () and run.logs == ()
+
+
+@pytest.mark.usefixtures("leaking_run")
+def test_an_unreachable_collector_leaves_the_scheduled_run_outcome_unchanged(
+    project, captured, monkeypatch
+):
+    monkeypatch.setattr(run_command, "OTEL_TIMEOUT_SECONDS", 1.0)
+    monkeypatch.setenv("WAREHOUSE_PASSWORD", SENTINEL)
+    monkeypatch.setenv("SHOP_PASSWORD", SENTINEL)
+    load_definitions(environ(project))
+    without = captured["run"]("shop_sync")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", f"http://127.0.0.1:{port}")
+
+    down = captured["run"]("shop_sync")
+
+    assert down == without

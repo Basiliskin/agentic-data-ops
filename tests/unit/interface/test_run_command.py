@@ -1,6 +1,8 @@
 import os
 import re
+import socket
 import sqlite3
+import time
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -8,6 +10,7 @@ from typing import NoReturn
 
 import duckdb
 import pytest
+from otel_support import InMemoryEndpoints, metric_points, root_spans, secret_scan
 from typer.testing import CliRunner
 
 from adops.application.ports import (
@@ -57,6 +60,7 @@ from adops.infrastructure.dbt_transform import (
 from adops.infrastructure.deploy_state_store import WarehouseDeployStateStore
 from adops.infrastructure.dlt_sync import DltSync
 from adops.infrastructure.load_history_store import LOAD_HISTORY_TABLE, WarehouseLoadHistoryStore
+from adops.infrastructure.otel_export import OtlpRunTelemetry
 from adops.infrastructure.postgres_reverse_sync import PostgresReverseSync
 from adops.infrastructure.schema_snapshot_store import WarehouseSnapshotStore
 from adops.infrastructure.step_fingerprint_store import ProjectTree, WarehouseFingerprintStore
@@ -506,15 +510,15 @@ def test_adops_run_goes_through_run_in_environment_with_the_built_orchestrator(
 ):
     calls: list[tuple[object, ...]] = []
 
-    def capture(*args: object, lock_timeout: float, changed: bool) -> RunResult:
-        calls.append((*args, lock_timeout, changed))
+    def capture(*args: object, lock_timeout: float, changed: bool, telemetry: object) -> RunResult:
+        calls.append((*args, lock_timeout, changed, telemetry))
         return RunResult("shop_sync", "dev", ())
 
     monkeypatch.setattr(run_command, "run_in_environment", capture)
 
     assert invoke(project).exit_code == 0
     assert calls == [
-        (project.resolve(), "shop_sync", "dev", orchestrator, DEFAULT_LOCK_TIMEOUT, False)
+        (project.resolve(), "shop_sync", "dev", orchestrator, DEFAULT_LOCK_TIMEOUT, False, None)
     ]
 
 
@@ -2630,3 +2634,251 @@ def test_a_stage_run_on_postgres_leaves_its_load_records_in_the_warehouse(
         ("sync_shop", "customers", LOADED, 20, True, True),
         ("sync_shop", "orders", LOADED, 2, True, True),
     ]
+
+
+OTEL_ENDPOINT = "http://collector.internal:4318"
+HEADER_TOKEN = "otel-header-token-sentinel"
+OTEL_HEADERS = f"Authorization=Bearer {HEADER_TOKEN},x-tenant=acme"
+
+
+@pytest.fixture
+def otel(monkeypatch):
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_HEADERS", raising=False)
+    endpoints = InMemoryEndpoints()
+    monkeypatch.setattr(OtlpRunTelemetry, "to_endpoint", endpoints)
+    return endpoints
+
+
+def write_dotenv(project: Path, **values: str) -> None:
+    (project / ".env").write_text("".join(f"{name}={value}\n" for name, value in values.items()))
+
+
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_no_otlp_endpoint_builds_no_exporter(otel, value):
+    env = {} if value is None else {"OTEL_EXPORTER_OTLP_ENDPOINT": value}
+
+    assert run_command.build_otel_export(env, "stage") is None
+    assert otel.built == []
+
+
+@pytest.mark.parametrize("environment", ["dev", "br_feat", "qa"])
+def test_only_stage_and_prod_build_an_exporter(otel, environment):
+    env = {"OTEL_EXPORTER_OTLP_ENDPOINT": OTEL_ENDPOINT}
+
+    assert run_command.build_otel_export(env, environment) is None
+    assert otel.built == []
+
+
+def test_the_exporter_takes_the_endpoint_and_headers(otel):
+    env = {"OTEL_EXPORTER_OTLP_ENDPOINT": OTEL_ENDPOINT, "OTEL_EXPORTER_OTLP_HEADERS": OTEL_HEADERS}
+
+    assert isinstance(run_command.build_otel_export(env, "prod"), OtlpRunTelemetry)
+    assert otel.built == [
+        (OTEL_ENDPOINT, {"authorization": f"Bearer {HEADER_TOKEN}", "x-tenant": "acme"})
+    ]
+
+
+def test_the_real_exporter_is_built_for_the_endpoint():
+    built = run_command.build_otel_export({"OTEL_EXPORTER_OTLP_ENDPOINT": OTEL_ENDPOINT}, "stage")
+
+    assert isinstance(built, OtlpRunTelemetry)
+    built.shutdown(timeout_seconds=1)
+
+
+def test_a_stage_run_without_an_endpoint_opens_no_connection(
+    project, branch_project, otel, monkeypatch
+):
+    connects: list[object] = []
+
+    def refuse(self, address):
+        connects.append(address)
+        raise OSError("no connections in this test")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+
+    result = invoke(project, "--env", "stage")
+
+    assert result.exit_code == 0, result.output
+    assert otel.built == [] and connects == []
+
+
+def test_an_endpoint_in_the_project_dotenv_reaches_the_exporter(project, branch_project, otel):
+    write_dotenv(
+        project, OTEL_EXPORTER_OTLP_ENDPOINT=OTEL_ENDPOINT, OTEL_EXPORTER_OTLP_HEADERS=OTEL_HEADERS
+    )
+
+    result = invoke(project, "--env", "stage")
+
+    assert result.exit_code == 0, result.output
+    [(endpoint, headers)] = otel.built
+    assert endpoint == OTEL_ENDPOINT
+    assert headers["authorization"] == f"Bearer {HEADER_TOKEN}"
+
+
+def test_an_endpoint_in_the_shell_wins_over_dotenv(project, branch_project, otel, monkeypatch):
+    write_dotenv(project, OTEL_EXPORTER_OTLP_ENDPOINT="http://from-dotenv:4318")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", OTEL_ENDPOINT)
+
+    assert invoke(project, "--env", "stage").exit_code == 0
+    assert [endpoint for endpoint, _ in otel.built] == [OTEL_ENDPOINT]
+
+
+def test_dev_and_branch_runs_export_nothing_with_the_endpoint_set(
+    project, branch_project, fingerprint_store, otel, monkeypatch
+):
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", OTEL_ENDPOINT)
+    stage_ran(project, fingerprint_store, BRANCH_PIPELINE)
+    edit_model(project)
+
+    dev = invoke(project)
+    branch = invoke(project, "--branch", "feat")
+
+    assert dev.exit_code == branch.exit_code == 0, dev.output + branch.output
+    assert otel.built == [] and otel.runs == []
+
+
+def test_a_stage_run_exports_one_trace_its_metrics_and_its_run_log_lines(
+    project, branch_project, load_history, otel, monkeypatch
+):
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", OTEL_ENDPOINT)
+
+    result = invoke(project, "--env", "stage")
+
+    assert result.exit_code == 0, result.output
+    [run] = otel.runs
+    [root] = root_spans(run)
+    run_id = load_history.records[0].run_id
+    assert root.attributes["run_id"] == run_id
+    assert {record.run_id for record in load_history.records} == {run_id}
+    assert len(run.spans) == 1 + len(load_history.records)
+    assert metric_points(run)
+    assert [log.log_record.body for log in run.logs] == the_run_log(project, "stage").splitlines()
+    for log in run.logs:
+        assert log.log_record.attributes["run_id"] == run_id
+        assert log.log_record.trace_id == root.context.trace_id
+
+
+def test_run_all_exports_one_trace_per_pipeline(project, branch_project, otel, monkeypatch):
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", OTEL_ENDPOINT)
+    other = BRANCH_PIPELINE.replace("name: shop_sync", "name: other_sync", 1)
+    (project / "pipelines" / "other_sync.yaml").write_text(other)
+
+    result = invoke_all(project, "--env", "stage")
+
+    assert result.exit_code == 0, result.output
+    assert len(otel.built) == len(otel.runs) == 2
+    roots = [root for run in otel.runs for root in root_spans(run)]
+    assert [root.attributes["pipeline"] for root in roots] == ["other_sync", "shop_sync"]
+    assert len({root.attributes["run_id"] for root in roots}) == 2
+
+
+def test_a_run_that_never_starts_shuts_its_exporter_down_and_exports_nothing(
+    stage_project, lock, otel, monkeypatch
+):
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", OTEL_ENDPOINT)
+    lock.error = WarehouseLocked("stage", 0)
+
+    result = invoke(stage_project, "--env", "stage")
+
+    assert result.exit_code == 1
+    [run] = otel.runs
+    assert run.spans == () and run.logs == () and metric_points(run) == []
+
+
+def test_an_unexpected_error_still_shuts_the_exporter_down(stage_project, otel, monkeypatch):
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", OTEL_ENDPOINT)
+
+    def explode(*_, **__):
+        raise RuntimeError(STAGE_SECRET)
+
+    monkeypatch.setattr(run_command, "run_pipeline", explode)
+
+    result = invoke(stage_project, "--env", "stage")
+
+    assert result.exit_code == 1
+    assert len(otel.runs) == 1
+    assert_no_secret(result)
+
+
+def closed_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def normalized_run_log(project: Path) -> str:
+    text = the_run_log(project, "stage")
+    for path in (project / ".adops" / "logs" / "stage").iterdir():
+        path.unlink()
+    return text
+
+
+def test_an_unreachable_collector_changes_no_output_exit_code_or_run_log(
+    project, branch_project, sync, monkeypatch
+):
+    monkeypatch.setattr(run_command, "OTEL_TIMEOUT_SECONDS", 1.0)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    sync.sync_error = RuntimeError(f"password {SENTINEL} rejected")
+    without = invoke(project, "--env", "stage")
+    without_log = normalized_run_log(project)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", f"http://127.0.0.1:{closed_port()}")
+
+    started = time.monotonic()
+    down = invoke(project, "--env", "stage")
+    elapsed = time.monotonic() - started
+
+    assert without.exit_code == 1
+    assert (down.exit_code, down.output) == (without.exit_code, without.output)
+    assert normalized_run_log(project) == without_log
+    assert elapsed < 1.0 + 3.0
+    assert not re.search(r"otel|telemetry|export", down.output, re.IGNORECASE)
+
+
+def test_a_failing_log_export_changes_nothing(project, branch_project, otel, monkeypatch):
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", OTEL_ENDPOINT)
+    working = invoke(project, "--env", "stage")
+
+    def refuse(self, *_):
+        raise ConnectionError("collector down")
+
+    monkeypatch.setattr(OtlpRunTelemetry, "export_result_lines", refuse)
+    failing = invoke(project, "--env", "stage")
+
+    assert (failing.exit_code, failing.output) == (working.exit_code, working.output)
+    assert len(otel.runs) == 2 and otel.runs[1].logs == ()
+
+
+@dataclass
+class EveryValueLeakingOrchestrator:
+    def execute(self, plan: RunPlan, sync: Sync) -> RunResult:
+        error = f"Step sync_shop: {SENTINEL} / {STAGE_SECRET} / {TARGET_SENTINEL} rejected"
+        failed = StepReport("sync_shop", StepStatus.FAILED, error=error)
+        return RunResult(plan.pipeline, plan.environment, (failed,))
+
+
+@pytest.mark.usefixtures("sync")
+def test_no_dotenv_secret_or_header_value_reaches_any_exported_signal(
+    stage_project, otel, monkeypatch
+):
+    values = {
+        "ADOPS_TEST_SHOP_PASSWORD": SENTINEL,
+        "ADOPS_TEST_STAGE_PASSWORD": STAGE_SECRET,
+        "ADOPS_TEST_CRM_PASSWORD": TARGET_SENTINEL,
+        "OTEL_EXPORTER_OTLP_ENDPOINT": OTEL_ENDPOINT,
+        "OTEL_EXPORTER_OTLP_HEADERS": OTEL_HEADERS,
+    }
+    write_dotenv(stage_project, **values)
+    for name in values:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(
+        run_command, "build_orchestrator", lambda _: EveryValueLeakingOrchestrator()
+    )
+
+    result = invoke(stage_project, "--env", "stage")
+
+    assert result.exit_code == 1
+    [run] = otel.runs
+    assert any("*** / *** / *** rejected" in log.log_record.body for log in run.logs)
+    secrets = [*values.values(), HEADER_TOKEN, SENTINEL, STAGE_SECRET, TARGET_SENTINEL]
+    assert secret_scan(run, secrets) == []
