@@ -19,6 +19,7 @@ from dagster._core.remote_origin import (
     RemoteJobOrigin,
     RemoteRepositoryOrigin,
 )
+from dagster._core.remote_representation.external_data import RepositorySnap
 from dagster._core.test_utils import create_run_for_test
 from dagster._core.types.loadable_target_origin import LoadableTargetOrigin
 from dagster._utils.schedules import is_valid_cron_string
@@ -135,9 +136,18 @@ def test_jobs_have_one_op_run_in_process_and_no_partitions():
     for job in definitions.jobs or []:
         assert isinstance(job, JobDefinition)
         assert job.executor_def is in_process_executor
-        assert [node.name for node in job.nodes] == ["run_pipeline"]
+        assert [node.name for node in job.nodes] == [f"run_{job.name}"]
         assert job.partitions_def is None
     assert only_schedule(definitions).job.partitions_def is None
+
+
+def test_a_server_with_several_pipelines_loads_as_one_code_location():
+    repository = two_pipelines().get_repository_def()
+
+    snapshot = RepositorySnap.from_def(repository)
+
+    assert sorted(job.name for job in repository.get_all_jobs()) == ["customers", "orders"]
+    assert sorted(job.name for job in snapshot.get_job_datas()) == ["customers", "orders"]
 
 
 @pytest.fixture
@@ -209,7 +219,7 @@ def test_an_unreachable_failure_retries_three_times_then_alerts_once():
     assert not result.success
     assert server.runs == ["orders"] * 4
     assert server.alerts == [unreachable()]
-    assert result.failure_data_for_node("run_pipeline").user_failure_data.description == (
+    assert result.failure_data_for_node("run_orders").user_failure_data.description == (
         UNREACHABLE
     )
 
@@ -249,7 +259,7 @@ def test_a_passing_run_never_alerts_and_stores_each_step_status_as_metadata():
 def test_the_failure_carries_the_step_error_and_step_statuses_only():
     result = execute(Server(check_failed()))
 
-    failure = result.failure_data_for_node("run_pipeline").user_failure_data
+    failure = result.failure_data_for_node("run_orders").user_failure_data
     assert failure.description == CHECK_FAILED
     stored = {key: value.value for key, value in failure.metadata.items()}
     assert stored == {"extract": "check_failed", "model": "skipped"}
@@ -258,7 +268,7 @@ def test_the_failure_carries_the_step_error_and_step_statuses_only():
 def test_a_failure_without_an_error_message_names_the_failing_step():
     result = execute(Server(check_failed(error=None)))
 
-    failure = result.failure_data_for_node("run_pipeline").user_failure_data
+    failure = result.failure_data_for_node("run_orders").user_failure_data
     assert failure.description == "Pipeline orders: Step extract check_failed"
 
 

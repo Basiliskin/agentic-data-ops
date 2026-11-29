@@ -117,7 +117,8 @@ def _pipeline_job(
     release: str,
     retry_delay_seconds: int,
 ) -> JobDefinition:
-    @op(name="run_pipeline")
+    # Op names must be unique across the whole code location, not only within one job.
+    @op(name=f"run_{name}")
     def run_pipeline(context: OpExecutionContext) -> None:
         context.instance.add_run_tags(context.run_id, {RELEASE_TAG: release})
         result = run(name)
