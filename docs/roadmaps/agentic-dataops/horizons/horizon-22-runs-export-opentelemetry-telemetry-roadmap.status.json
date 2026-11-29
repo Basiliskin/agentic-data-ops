@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.json",
   "roadmapTask": "OpenTelemetry profile: export run traces and metrics from Load Records through a local OTel collector, optional Grafana compose profile, tests that no span/metric/log carries a secret",
   "createdAt": "2026-11-29T10:59:56Z",
-  "updatedAt": "2026-11-29T15:16:38Z",
+  "updatedAt": "2026-11-29T16:02:39Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -244,12 +244,12 @@
     },
     {
       "phaseId": "grafana-profile-e2e",
-      "status": "blocked",
-      "attempts": 1,
+      "status": "done",
+      "attempts": 2,
       "startedAt": "2026-11-29T14:49:26Z",
       "baseRef": "e0a07b56ad72c9fa81f3f2a71254eb6266d1290e",
       "baseDirty": true,
-      "notes": "already dirty at start: .github/workflows/ci.yml,README.md,docs/playbooks/run-stage-and-prod-on-a-mac.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,pyproject.toml,src/adops/application/ports.py,src/adops/application/run_pipeline.py,src/adops/interface/run_command.py,src/adops/interface/server.py,src/adops/templates/demo/.env.example,src/adops/templates/demo/docker-compose.yml,tests/unit/application/fakes.py,tests/unit/application/test_run_pipeline.py,tests/unit/interface/test_init_command.py,tests/unit/interface/test_run_command.py,tests/unit/interface/test_server.py,uv.lock,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.status.last_good.json,src/adops/infrastructure/otel_export.py,src/adops/templates/demo/otel/,tests/unit/infrastructure/test_otel_export.py,tests/unit/otel_support.py | changed: tests/e2e/test_server.py (new test_server_exports_otel_to_the_grafana_profile + GrafanaProfile fixture, postgres-only), src/adops/infrastructure/otel_export.py (keep SDK default Content-Type/User-Agent under explicit headers), tests/unit/infrastructure/test_otel_export.py (content-type assert); amendment 1 added the last two to filesAffected after a real collector returned 415. Local e2e: case 13s, 62s with fixtures; CI job time not yet measured (needs a push).",
+      "notes": "already dirty at start: .github/workflows/ci.yml,README.md,docs/playbooks/run-stage-and-prod-on-a-mac.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,pyproject.toml,src/adops/application/ports.py,src/adops/application/run_pipeline.py,src/adops/interface/run_command.py,src/adops/interface/server.py,src/adops/templates/demo/.env.example,src/adops/templates/demo/docker-compose.yml,tests/unit/application/fakes.py,tests/unit/application/test_run_pipeline.py,tests/unit/interface/test_init_command.py,tests/unit/interface/test_run_command.py,tests/unit/interface/test_server.py,uv.lock,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-22-runs-export-opentelemetry-telemetry-roadmap.status.last_good.json,src/adops/infrastructure/otel_export.py,src/adops/templates/demo/otel/,tests/unit/infrastructure/test_otel_export.py,tests/unit/otel_support.py | changed: tests/e2e/test_server.py (new test_server_exports_otel_to_the_grafana_profile + GrafanaProfile fixture, postgres-only), src/adops/infrastructure/otel_export.py (keep SDK default Content-Type/User-Agent under explicit headers), tests/unit/infrastructure/test_otel_export.py (content-type assert); amendment 1 added the last two to filesAffected after a real collector returned 415. Local e2e: case 13s, 62s with fixtures; CI job time not yet measured (needs a push). | verify retry: re-graded ci-selection-and-budget only (7 -> 9) on CI evidence; other dimensions carried forward.",
       "amendments": [
         {
           "at": "2026-11-29T14:58:11Z",
@@ -277,7 +277,7 @@
         }
       ],
       "unplannedFiles": [],
-      "gateRun": "ruff check: pass; unit+cov (100%): pass, 2500 passed; e2e -k \"test_server and postgres\": pass, 5 passed in 706.6s locally (OTel case 13s); ruff format --check: fails only on pre-existing docs/agentic_dataops_production_spec.md, not a CI gate",
+      "gateRun": "ruff check: pass; unit+cov (100%): pass, 2500 passed; e2e -k \"test_server and postgres\": pass, 5 passed in 706.6s locally (OTel case 13s); ruff format --check: fails only on pre-existing docs/agentic_dataops_production_spec.md, not a CI gate; CI run 46277654426 on 0b7b70e: unit, e2e Postgres (12m30s), e2e DuckDB (14m01s) all success",
       "gradeResult": {
         "phaseId": "grafana-profile-e2e",
         "dimensionScores": [
@@ -301,12 +301,12 @@
           },
           {
             "dimensionId": "ci-selection-and-budget",
-            "score": 7,
-            "pass": false,
-            "evidence": "Selection proven by --collect-only (1 in Postgres job, 0 in DuckDB job), ci.yml untouched, local 11:46. Missing: no CI run of the Server on Postgres job exists because the phase is not pushed; cold-runner otel-lgtm pull time unmeasured."
+            "score": 9,
+            "pass": true,
+            "evidence": "CI run 46277654426 (commit 0b7b70e) green; Server on Postgres job 12m30s of 20 (was ~11:06), DuckDB job 14m01s does not collect it; matrix select unchanged. Not 10: case duration print is captured (no -s) in CI."
           }
         ],
-        "overallPass": false
+        "overallPass": true
       },
       "failures": [
         {
@@ -315,10 +315,12 @@
           "dimensionIds": [
             "ci-selection-and-budget"
           ],
-          "detail": "ci-selection-and-budget 7 < minScore 8: no pushed CI run of the Server on Postgres job to show the job total under 20 minutes"
+          "detail": "ci-selection-and-budget 7 < minScore 8: no pushed CI run of the Server on Postgres job to show the job total under 20 minutes",
+          "resolvedBy": "retry",
+          "resolution": "No code change; pushed as 0b7b70e and CI run 46277654426 proved the Postgres job at 12m30s under 20 min"
         }
       ],
-      "blockedReason": "ci-selection-and-budget scored 7 < 8: the pass criteria need a CI run of the Server on Postgres job under 20 minutes, and the change is not pushed. healerHint (signal debugging) does not apply. Clear by pushing, then verify --retry grafana-profile-e2e. Phase change: git diff <baseRef> -- tests/e2e/test_server.py plus the otel_export.py header fix."
+      "completedAt": "2026-11-29T16:02:39Z"
     }
   ]
 }
