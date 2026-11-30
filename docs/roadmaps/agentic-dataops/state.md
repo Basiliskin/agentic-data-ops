@@ -47,3 +47,5 @@
 - 2026-11-29 | horizon 22 | completed | 5 phases, 2 amendments, 0 overrides; OTel export proven end to end in CI (0b7b70e)
 - 2026-11-30 | horizon 23 | planned | 5 phases (dbt unreachable retried, resume start Step, Server Retry at Failed Step, Incremental state after lost .adops/, backup playbook); gate passed after heal (0 blockers, 1 major fixed)
 - 2026-11-30 | horizon 23 | completed | 5 phases | 1 amendment (restore puts .env back first) | retry resumes at the Failed Step, Incremental state survives losing .adops/ on Postgres, backup/restore playbook tried on the Mac
+- 2026-11-30 | horizon 24 | planned | 5 phases (Pipeline Lock per name, safe adops stores, dbt Lock, parallel Run Slots on Postgres + validate rules, adops backfill); gate passed after heal (0 blockers, 1 major fixed)
+- 2026-11-30 | horizon 24 | completed | 5 phases | 2 amendments (dbt Lock doc moved to phase 3; rewind without extract_state) | per-Pipeline locks + Run Slots on Postgres, dbt Lock, adops backfill; soak test is next

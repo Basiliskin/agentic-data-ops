@@ -1,12 +1,15 @@
 """Dagster jobs and schedules for the Server, one job per Pipeline.
 
 A retry starts at the Failed Step; Steps that passed in an earlier try are not re-run. A run
-keeps holding the Server's single run slot while it waits, so other Pipelines queue behind it.
+keeps holding its Run Slot while it waits. Every job is tagged with its Pipeline's name, which
+server/dagster.yaml limits to one run at a time; DuckDB jobs also carry the serial tag, which
+limits the whole Server to one run.
 """
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
+from typing import NamedTuple
 
 from dagster import (
     DagsterInstance,
@@ -46,6 +49,9 @@ IN_PROGRESS = [
 STALE = [DagsterRunStatus.STARTING, DagsterRunStatus.STARTED]
 STALE_RUN_FAILURE = "Marked failed when the Server started: the run was left running by a crash."
 RELEASE_TAG = "adops/release"
+PIPELINE_TAG = "adops/pipeline"
+SERIAL_TAG = "adops/serial"
+SERIAL_WAREHOUSE_TYPES = frozenset({"duckdb"})
 FRESHNESS_SENSOR = "adops_freshness_check"
 DEFAULT_FRESHNESS_INTERVAL_SECONDS = 60
 NOTHING_TO_REPORT = "freshness checked: nothing to report"
@@ -54,13 +60,22 @@ Runner = Callable[[str, str | None], RunResult]
 """Runs a Pipeline by name, starting at the given Step, or at the first Step for None."""
 
 
+class ServedPipeline(NamedTuple):
+    job: str
+    """The Pipeline file's stem: the Dagster job name and what `run` is called with."""
+    name: str
+    """The Pipeline's `name:`, which its Pipeline Lock is keyed by."""
+    schedule: Schedule | None
+
+
 def build_server_definitions(
-    pipelines: Sequence[tuple[str, Schedule | None]],
+    pipelines: Sequence[ServedPipeline],
     time_zone: str,
     run: Runner,
     on_failure: Callable[[RunResult], None],
     *,
     release: str,
+    warehouse_type: str,
     retry_delay_seconds: int = RETRY_DELAY_SECONDS,
     check_freshness: Callable[[], str | None] | None = None,
     freshness_interval_seconds: int = DEFAULT_FRESHNESS_INTERVAL_SECONDS,
@@ -68,19 +83,29 @@ def build_server_definitions(
 ) -> Definitions:
     """`run` reads any secret itself, inside the run worker; none goes into run config or tags.
 
+    `warehouse_type` is the served Environment's Warehouse type; on DuckDB every job is serial.
     `release` is the Project folder `run` reads; each run is tagged RELEASE_TAG with it.
     `check_freshness`, when given, runs on every tick of a sensor the daemon starts by itself.
     `resume_points` holds, per Dagster run id, the Step a waiting retry starts at. It lives only
     in the worker process: a crash loses it, and max_resume_run_attempts 0 then fails the run.
     """
     points = {} if resume_points is None else resume_points
+    serial = warehouse_type in SERIAL_WAREHOUSE_TYPES
     jobs = [
-        _pipeline_job(name, run, on_failure, release, retry_delay_seconds, points)
-        for name, _ in pipelines
+        _pipeline_job(
+            job_name,
+            _job_tags(name, serial),
+            run,
+            on_failure,
+            release,
+            retry_delay_seconds,
+            points,
+        )
+        for job_name, name, _ in pipelines
     ]
     schedules = [
         _schedule(job_def, schedule, time_zone)
-        for job_def, (_, schedule) in zip(jobs, pipelines, strict=True)
+        for job_def, (_, _, schedule) in zip(jobs, pipelines, strict=True)
         if schedule is not None
     ]
     sensors = (
@@ -132,8 +157,14 @@ def in_use_release_folders(instance: DagsterInstance, releases: PurePosixPath) -
     return ReleasesInUse(frozenset(names), untagged)
 
 
+def _job_tags(pipeline: str, serial: bool) -> dict[str, str]:
+    """Job-level tags, so the run queue sees them before the run starts."""
+    return {PIPELINE_TAG: pipeline, SERIAL_TAG: "true"} if serial else {PIPELINE_TAG: pipeline}
+
+
 def _pipeline_job(
     name: str,
+    tags: dict[str, str],
     run: Runner,
     on_failure: Callable[[RunResult], None],
     release: str,
@@ -156,7 +187,7 @@ def _pipeline_job(
         on_failure(result)
         raise Failure(description=_first_error(result), metadata=metadata, allow_retries=False)
 
-    @job(name=name, executor_def=in_process_executor)
+    @job(name=name, executor_def=in_process_executor, tags=tags)
     def pipeline_job() -> None:
         run_pipeline()
 

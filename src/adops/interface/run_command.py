@@ -68,22 +68,23 @@ from adops.domain.deploy_rerun import (
 from adops.domain.environment import Environment
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_pipeline, load_project_settings
+from adops.domain.pipeline import Pipeline
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.reverse_sync_diff import Diff
 from adops.domain.run_log import is_plain_name
 from adops.domain.transform import TransformStep
 from adops.infrastructure.clock import SystemClock
 from adops.infrastructure.dagster_orchestrator import DagsterOrchestrator, JobCompileError
-from adops.infrastructure.dbt_transform import DbtTransform
+from adops.infrastructure.dbt_transform import DbtTransform, LockedTransform
 from adops.infrastructure.deploy_state_store import WarehouseDeployStateStore
-from adops.infrastructure.dlt_sync import DltSync
+from adops.infrastructure.dlt_sync import CursorRewind, DltSync
 from adops.infrastructure.load_history_store import WarehouseLoadHistoryStore
 from adops.infrastructure.otel_export import OtlpRunTelemetry
 from adops.infrastructure.postgres_reverse_sync import PostgresReverseSync
 from adops.infrastructure.run_log_store import write_run_log
 from adops.infrastructure.schema_snapshot_store import WarehouseSnapshotStore
 from adops.infrastructure.step_fingerprint_store import ProjectTree, WarehouseFingerprintStore
-from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT, warehouse_lock
+from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT, dbt_lock, warehouse_lock
 from adops.interface import project_secrets
 
 SETTINGS_FILE = Path("adops.yaml")
@@ -129,8 +130,16 @@ def build_sync(
     kind: str,
     *,
     layout: SchemaLayout = DEFAULT_LAYOUT,
+    rewind: CursorRewind | None = None,
 ) -> Sync:
-    return DltSync(project, pipeline, environment=environment, warehouse_kind=kind, layout=layout)
+    return DltSync(
+        project,
+        pipeline,
+        environment=environment,
+        warehouse_kind=kind,
+        layout=layout,
+        rewind=rewind,
+    )
 
 
 def build_snapshot_store(
@@ -167,10 +176,19 @@ def build_transform(
     *,
     target_schema: str = DEFAULT_LAYOUT.analytics,
     raw_schemas: Mapping[str, str] | None = None,
+    environment: str = "",
+    lock_timeout: float = DEFAULT_LOCK_TIMEOUT,
 ) -> Transform:
-    return DbtTransform(
+    """The dbt Transform; on Postgres it holds the dbt Lock, waiting up to `lock_timeout`.
+
+    DuckDB needs no dbt Lock: its Warehouse lock already lets one run at a time in.
+    """
+    transform = DbtTransform(
         project, warehouse_kind=kind, target_schema=target_schema, raw_schemas=raw_schemas or {}
     )
+    if kind != "postgres":
+        return transform
+    return LockedTransform(transform, environment=environment, timeout=lock_timeout)
 
 
 def build_reverse_sync(
@@ -221,8 +239,13 @@ def build_warehouse_lock(
     project: Path,
     environment: str,
     timeout: float = DEFAULT_LOCK_TIMEOUT,
+    pipeline: str | None = None,
 ) -> AbstractContextManager[None]:
-    return warehouse_lock(warehouse, project, environment, timeout)
+    return warehouse_lock(warehouse, project, environment, timeout, pipeline=pipeline)
+
+
+def build_dbt_lock(warehouse: ResolvedWarehouse, environment: str) -> AbstractContextManager[None]:
+    return dbt_lock(warehouse, 0, environment=environment)
 
 
 @dataclass(frozen=True)
@@ -315,7 +338,7 @@ def run(
     else:
         names = [pipeline]
     for name in names:
-        _run_one(root, name, env or "dev", branch, changed)
+        run_one(root, name, env or "dev", branch, changed)
     if changed and env is not None:
         _save_settings_marker_or_fail(root, env)
 
@@ -359,6 +382,7 @@ def save_settings_marker(
     chosen = pick_environment(settings.environments, environment)
     warehouse = resolve_environment_warehouse(chosen, project_env(project))
     store = build_deploy_state_store(project, environment, chosen.warehouse.type, warehouse)
+    # No Pipeline: the marker covers every Pipeline, so it waits for every run.
     with build_warehouse_lock(warehouse, project, environment, lock_timeout):
         store.save_marker(settings_marker(settings, environment))
 
@@ -398,9 +422,17 @@ def _relative(project: Path, path: Path) -> str:
     return path.relative_to(project).as_posix()
 
 
-def _run_one(project: Path, pipeline: str, env: str, branch: str | None, changed: bool) -> None:
+def run_one(
+    project: Path,
+    pipeline: str,
+    env: str,
+    branch: str | None,
+    changed: bool,
+    *,
+    rewind: CursorRewind | None = None,
+) -> None:
     try:
-        result = run_project(project, pipeline, env, branch, changed=changed)
+        result = run_project(project, pipeline, env, branch, changed=changed, rewind=rewind)
     except RUN_ERRORS as error:
         fail(*error_lines(error))
     except Exception as error:
@@ -420,10 +452,12 @@ def run_project(
     *,
     lock_timeout: float = DEFAULT_LOCK_TIMEOUT,
     changed: bool = False,
+    rewind: CursorRewind | None = None,
 ) -> RunResult:
     """Run a Pipeline, waiting up to `lock_timeout` seconds for its Warehouse lock.
 
     With `changed`, a stage or prod run reruns only from the Pipeline's first changed Step.
+    With `rewind`, that one Incremental table reloads from the rewind's start (a backfill).
     Writes one Run Log holding what `adops run` prints for it, unless the Environment or
     Pipeline name cannot safely name a Run Log file. A stage or prod run also sends its
     telemetry when the Project sets an OTLP endpoint.
@@ -431,7 +465,7 @@ def run_project(
     telemetry = None if branch is not None else build_otel_export(project_env(project), environment)
     try:
         result = _run_and_log(
-            project, pipeline, environment, branch, lock_timeout, changed, telemetry
+            project, pipeline, environment, branch, lock_timeout, changed, telemetry, rewind
         )
     except Exception:
         _shut_down(telemetry)
@@ -448,10 +482,11 @@ def _run_and_log(
     lock_timeout: float,
     changed: bool,
     telemetry: RunTelemetry | None,
+    rewind: CursorRewind | None,
 ) -> RunResult:
     try:
         result = _run_project(
-            project, pipeline, environment, branch, lock_timeout, changed, telemetry
+            project, pipeline, environment, branch, lock_timeout, changed, telemetry, rewind
         )
     except RUN_ERRORS as error:
         # A Run Log problem never changes the run's outcome.
@@ -471,6 +506,7 @@ def _run_project(
     lock_timeout: float,
     changed: bool,
     telemetry: RunTelemetry | None,
+    rewind: CursorRewind | None,
 ) -> RunResult:
     with _scoped_environ(_dagster_environ(project)):
         if branch is None:
@@ -482,6 +518,7 @@ def _run_project(
                 lock_timeout=lock_timeout,
                 changed=changed,
                 telemetry=telemetry,
+                rewind=rewind,
             )
         settings_text, pipeline_text = read_project_files(project, pipeline)
         return _run_branch(
@@ -574,12 +611,14 @@ def run_in_environment(
     changed: bool = False,
     telemetry: RunTelemetry | None = None,
     resume_from: str | None = None,
+    rewind: CursorRewind | None = None,
 ) -> RunResult:
     """Run a Pipeline in a named Environment, holding its Warehouse lock for the whole run.
 
     With `changed`, the Deploy Plan is made inside the lock, from the Environment's saved
     fingerprints and Deploy State. The Project files and .env are read at call time.
     `telemetry` gets the Load Records the run writes. `resume_from` starts at that Step.
+    `rewind` reloads one Incremental table from its start.
     """
     settings_text, pipeline_text = read_project_files(project, pipeline)
     env = project_env(project)
@@ -613,11 +652,11 @@ def run_in_environment(
             settings_text,
             environment,
             env,
-            build_sync(project, pipeline, environment, kind),
+            _run_sync(project, pipeline, environment, kind, rewind),
             build_snapshot_store(project, environment, kind),
             build_clock(),
             orchestrator,
-            build_transform(project, kind),
+            build_transform(project, kind, environment=environment, lock_timeout=lock_timeout),
             build_reverse_sync(project, environment, kind),
             fingerprinting,
             records=records,
@@ -630,6 +669,14 @@ def run_in_environment(
     return _holding_lock(
         project, environment, warehouse, pipeline_text, environment, run, lock_timeout
     )
+
+
+def _run_sync(
+    project: Path, pipeline: str, environment: str, kind: str, rewind: CursorRewind | None
+) -> Sync:
+    if rewind is None:
+        return build_sync(project, pipeline, environment, kind)
+    return build_sync(project, pipeline, environment, kind, rewind=rewind)
 
 
 def _deploy_run(
@@ -690,7 +737,15 @@ def _run_branch(
 
     def run() -> RunResult:
         return _run_branch_locked(
-            project, pipeline, name, stage, warehouse, settings_text, pipeline_text, env
+            project,
+            pipeline,
+            name,
+            stage,
+            warehouse,
+            settings_text,
+            pipeline_text,
+            env,
+            lock_timeout,
         )
 
     # A Branch Environment lives in stage's Warehouse, so it shares stage's lock.
@@ -706,6 +761,7 @@ def _run_branch_locked(
     settings_text: str,
     pipeline_text: str,
     env: Mapping[str, str],
+    lock_timeout: float,
 ) -> RunResult:
     kind = stage.warehouse.type
     fingerprinting = _fingerprinting(project, STAGE, kind, warehouse)
@@ -720,7 +776,12 @@ def _run_branch_locked(
             continue
         if isinstance(step, TransformStep):
             transforms[step.name] = build_transform(
-                project, kind, target_schema=layout.analytics, raw_schemas=reads[step.name].raw
+                project,
+                kind,
+                target_schema=layout.analytics,
+                raw_schemas=reads[step.name].raw,
+                environment=STAGE,
+                lock_timeout=lock_timeout,
             )
         elif isinstance(step, ReverseSyncStep):
             reverse_syncs[step.name] = build_reverse_sync(
@@ -752,14 +813,32 @@ def _holding_lock(
     run: Callable[[], RunResult],
     lock_timeout: float,
 ) -> RunResult:
+    pipeline = load_pipeline(pipeline_text)
     with ExitStack() as stack:
         try:
             stack.enter_context(
-                build_warehouse_lock(warehouse, project, lock_environment, lock_timeout)
+                build_warehouse_lock(
+                    warehouse, project, lock_environment, lock_timeout, pipeline.name
+                )
             )
+            if lock_timeout == 0:
+                _refuse_busy_dbt_lock(pipeline, warehouse, lock_environment)
         except WarehouseUnreachable:
             return _warehouse_unreachable(pipeline_text, environment)
         return run()
+
+
+def _refuse_busy_dbt_lock(
+    pipeline: Pipeline, warehouse: ResolvedWarehouse, lock_environment: str
+) -> None:
+    """A run that does not wait finds a busy dbt Lock before it loads any data.
+
+    The lock is released at once; the run's own Transform Step takes it again.
+    """
+    has_transform = any(isinstance(step, TransformStep) for step in pipeline.steps)
+    if has_transform and isinstance(warehouse, ResolvedConnection):
+        with build_dbt_lock(warehouse, lock_environment):
+            pass
 
 
 def _warehouse_unreachable(pipeline_text: str, environment: str) -> RunResult:

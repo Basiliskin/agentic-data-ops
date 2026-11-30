@@ -1,11 +1,54 @@
+import multiprocessing
+from datetime import UTC, datetime
+from multiprocessing.queues import Queue
+from multiprocessing.synchronize import Barrier
 from pathlib import Path
 
 import duckdb
 import pytest
 
 from adops.application.drop_branch import BranchState, WarehouseSchemas, drop_branch
-from adops.application.ports import ResolvedConnection, ResolvedDuckDb, WarehouseUnreachable
-from adops.infrastructure.warehouse_schemas import LocalBranchState, WarehouseSchemaAdmin
+from adops.application.ports import (
+    LOADED,
+    LoadRecord,
+    ResolvedConnection,
+    ResolvedDuckDb,
+    ResolvedWarehouse,
+    WarehouseUnreachable,
+)
+from adops.domain.freshness import AlertedState
+from adops.domain.schema_snapshot import TableShape
+from adops.infrastructure import (
+    deploy_state_store,
+    freshness_state_store,
+    load_history_store,
+    schema_snapshot_store,
+    step_fingerprint_store,
+)
+from adops.infrastructure.deploy_state_store import DEPLOY_STATE_TABLE, WarehouseDeployStateStore
+from adops.infrastructure.dlt_sync import warehouse_destination
+from adops.infrastructure.freshness_state_store import (
+    FRESHNESS_STATE_TABLE,
+    WarehouseFreshnessStore,
+)
+from adops.infrastructure.load_history_store import LOAD_HISTORY_TABLE, WarehouseLoadHistoryStore
+from adops.infrastructure.schema_snapshot_store import (
+    APPLIED_RECORDS_TABLE,
+    SNAPSHOT_TABLE,
+    WarehouseSnapshotStore,
+)
+from adops.infrastructure.step_fingerprint_store import (
+    FINGERPRINT_TABLE,
+    WarehouseFingerprintStore,
+)
+from adops.infrastructure.warehouse_lock import PIPELINE_LOCK_NAMESPACE
+from adops.infrastructure.warehouse_schemas import (
+    ADOPS_DDL_LOCK_KEY,
+    LocalBranchState,
+    WarehouseSchemaAdmin,
+    create_adops_tables,
+    scratch_client,
+)
 
 SENTINEL_PASSWORD = "s3cr3t-drop-branch-sentinel"
 
@@ -286,3 +329,182 @@ def test_a_name_that_is_not_a_branch_environment_deletes_nothing(tmp_path, name)
 def test_the_adapters_satisfy_the_ports(tmp_path):
     assert isinstance(WarehouseSchemaAdmin(tmp_path, "duckdb"), WarehouseSchemas)
     assert isinstance(LocalBranchState(tmp_path), BranchState)
+
+
+STARTED_AT = datetime(2026, 11, 30, 8, 0, tzinfo=UTC)
+LOAD = LoadRecord("run-1", "shop", "stage", "orders", "sync", "orders", LOADED, None, None, 1)
+
+
+def _write_fingerprint(project: Path, kind: str, warehouse: ResolvedWarehouse) -> None:
+    WarehouseFingerprintStore(project, kind, warehouse, environment="stage").save("shop", "s", "f")
+
+
+def _write_load_history(project: Path, kind: str, warehouse: ResolvedWarehouse) -> None:
+    WarehouseLoadHistoryStore(project, kind, warehouse, environment="stage").record([LOAD])
+
+
+def _write_deploy_state(project: Path, kind: str, warehouse: ResolvedWarehouse) -> None:
+    WarehouseDeployStateStore(project, kind, warehouse, environment="stage").save_marker("m")
+
+
+def _write_schema_snapshot(project: Path, kind: str, warehouse: ResolvedWarehouse) -> None:
+    WarehouseSnapshotStore(project, kind, environment="stage").save(
+        warehouse, "shop", "shop", "orders", TableShape({"id": "integer"})
+    )
+
+
+def _write_freshness_state(project: Path, kind: str, warehouse: ResolvedWarehouse) -> None:
+    WarehouseFreshnessStore(project, kind, warehouse, environment="stage").save(
+        AlertedState("shop", "orders", STARTED_AT, None)
+    )
+
+
+STORE_WRITES = {
+    "step_fingerprint": (_write_fingerprint, step_fingerprint_store, [FINGERPRINT_TABLE]),
+    "load_history": (_write_load_history, load_history_store, [LOAD_HISTORY_TABLE]),
+    "deploy_state": (_write_deploy_state, deploy_state_store, [DEPLOY_STATE_TABLE]),
+    "schema_snapshot": (
+        _write_schema_snapshot,
+        schema_snapshot_store,
+        [SNAPSHOT_TABLE, APPLIED_RECORDS_TABLE],
+    ),
+    "freshness_state": (_write_freshness_state, freshness_state_store, [FRESHNESS_STATE_TABLE]),
+}
+ROUNDS = 5
+
+
+def _race_rounds(
+    store: str,
+    project: Path,
+    warehouse: ResolvedConnection,
+    start: Barrier,
+    results: Queue,
+) -> None:
+    write = STORE_WRITES[store][0]
+    for _ in range(ROUNDS):
+        start.wait()
+        try:
+            write(project, "postgres", warehouse)
+            results.put((store, None))
+        except Exception as error:
+            results.put((store, repr(error)))
+
+
+@pytest.mark.parametrize(
+    "stores",
+    [
+        ("step_fingerprint", "step_fingerprint"),
+        ("schema_snapshot", "schema_snapshot"),
+        ("load_history", "freshness_state"),
+        ("deploy_state", "schema_snapshot"),
+    ],
+)
+def test_concurrent_first_creation_race_on_postgres_succeeds_for_both_creators(
+    tmp_path, postgres_warehouse, stores
+):
+    spawn = multiprocessing.get_context("spawn")
+    start = spawn.Barrier(len(stores) + 1)
+    results = spawn.Queue()
+    creators = [
+        spawn.Process(
+            target=_race_rounds,
+            args=(store, tmp_path / str(index), postgres_warehouse.connection, start, results),
+        )
+        for index, store in enumerate(stores)
+    ]
+    for creator in creators:
+        creator.start()
+    try:
+        for _ in range(ROUNDS):
+            postgres_warehouse.execute("DROP SCHEMA IF EXISTS adops CASCADE")
+            start.wait(timeout=60)
+            outcomes = sorted(results.get(timeout=60) for _ in stores)
+
+            assert outcomes == sorted((store, None) for store in stores)
+            for table in {table for store in stores for table in STORE_WRITES[store][2]}:
+                assert postgres_warehouse.rows(
+                    "SELECT count(*) FROM information_schema.tables "
+                    "WHERE table_schema = 'adops' AND table_name = %s",
+                    table,
+                ) == [(1,)]
+    finally:
+        start.abort()
+        for creator in creators:
+            creator.kill()
+            creator.join()
+
+
+@pytest.mark.parametrize("store", STORE_WRITES)
+def test_each_store_creates_its_tables_through_the_shared_helper(
+    warehouses, monkeypatch, tmp_path, store
+):
+    write, module, tables = STORE_WRITES[store]
+    created: list[str] = []
+
+    def spy(client, wanted):
+        created.extend(wanted)
+        create_adops_tables(client, wanted)
+
+    monkeypatch.setattr(module, "create_adops_tables", spy)
+
+    write(warehouses.project, warehouses.kind, warehouses.connection)
+
+    assert created == tables
+    assert not (warehouses.project / ".adops").exists()
+
+
+def test_creating_adops_tables_on_duckdb_is_idempotent_and_takes_no_lock(tmp_path):
+    with duckdb_client(tmp_path) as client:
+        create_adops_tables(client, {"_t": "id INTEGER PRIMARY KEY"})
+        client.execute_sql("INSERT INTO adops._t VALUES (1)")
+        create_adops_tables(client, {"_t": "id INTEGER PRIMARY KEY"})
+
+        assert client.execute_sql("SELECT id FROM adops._t") == [(1,)]
+
+
+def test_the_ddl_lock_is_released_with_its_transaction_on_postgres(postgres_warehouse):
+    with postgres_client(postgres_warehouse) as client:
+        create_adops_tables(client, {"_t": "id INTEGER"})
+
+        assert client.execute_sql(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()"
+        ) == [(0,)]
+
+
+def test_a_failing_ddl_on_postgres_is_raised_and_rolled_back(postgres_warehouse):
+    with postgres_client(postgres_warehouse) as client:
+        with pytest.raises(Exception, match="no_such_type"):
+            create_adops_tables(client, {"_ok": "id INTEGER", "_bad": "id no_such_type"})
+
+        assert client.execute_sql(
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'adops'"
+        ) == [(0,)]
+
+
+def test_the_ddl_lock_key_is_apart_from_the_pipeline_lock_namespace():
+    namespace, key = ADOPS_DDL_LOCK_KEY
+
+    assert namespace != PIPELINE_LOCK_NAMESPACE
+    assert all(-(2**31) <= part < 2**31 for part in (namespace, key))
+
+
+def test_a_scratch_client_leaves_no_folder_behind(tmp_path, monkeypatch):
+    temp_root = tmp_path / "tmp"
+    temp_root.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(temp_root))
+
+    with duckdb_client(tmp_path) as client:
+        assert client.execute_sql("SELECT 1") == [(1,)]
+        assert len(list(temp_root.iterdir())) == 1
+
+    assert list(temp_root.iterdir()) == []
+
+
+def duckdb_client(project: Path):
+    destination = warehouse_destination("duckdb", ResolvedDuckDb("w.duckdb"), project)
+    return scratch_client("adops_test", destination, "adops", environment="stage")
+
+
+def postgres_client(warehouse):
+    destination = warehouse_destination("postgres", warehouse.connection, Path("."))
+    return scratch_client("adops_test", destination, "adops", environment="stage")

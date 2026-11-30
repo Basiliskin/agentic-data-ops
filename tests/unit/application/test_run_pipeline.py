@@ -62,10 +62,12 @@ from adops.application.ports import (
     Sync,
     TargetUnreachable,
     TransformResult,
+    WarehouseLocked,
     WarehouseUnreachable,
     WriteFailed,
 )
 from adops.application.run_pipeline import (
+    RETRYABLE_ERRORS,
     BranchRun,
     BranchSourcesNotParameterizedError,
     BreakingChangeError,
@@ -82,6 +84,7 @@ from adops.application.run_pipeline import (
     StepError,
     StepFingerprinting,
     SyncFailedError,
+    TransformBusyError,
     TransformFailedError,
     WarehouseUnreachableError,
     _build_plan,
@@ -2130,6 +2133,35 @@ def test_a_breaking_change_halt_is_not_retryable():
     assert result.steps[0].error == "Step customers: Breaking Change in customers: email dropped"
     assert result.steps[0].retryable is False
     assert result.retryable is False
+
+
+def test_a_busy_dbt_lock_fails_the_transform_once_as_busy_and_not_retryable():
+    transform = FakeTransform(fail_with=WarehouseLocked("stage", 1800))
+
+    result = run(RecordingSync(), pipeline=SYNC_TRANSFORM_SYNC, transform=transform)
+
+    assert len(transform.calls) == 1
+    assert result.steps[1].status is StepStatus.FAILED
+    assert result.steps[1].error == (
+        f"Pipeline {result.pipeline}, Step {result.steps[1].name}: another Transform is building "
+        "the dbt project on this Warehouse; try again when it finishes"
+    )
+    assert result.steps[1].retryable is False
+    assert result.retryable is False
+
+
+def test_busy_is_never_in_the_retryable_errors():
+    assert TransformBusyError not in RETRYABLE_ERRORS
+    assert not any(issubclass(TransformBusyError, cls) for cls in RETRYABLE_ERRORS)
+
+
+def test_an_unexpected_transform_error_is_still_a_crash_not_busy():
+    transform = FakeTransform(fail_with=RuntimeError("dbt blew up"))
+
+    result = run(RecordingSync(), pipeline=SYNC_TRANSFORM_SYNC, transform=transform)
+
+    step = result.steps[1]
+    assert step.error == f"Pipeline {result.pipeline}, Step {step.name}: dbt run failed"
 
 
 def test_a_transform_failure_is_not_retryable():

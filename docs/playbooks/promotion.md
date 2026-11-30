@@ -382,19 +382,80 @@ kills runs that are in progress, which the reload exists to avoid.
 
 ## When two runs want the same Warehouse: the Warehouse lock
 
-Every run that writes to a Warehouse (a Branch run, a stage or prod deploy, a Schedule, and
-`adops drop-branch`) first takes that Warehouse's **Warehouse lock**, one Pipeline at a time. Branch
-runs and drop-branch use stage's Warehouse, so they share stage's lock. If another run holds it:
+Every run that writes to a Warehouse (a Branch run, a stage or prod deploy, a Schedule,
+`adops accept-schema --branch`, and `adops drop-branch`) first takes that Warehouse's **Warehouse
+lock**. Branch runs, accept-schema --branch and drop-branch use stage's Warehouse, so they share
+stage's lock. What the lock keeps apart depends on the Warehouse:
+
+- **Postgres:** the lock is per Pipeline. Two runs of **different** Pipelines may hold it at once;
+  two runs of the **same** Pipeline never do. A Pipeline is known by the `name:` in its YAML file, not
+  by its file name, and a Branch run of a Pipeline shares stage's lock for that Pipeline. Two jobs
+  cover the whole Warehouse and so wait for **every** running Pipeline: `adops drop-branch` and saving
+  the Settings Marker at the end of `adops run --all --changed`. While one of them waits, new runs
+  queue behind it, so a steady stream of runs cannot hold it off.
+
+  Every dbt Transform builds the whole dbt project, so on Postgres a Transform Step also takes the
+  Warehouse's one **dbt Lock** while dbt runs, after its run already holds the Pipeline's lock. Only
+  one Transform builds at a time, including a Branch run's Transform in stage's Warehouse; the Sync
+  Steps of other Pipelines keep running. A Transform that cannot get the dbt Lock within the same
+  30 minutes fails with `another Transform is building the dbt project on this Warehouse; try again
+  when it finishes`, and it is not retried. The Assistant does not wait: it answers that the
+  Warehouse is busy before it loads anything.
+- **DuckDB:** one lock per Warehouse file, so only one run at a time, whatever the Pipeline.
+
+If the lock is held:
 
 - The new run **waits up to 30 minutes**, then fails with
   `Another run is using the stage Warehouse; gave up after 30 minutes.` (or `prod`). It is not retried.
-- A **scheduled run on the Server holds the Server's single run slot while it waits**, so other
-  Schedules on that Server queue behind it. A long Branch run can therefore delay stage's Schedules.
+- A **scheduled run on the Server holds its Run Slot while it waits**. On Postgres each Pipeline
+  has its own Run Slot, so only that Pipeline's next run queues behind it, and at most 4 runs go at
+  once. On DuckDB the Server has one Run Slot, so every other Schedule on that Server queues behind
+  it, and a long Branch run can delay all of stage's Schedules.
 - On the Server, a timed-out run fails and **sends an alert** like any other failure (when
   `ALERT_WEBHOOK_URL` is set in `.env`). In GitHub, the job turns red with the message above; rerun it
   with **Re-run jobs** once the other run has finished.
 - `adops run --all` takes the lock once per Pipeline, so another run may slip in between two Pipelines
   of the same deploy.
+
+### Turn on one Run Slot per Pipeline on an existing Server
+
+`adops init` copies `server/dagster.yaml` once, so a Server made with an older adops still runs one
+run at a time on Postgres. To let different Pipelines run at once, copy the new file from the adops
+version you installed, then restart the Server while no run is in progress (Dagster page →
+**Runs**):
+
+```sh
+cd <your-server-folder>
+python -c 'import adops, pathlib; print((pathlib.Path(adops.__file__).parent / "templates/server/dagster.yaml").read_text())' > server/dagster.yaml
+docker compose --profile server up -d
+```
+
+The same file keeps a DuckDB Server at one run at a time, because adops tags every DuckDB run
+`adops/serial`. Before you restart, run `adops validate`: it refuses two Pipeline files with the same
+`name:` and two Pipelines that sync the same table from the same Source, because runs of different
+Pipelines would then share a lock identity or race on one raw table.
+
+## Backfill one table
+
+When rows in a Source table changed without moving their cursor forward (a fix-up script, a late
+import), the next run does not see them. `adops backfill` reloads them without a Full Refresh:
+
+```sh
+adops backfill shop_sync orders --from 2026-02-01 --env stage
+```
+
+- It runs the whole Pipeline from its first Step, as `adops run` does. Only the named table goes back:
+  it reloads every Source row whose cursor is at or after `--from` and merges them by primary key, so
+  changed rows get their new values and no row is doubled. Every other table syncs as usual. After
+  the run the table's cursor is back at the newest value, so the next run loads only new rows.
+- `--from` takes a date (`2026-02-01`, from midnight) or a timestamp (`2026-02-01T12:00`). Without an
+  offset such as `+02:00`, it is read in the Project's `timezone` from `adops.yaml`.
+- Only an incremental table can be backfilled, and its cursor column must be a date or a timestamp.
+- It needs no Server pause. If the same Pipeline is running, the backfill waits for it (up to 30
+  minutes), like any run.
+- In stage and prod it is a real run: the Transform rebuilds and the **Reverse Sync writes its Target**.
+  Use `--env dev` to see the reload with only a Preview of the Reverse Sync.
+- It is a command for people only; the Assistant cannot start a backfill.
 
 ## When two branches get the same Branch Environment
 

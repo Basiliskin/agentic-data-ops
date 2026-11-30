@@ -598,13 +598,19 @@ def test_dockerfile_installs_the_current_adops_version_without_copying_files(pro
     assert not re.search(r"^\s*(COPY|ADD)\b", dockerfile, re.MULTILINE | re.IGNORECASE)
 
 
-def test_server_dagster_instance_runs_one_run_at_a_time_on_postgres(project):
+def test_server_dagster_instance_runs_one_run_per_pipeline_and_serial_jobs_alone(project):
     config = yaml.safe_load((project / "server" / "dagster.yaml").read_text())
     coordinator = config["run_coordinator"]
     module = importlib.import_module(coordinator["module"])
 
     assert getattr(module, coordinator["class"]) is QueuedRunCoordinator
-    assert coordinator["config"] == {"max_concurrent_runs": 1}
+    assert coordinator["config"] == {
+        "max_concurrent_runs": 4,
+        "tag_concurrency_limits": [
+            {"key": "adops/pipeline", "value": {"applyLimitPerUniqueValue": True}, "limit": 1},
+            {"key": "adops/serial", "limit": 1},
+        ],
+    }
     assert set(config) == {
         "storage",
         "run_coordinator",

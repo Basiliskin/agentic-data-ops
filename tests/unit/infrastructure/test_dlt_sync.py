@@ -1,7 +1,9 @@
 import logging
 import shutil
 import sqlite3
-from datetime import UTC, datetime
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import duckdb
@@ -33,6 +35,7 @@ from adops.domain.schema_snapshot import (
     normalize_column_type,
 )
 from adops.infrastructure.dlt_sync import (
+    CursorRewind,
     DltSync,
     UnknownConnectionKindError,
     _resource,
@@ -975,9 +978,7 @@ def raw_schemas(names) -> set[str]:
     ("kind", "connection"),
     [("postgres", unreachable_postgres()), ("duckdb", ResolvedDuckDb("wh.duckdb"))],
 )
-def test_shared_schemas_build_the_destination_with_only_its_credentials(
-    kind, connection, tmp_path
-):
+def test_shared_schemas_build_the_destination_with_only_its_credentials(kind, connection, tmp_path):
     assert set(warehouse_destination(kind, connection, tmp_path).config_params) == {"credentials"}
     assert set(
         warehouse_destination(kind, connection, tmp_path, branch_schemas=False).config_params
@@ -1141,9 +1142,7 @@ def test_an_incremental_sync_after_losing_local_state_loads_only_rows_past_the_s
     assert postgres_warehouse.rows("SELECT amount FROM raw_shop.orders WHERE id = 2") == [(99,)]
 
 
-def test_a_full_refresh_after_losing_local_state_ends_equal_to_the_source(
-    shop, postgres_warehouse
-):
+def test_a_full_refresh_after_losing_local_state_ends_equal_to_the_source(shop, postgres_warehouse):
     customers = step(FULL_REFRESH_CUSTOMERS, name="customers")
     postgres_adapter(shop).sync(customers, shop.source, postgres_warehouse.connection)
     shutil.rmtree(shop.project / ".adops" / "dlt" / "dev")
@@ -1181,3 +1180,224 @@ def test_a_branch_after_losing_local_state_resumes_from_its_own_cursor_not_the_m
     ]
     assert postgres_warehouse.rows("SELECT count(*) FROM raw_shop.orders") == [(4,)]
     assert saved_states(postgres_warehouse, "raw_shop") == main_state
+
+
+TIMED_ORDERS = {
+    "name": "timed_orders",
+    "mode": "incremental",
+    "primary_key": "id",
+    "cursor": "updated_at",
+}
+TIMED_PAYMENTS = {**TIMED_ORDERS, "name": "timed_payments"}
+BACKFILL_START = datetime(2026, 1, 2, tzinfo=UTC)
+NOT_A_DATE = "its cursor column is not a date or timestamp, so it cannot be backfilled from a date"
+
+
+def at(day: int, hour: int = 0) -> str:
+    """A cursor value in the text form SQLAlchemy writes to SQLite, so it compares like dlt's."""
+    return f"'2026-01-{day:02d} {hour:02d}:00:00.000000'"
+
+
+def with_timed_tables(shop: Shop) -> Shop:
+    for table in ("timed_orders", "timed_payments"):
+        shop.execute(
+            f"CREATE TABLE {table} (id INTEGER PRIMARY KEY, updated_at TIMESTAMP, amount INTEGER)",
+            f"INSERT INTO {table} VALUES (1, {at(1)}, 10), (2, {at(2)}, 20), (3, {at(3)}, 30)",
+        )
+    return shop
+
+
+@dataclass
+class RewindWarehouse:
+    """One Warehouse kind for the backfill tests: its connection, an adapter and a row reader."""
+
+    kind: str
+    connection: ResolvedDuckDb | ResolvedConnection
+    rows: Callable[[str], list[tuple]]
+    shop: Shop
+
+    def adapter(self, rewind: CursorRewind | None = None) -> DltSync:
+        return DltSync(
+            self.shop.project,
+            "shop",
+            environment="dev",
+            source_kind="sqlite",
+            warehouse_kind=self.kind,
+            rewind=rewind,
+        )
+
+    def sync(self, sync_step: SyncStep, rewind: CursorRewind | None = None):
+        return self.adapter(rewind).sync(sync_step, self.shop.source, self.connection)
+
+    def saved_cursor(self, sync_step: SyncStep, table: str) -> datetime:
+        state = self.adapter()._warehouse_pipeline(sync_step, self.connection).state
+        resources = state["sources"][f"adops_shop_{sync_step.name}"]["resources"]
+        return naive_utc(resources[table]["incremental"]["updated_at"]["last_value"])
+
+    def newest_loaded(self, table: str) -> datetime:
+        return naive_utc(self.rows(f"SELECT max(updated_at) FROM raw_shop.{table}")[0][0])  # noqa: S608
+
+    def duplicate_keys(self, table: str) -> list[tuple]:
+        return self.rows(
+            f"SELECT id, count(*) FROM raw_shop.{table} GROUP BY id HAVING count(*) > 1"  # noqa: S608
+        )
+
+    def amounts(self, table: str) -> list[tuple]:
+        return self.rows(f"SELECT id, amount FROM raw_shop.{table} ORDER BY id")  # noqa: S608
+
+
+def naive_utc(value: datetime) -> datetime:
+    return value if value.tzinfo is None else value.astimezone(UTC).replace(tzinfo=None)
+
+
+@pytest.fixture(params=["duckdb", "postgres"])
+def rewind_warehouse(request, shop) -> RewindWarehouse:
+    with_timed_tables(shop)
+    if request.param == "duckdb":
+        return RewindWarehouse("duckdb", shop.warehouse, shop.warehouse_rows, shop)
+    postgres = request.getfixturevalue("postgres_warehouse")
+    return RewindWarehouse("postgres", postgres.connection, postgres.rows, shop)
+
+
+def test_a_rewind_reloads_the_window_by_merge_and_ends_at_the_newest_cursor(rewind_warehouse):
+    warehouse, orders = rewind_warehouse, step(TIMED_ORDERS, name="timed")
+    warehouse.sync(orders)
+    warehouse.shop.execute(
+        f"UPDATE timed_orders SET amount = 11, updated_at = {at(2, 12)} WHERE id = 1",
+        "UPDATE timed_orders SET amount = 22 WHERE id = 2",
+        "UPDATE timed_orders SET amount = 33 WHERE id = 3",
+    )
+
+    result = warehouse.sync(orders, CursorRewind("timed_orders", BACKFILL_START))
+
+    assert result.rows_loaded == {"timed_orders": 3}
+    assert warehouse.duplicate_keys("timed_orders") == []
+    assert warehouse.amounts("timed_orders") == [(1, 11), (2, 22), (3, 33)]
+    newest = warehouse.newest_loaded("timed_orders")
+    assert newest == datetime(2026, 1, 3)
+    assert warehouse.saved_cursor(orders, "timed_orders") == newest
+
+
+def test_a_normal_sync_after_a_rewind_reads_only_new_rows(rewind_warehouse):
+    warehouse, orders = rewind_warehouse, step(TIMED_ORDERS, name="timed")
+    warehouse.sync(orders)
+    warehouse.sync(orders, CursorRewind("timed_orders", BACKFILL_START))
+    warehouse.shop.execute(f"INSERT INTO timed_orders VALUES (4, {at(4)}, 40)")
+
+    result = warehouse.sync(orders)
+
+    assert result.rows_loaded == {"timed_orders": 1}
+    assert warehouse.duplicate_keys("timed_orders") == []
+
+
+def test_a_rewind_leaves_the_other_table_in_the_step_on_its_saved_cursor(rewind_warehouse):
+    warehouse = rewind_warehouse
+    both = step(TIMED_ORDERS, TIMED_PAYMENTS, name="timed")
+    warehouse.sync(both)
+    warehouse.shop.execute(
+        "UPDATE timed_orders SET amount = 22 WHERE id = 2",
+        "UPDATE timed_payments SET amount = 22 WHERE id = 2",
+    )
+
+    result = warehouse.sync(both, CursorRewind("timed_orders", BACKFILL_START))
+
+    assert result.rows_loaded == {"timed_orders": 2, "timed_payments": 0}
+    assert warehouse.amounts("timed_payments") == [(1, 10), (2, 20), (3, 30)]
+    assert warehouse.saved_cursor(both, "timed_payments") == datetime(2026, 1, 3)
+
+
+def test_a_rewind_from_an_empty_local_folder_survives_the_restore_from_the_warehouse(
+    rewind_warehouse,
+):
+    warehouse, orders = rewind_warehouse, step(TIMED_ORDERS, name="timed")
+    warehouse.sync(orders)
+    shutil.rmtree(warehouse.shop.project / ".adops" / "dlt" / "dev")
+    warehouse.shop.execute("UPDATE timed_orders SET amount = 22 WHERE id = 2")
+
+    result = warehouse.sync(orders, CursorRewind("timed_orders", BACKFILL_START))
+
+    assert result.rows_loaded == {"timed_orders": 2}
+    assert warehouse.amounts("timed_orders") == [(1, 10), (2, 22), (3, 30)]
+    assert warehouse.saved_cursor(orders, "timed_orders") == datetime(2026, 1, 3)
+    shutil.rmtree(warehouse.shop.project / ".adops" / "dlt" / "dev")
+    assert warehouse.sync(orders).rows_loaded == {"timed_orders": 0}
+
+
+def test_a_rewind_before_any_sync_loads_every_row(shop):
+    with_timed_tables(shop)
+    orders = step(TIMED_ORDERS, name="timed")
+
+    result = DltSync(
+        shop.project,
+        "shop",
+        environment="dev",
+        source_kind="sqlite",
+        warehouse_kind="duckdb",
+        rewind=CursorRewind("timed_orders", BACKFILL_START),
+    ).sync(orders, shop.source, shop.warehouse)
+
+    assert result.rows_loaded == {"timed_orders": 3}
+
+
+def test_a_rewind_of_a_table_new_to_the_step_loads_every_row(shop):
+    with_timed_tables(shop)
+    shop.sync(step(TIMED_PAYMENTS, name="timed"))
+    both = step(TIMED_ORDERS, TIMED_PAYMENTS, name="timed")
+
+    result = DltSync(
+        shop.project,
+        "shop",
+        environment="dev",
+        source_kind="sqlite",
+        warehouse_kind="duckdb",
+        rewind=CursorRewind("timed_orders", BACKFILL_START),
+    ).sync(both, shop.source, shop.warehouse)
+
+    assert result.rows_loaded == {"timed_orders": 3, "timed_payments": 0}
+
+
+def test_a_rewind_starts_from_the_date_of_a_date_cursor(shop):
+    shop.execute(
+        "CREATE TABLE dated (id INTEGER PRIMARY KEY, updated_at DATE, amount INTEGER)",
+        "INSERT INTO dated VALUES (1, '2026-01-01', 10), (2, '2026-01-02', 20)",
+    )
+    dated = step({**TIMED_ORDERS, "name": "dated"}, name="dated")
+    shop.sync(dated)
+    shop.execute("UPDATE dated SET amount = 22 WHERE id = 2")
+    late_evening = datetime(2026, 1, 2, 23, tzinfo=timezone(timedelta(hours=2)))
+
+    result = DltSync(
+        shop.project,
+        "shop",
+        environment="dev",
+        source_kind="sqlite",
+        warehouse_kind="duckdb",
+        rewind=CursorRewind("dated", late_evening),
+    ).sync(dated, shop.source, shop.warehouse)
+
+    assert result.rows_loaded == {"dated": 1}
+    assert shop.warehouse_rows("SELECT amount FROM raw_shop.dated WHERE id = 2") == [(22,)]
+
+
+@pytest.mark.parametrize(
+    "column_type", ["INTEGER", ""], ids=["integer cursor", "cursor of no declared type"]
+)
+def test_a_rewind_of_a_non_date_cursor_fails_with_a_fixed_message(shop, column_type):
+    shop.execute(f"CREATE TABLE plain (id INTEGER PRIMARY KEY, updated_at {column_type})")
+    shop.execute("INSERT INTO plain VALUES (1, 5)")
+    plain = step({**TIMED_ORDERS, "name": "plain"}, name="plain")
+    shop.sync(plain)
+    adapter = DltSync(
+        shop.project,
+        "shop",
+        environment="dev",
+        source_kind="sqlite",
+        warehouse_kind="duckdb",
+        rewind=CursorRewind("plain", BACKFILL_START),
+    )
+
+    with pytest.raises(SyncFailedError) as raised:
+        adapter.sync(plain, shop.source, shop.warehouse)
+
+    assert str(raised.value) == f"plain: {NOT_A_DATE}"
+    assert str(shop.project) not in str(raised.value)

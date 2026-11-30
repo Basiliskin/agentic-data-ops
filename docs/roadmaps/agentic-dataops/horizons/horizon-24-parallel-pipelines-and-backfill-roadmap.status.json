@@ -1,0 +1,434 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-24-parallel-pipelines-and-backfill-roadmap.json",
+  "roadmapTask": "Finish MAP #23: parallel Pipelines on Postgres Servers and a backfill command (soak test in the following horizon)",
+  "createdAt": "2026-11-30T08:11:36Z",
+  "updatedAt": "2026-11-30T11:09:02Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "lock-runs-by-pipeline-name",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-11-30T08:11:36Z",
+      "baseRef": "7d6bf49f7294ad562b084dad356ce0b292d5f884",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/{blockers,decisions,discoveries,next-horizon-brief,state}.md and horizon-24 roadmap .json/.md (planning output). | Changed: warehouse_lock.py (pipeline kwarg, pipeline_lock_key two-int4 key, shared Warehouse key + exclusive Pipeline key via try-loop that drops the shared hold while sleeping; pipeline=None uses blocking pg_advisory_lock under lock_timeout, 55P03->WarehouseLocked, RESET after), run_command.py (build_warehouse_lock forwards pipeline positionally; _holding_lock passes YAML name; settings marker comment), accept_schema_command.py (passes Pipeline YAML name), drop_branch_command.py (comment only), ADR-0016 clarification, promotion.md lock section; tests in test_warehouse_lock.py, conftest.py FakeLocks.pipelines, test_run_command.py, test_accept_schema_command.py, test_drop_branch_command.py. Amendment 1: dbt Lock dropped from the promotion.md rewrite (phase 3 owns it).",
+      "unplannedFiles": [
+        "src/adops/interface/drop_branch_command.py",
+        "tests/unit/interface/test_accept_schema_command.py",
+        "tests/unit/interface/test_drop_branch_command.py"
+      ],
+      "amendments": [
+        {
+          "at": "2026-11-30T08:20:25Z",
+          "by": "execute",
+          "reason": "changes asked promotion.md to describe the dbt Lock, but the dbt Lock is built by phase dbt-lock-around-transforms; documenting it now would describe behavior the code lacks. Dropped from this phase; the dbt Lock doc belongs with phase 3.",
+          "grounding": "phase dbt-lock-around-transforms changes introduce the dbt Lock; grep shows no dbt Lock in src/ at baseRef",
+          "before": {
+            "changes": [
+              "Add an optional keyword argument `pipeline: str | None = None` to warehouse_lock. None keeps today's behavior: an exclusive pg_try_advisory_lock on ADVISORY_LOCK_KEY (the Warehouse-wide key).",
+              "Add a public function pipeline_lock_key(name) -> (int, int). It returns a fixed namespace int32 constant plus a stable int32 from the first 4 bytes of sha256(name), so the key is the same in every process. It uses Postgres's two-int advisory form (pg_try_advisory_lock(int4, int4)), which lives in a key space separate from the one-bigint ADVISORY_LOCK_KEY.",
+              "When `pipeline` is given on Postgres, take pg_try_advisory_lock_shared(ADVISORY_LOCK_KEY) and then pg_try_advisory_lock(*pipeline_lock_key(pipeline)) on the same session connection, inside the existing wait loop and with the same timeout. If the Pipeline key is busy, release the shared hold before sleeping, so a waiting Warehouse-wide operation is not starved. On exit, release the Pipeline key and then the shared key.",
+              "On DuckDB, ignore `pipeline` and keep the existing <file>.lock flock unchanged.",
+              "Raise the existing WarehouseLocked with the same sanitized message when the wait ends.",
+              "Add real-Postgres unit tests at ADOPS_TEST_POSTGRES_DSN: two different Pipelines hold their locks at once; the same Pipeline is refused while held; a Warehouse-wide (pipeline=None) lock waits while any Pipeline run holds its lock and blocks new Pipeline locks while held; pipeline_lock_key is stable (a pinned expected value) and fits int32; DuckDB ignores the pipeline argument. Keep test_lock_key_fits_a_postgres_bigint.",
+              "Make Warehouse-wide operations (pipeline=None: drop-branch, save_settings_marker) wait with a BLOCKING pg_advisory_lock on ADVISORY_LOCK_KEY under a session lock_timeout equal to the wait limit, instead of a try-loop, so Postgres's lock queue makes new pg_try_advisory_lock_shared requests from Pipeline runs fail while it waits and it cannot starve; map a lock_timeout expiry to WarehouseLocked. Add a real-Postgres test where two Pipelines keep taking turns and drop-branch's Warehouse-wide lock still succeeds.",
+              "Let build_warehouse_lock (run_command.py:219-225) accept and forward `pipeline` to warehouse_lock, keeping its *args forwarding so the e2e probe in test_demo_sync.py still works.",
+              "In _holding_lock (lines 746-762), pass load_pipeline(pipeline_text).name. This covers run_in_environment, _run_branch (stage's lock for that Pipeline), `run --all` (one lock per Pipeline, as today), MCP and the Server run op.",
+              "In accept_project_schema (accept_schema_command.py:157), pass the accepted Pipeline's name, so it takes the same stage key as that Pipeline's stage and Branch runs.",
+              "Leave drop_project_branch and save_settings_marker passing no Pipeline, so they take the Warehouse-wide key exclusively and wait for every Pipeline run. Add a one-line comment at each saying why.",
+              "Update the fake build_warehouse_lock in tests/unit/interface/conftest.py to record the pipeline argument, and assert each caller passes the right one.",
+              "Add a Postgres clarification to ADR-0016: the lock is per Pipeline plus a shared Warehouse-wide key, and drop-branch takes the Warehouse-wide key. Rewrite the lock section of docs/playbooks/promotion.md (around lines 383-396) to say the same in plain words, including the dbt Lock."
+            ]
+          },
+          "after": {
+            "changes": [
+              "Add an optional keyword argument `pipeline: str | None = None` to warehouse_lock. None keeps today's behavior: an exclusive pg_try_advisory_lock on ADVISORY_LOCK_KEY (the Warehouse-wide key).",
+              "Add a public function pipeline_lock_key(name) -> (int, int). It returns a fixed namespace int32 constant plus a stable int32 from the first 4 bytes of sha256(name), so the key is the same in every process. It uses Postgres's two-int advisory form (pg_try_advisory_lock(int4, int4)), which lives in a key space separate from the one-bigint ADVISORY_LOCK_KEY.",
+              "When `pipeline` is given on Postgres, take pg_try_advisory_lock_shared(ADVISORY_LOCK_KEY) and then pg_try_advisory_lock(*pipeline_lock_key(pipeline)) on the same session connection, inside the existing wait loop and with the same timeout. If the Pipeline key is busy, release the shared hold before sleeping, so a waiting Warehouse-wide operation is not starved. On exit, release the Pipeline key and then the shared key.",
+              "On DuckDB, ignore `pipeline` and keep the existing <file>.lock flock unchanged.",
+              "Raise the existing WarehouseLocked with the same sanitized message when the wait ends.",
+              "Add real-Postgres unit tests at ADOPS_TEST_POSTGRES_DSN: two different Pipelines hold their locks at once; the same Pipeline is refused while held; a Warehouse-wide (pipeline=None) lock waits while any Pipeline run holds its lock and blocks new Pipeline locks while held; pipeline_lock_key is stable (a pinned expected value) and fits int32; DuckDB ignores the pipeline argument. Keep test_lock_key_fits_a_postgres_bigint.",
+              "Make Warehouse-wide operations (pipeline=None: drop-branch, save_settings_marker) wait with a BLOCKING pg_advisory_lock on ADVISORY_LOCK_KEY under a session lock_timeout equal to the wait limit, instead of a try-loop, so Postgres's lock queue makes new pg_try_advisory_lock_shared requests from Pipeline runs fail while it waits and it cannot starve; map a lock_timeout expiry to WarehouseLocked. Add a real-Postgres test where two Pipelines keep taking turns and drop-branch's Warehouse-wide lock still succeeds.",
+              "Let build_warehouse_lock (run_command.py:219-225) accept and forward `pipeline` to warehouse_lock, keeping its *args forwarding so the e2e probe in test_demo_sync.py still works.",
+              "In _holding_lock (lines 746-762), pass load_pipeline(pipeline_text).name. This covers run_in_environment, _run_branch (stage's lock for that Pipeline), `run --all` (one lock per Pipeline, as today), MCP and the Server run op.",
+              "In accept_project_schema (accept_schema_command.py:157), pass the accepted Pipeline's name, so it takes the same stage key as that Pipeline's stage and Branch runs.",
+              "Leave drop_project_branch and save_settings_marker passing no Pipeline, so they take the Warehouse-wide key exclusively and wait for every Pipeline run. Add a one-line comment at each saying why.",
+              "Update the fake build_warehouse_lock in tests/unit/interface/conftest.py to record the pipeline argument, and assert each caller passes the right one.",
+              "Add a Postgres clarification to ADR-0016: the lock is per Pipeline plus a shared Warehouse-wide key, and drop-branch takes the Warehouse-wide key. Rewrite the lock section of docs/playbooks/promotion.md (around lines 383-396) to say the same in plain words."
+            ]
+          }
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "lock-runs-by-pipeline-name",
+        "dimensionScores": [
+          {
+            "dimensionId": "pipeline-lock-exclusivity-real-postgres",
+            "score": 10,
+            "pass": true,
+            "evidence": "37 lock tests pass, none skipped; separate connections; pinned key matches a fresh interpreter. 10 over 9: exact pg_locks rows check ShareLock objsubid 1 and ExclusiveLock objsubid 2."
+          },
+          {
+            "dimensionId": "warehouse-wide-no-starvation",
+            "score": 10,
+            "pass": true,
+            "evidence": "Turn-taking threads test passes; 55P03 maps to WarehouseLocked. 10 over 9: SHOW lock_timeout is 0 on the lock session, and pg_locks sampled during each sleep shows the shared hold dropped."
+          },
+          {
+            "dimensionId": "callers-pass-the-right-key",
+            "score": 8,
+            "pass": true,
+            "evidence": "Each caller asserted on the fake lock (run, run --all with distinct names, Branch run, YAML name differs from the file name, accept-schema, drop-branch, marker). MCP and Server run paths are correct by reading the code but not asserted."
+          },
+          {
+            "dimensionId": "slice-layer-boundaries",
+            "score": 10,
+            "pass": true,
+            "evidence": "Advisory SQL and hashlib only in infrastructure/warehouse_lock.py; domain/application greps clean; purity test passes. 10 over 9: not even a TYPE_CHECKING import."
+          }
+        ],
+        "overallPass": true
+      },
+      "completedAt": "2026-11-30T08:43:14Z",
+      "gateRun": "g1: ruff check + pytest tests/unit --cov (2571 passed, 100%): pass; g5 MCP tools (in g1): pass; g3 e2e duckdb matrix (11 passed): pass; g3 e2e postgres matrix (5 passed): pass; g2 n/a (no template change)"
+    },
+    {
+      "phaseId": "concurrent-safe-adops-stores",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-11-30T08:44:35Z",
+      "baseRef": "7d6bf49f7294ad562b084dad356ce0b292d5f884",
+      "baseDirty": true,
+      "notes": "Already dirty at start (phase 1 uncommitted + memory): docs/adr/0016-promotion-runs-on-a-self-hosted-runner-per-server.md,docs/playbooks/promotion.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/next-horizon-brief.md,docs/roadmaps/agentic-dataops/state.md,src/adops/infrastructure/warehouse_lock.py,src/adops/interface/accept_schema_command.py,src/adops/interface/drop_branch_command.py,src/adops/interface/run_command.py,tests/unit/infrastructure/test_warehouse_lock.py,tests/unit/interface/conftest.py,tests/unit/interface/test_accept_schema_command.py,tests/unit/interface/test_drop_branch_command.py,tests/unit/interface/test_run_command.py,docs/roadmaps/agentic-dataops/horizons/horizon-24-parallel-pipelines-and-backfill-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-24-parallel-pipelines-and-backfill-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-24-parallel-pipelines-and-backfill-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-24-parallel-pipelines-and-backfill-roadmap.status.last_good.json || Change: warehouse_schemas.py gains scratch_client (dlt pipeline in a TemporaryDirectory, removed on exit) and create_adops_tables (schema+tables; on Postgres inside a transaction holding pg_advisory_xact_lock(ADOPS_DDL_LOCK_KEY), DuckDB unlocked). All 5 stores (step_fingerprint, load_history, deploy_state, schema_snapshot, freshness_state) use both; none keeps .adops/dlt local state. Probe showed both FileExistsError (shared dlt folder) and pg_namespace UniqueViolation, so the per-process temp pipelines_dir fallback was taken. Tests: barrier race test (4 store pairings x 5 rounds, spawn processes) fails 4/4 with the lock removed; two-process attach test fails on HEAD load_history_store. Phase files: src/adops/infrastructure/{warehouse_schemas,step_fingerprint_store,load_history_store,deploy_state_store,schema_snapshot_store,freshness_state_store}.py, tests/unit/infrastructure/{test_warehouse_schemas,test_load_history_store,test_schema_snapshot_store}.py, tests/unit/interface/test_run_command.py (4 lines), test_accept_schema_command.py (rmtree + shutil import removed). warehouse_lock.py and interface src edits are phase 1 (pre-dirty).",
+      "unplannedFiles": [
+        "tests/unit/infrastructure/test_schema_snapshot_store.py",
+        "tests/unit/interface/test_run_command.py",
+        "tests/unit/interface/test_accept_schema_command.py"
+      ],
+      "gateRun": "uv run ruff check: pass; ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov --cov-report=term-missing: pass (2591 passed, 100% line+branch)",
+      "failures": [
+        {
+          "at": "2026-11-30T09:06:57Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "gate",
+          "gate": "uv run pytest tests/unit --cov",
+          "detail": "FAILED tests/unit/interface/test_run_command.py::test_real_adapters_are_built_for_the_project (+4: tests asserted stores private _pipelines_dir / an .adops folder after a store write)",
+          "resolvedBy": "gate-fix",
+          "resolution": "Updated the 5 wiring tests to the stores new _environment attribute; dropped an rmtree of .adops that stores no longer create"
+        }
+      ],
+      "completedAt": "2026-11-30T09:10:58Z",
+      "gradeResult": {
+        "phaseId": "concurrent-safe-adops-stores",
+        "dimensionScores": [
+          {
+            "dimensionId": "ddl-race-proven-concurrent",
+            "score": 10,
+            "pass": true,
+            "evidence": "4 barrier-synced spawn pairings x 5 rounds pass; grader removed the lock and saw 4 failed on each of 3 runs, file restored (sha match); xact lock, key apart from Pipeline namespace."
+          },
+          {
+            "dimensionId": "one-helper-all-five-stores",
+            "score": 10,
+            "pass": true,
+            "evidence": "greps clean, 5 stores use create_adops_tables; spy test over 5 stores x {duckdb,postgres} plus DuckDB idempotence test."
+          },
+          {
+            "dimensionId": "dlt-working-folder-safe",
+            "score": 10,
+            "pass": true,
+            "evidence": "two-process attach test passes and asserts no temp/.adops leftovers; fails against HEAD load_history_store; dlt_sync.py untouched."
+          },
+          {
+            "dimensionId": "store-contract-unchanged",
+            "score": 10,
+            "pass": true,
+            "evidence": "no public def changed; 66 unreachable tests pass; test proves a non-race DDL error is raised and rolled back; lock released with transaction."
+          },
+          {
+            "dimensionId": "infrastructure-only-layer",
+            "score": 9,
+            "pass": true,
+            "evidence": "phase src changes only in infrastructure; no interface imports; ports.py unchanged; 3 mechanical test edits outside filesAffected."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "dbt-lock-around-transforms",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-11-30T09:11:52Z",
+      "baseRef": "7d6bf49f7294ad562b084dad356ce0b292d5f884",
+      "baseDirty": true,
+      "notes": "already dirty at start (phases 1-2 + memory): docs/adr/0016-promotion-runs-on-a-self-hosted-runner-per-server.md,docs/playbooks/promotion.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/next-horizon-brief.md,docs/roadmaps/agentic-dataops/state.md,src/adops/infrastructure/deploy_state_store.py,src/adops/infrastructure/freshness_state_store.py,src/adops/infrastructure/load_history_store.py,src/adops/infrastructure/schema_snapshot_store.py,src/adops/infrastructure/step_fingerprint_store.py,src/adops/infrastructure/warehouse_lock.py,src/adops/infrastructure/warehouse_schemas.py,src/adops/interface/accept_schema_command.py,src/adops/interface/drop_branch_command.py,src/adops/interface/run_command.py,tests/unit/infrastructure/test_load_history_store.py,tests/unit/infrastructure/test_schema_snapshot_store.py,tests/unit/infrastructure/test_warehouse_lock.py,tests/unit/infrastructure/test_warehouse_schemas.py,tests/unit/interface/conftest.py,tests/unit/interface/test_accept_schema_command.py,tests/unit/interface/test_drop_branch_command.py,tests/unit/interface/test_run_command.py,docs/roadmaps/agentic-dataops/horizons/horizon-24-parallel-pipelines-and-backfill-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-24-parallel-pipelines-and-backfill-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-24-parallel-pipelines-and-backfill-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-24-parallel-pipelines-and-backfill-roadmap.status.last_good.json || Changed: src/adops/application/run_pipeline.py, src/adops/infrastructure/warehouse_lock.py, src/adops/infrastructure/dbt_transform.py, src/adops/interface/run_command.py, tests/unit/application/test_run_pipeline.py, tests/unit/infrastructure/test_warehouse_lock.py, tests/unit/infrastructure/test_dbt_transform.py, tests/unit/interface/test_run_command.py, tests/unit/interface/test_server.py, docs/playbooks/promotion.md. File list recalled: several were already dirty from phases 1-2, so git cannot separate them. What: dbt_lock (two-int advisory key DBT_LOCK_KEY in its own namespace, no-op on DuckDB) + LockedTransform wrapper; build_transform wraps only on postgres with the run environment and lock_timeout at both sites (Branch uses stage); WarehouseLocked in PlannedTransformStep -> non-retryable TransformBusyError; a run with lock_timeout 0 (MCP) on Postgres with a Transform Step takes and releases the dbt Lock right after its Pipeline Lock, inside _holding_lock, so busy is answered before any Sync. mcp_server.py not changed: the pre-check lives in run_command._holding_lock, which MCP reaches via run_project(lock_timeout=0). promotion.md gains the dbt Lock paragraph (closes the h24 blocker naming this phase).",
+      "unplannedFiles": [
+        "tests/unit/interface/test_server.py",
+        "docs/playbooks/promotion.md"
+      ],
+      "failures": [
+        {
+          "kind": "gate",
+          "at": "2026-11-30T09:29:51Z",
+          "gate": "uv run pytest tests/unit -x",
+          "detail": "test_dbt_checks_print_in_the_sync_check_line_format: unexpected TypeError (fake build_transform took no keyword args)",
+          "resolvedBy": "gate-fix",
+          "resolution": "test fakes of build_transform accept the new environment/lock_timeout keywords"
+        },
+        {
+          "kind": "gate",
+          "at": "2026-11-30T09:29:51Z",
+          "gate": "uv run pytest tests/unit --cov",
+          "detail": "test_real_adapters_are_built_for_the_project + 3 test_server release tests: Postgres build_transform now returns LockedTransform; coverage 99.47%",
+          "resolvedBy": "gate-fix",
+          "resolution": "tests read the wrapped DbtTransform via .transform; new tests cover dbt_lock, LockedTransform, the busy mapping and build_dbt_lock"
+        }
+      ],
+      "gateRun": [
+        "ruff check: pass",
+        "unit + coverage 100% (2624 passed, real Postgres DSN): pass",
+        "e2e Server on Postgres (5 passed): pass",
+        "e2e sync and Server on DuckDB (11 passed): pass"
+      ],
+      "completedAt": "2026-11-30T09:54:24Z",
+      "gradeResult": {
+        "phaseId": "dbt-lock-around-transforms",
+        "dimensionScores": [
+          {
+            "dimensionId": "dbt-lock-mutual-exclusion",
+            "score": 10,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "real-Postgres -k dbt 10 passed; ordered events first in/first out/second in; pg_locks shows one ExclusiveLock on DBT_LOCK_KEY and no bigint key; key apart from pipeline and DDL keys"
+          },
+          {
+            "dimensionId": "locked-transform-releases",
+            "score": 10,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "release proven on return/StepError/RuntimeError by re-acquiring on a fresh connection; runtime_checkable Protocol isinstance; ports.py unchanged; docstring states lock order"
+          },
+          {
+            "dimensionId": "busy-is-a-plain-non-retried-step-error",
+            "score": 9,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "mapping, exact message, one call, retryable False, RuntimeError still crash; not 10: no test with retries > 0 configured"
+          },
+          {
+            "dimensionId": "wiring-postgres-only-with-run-timeouts",
+            "score": 10,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "both sites wrap on postgres only; 1800/1800/0 asserted; busy before any Sync; pre-check release asserted by event order and on real Postgres"
+          },
+          {
+            "dimensionId": "application-stays-pure",
+            "score": 10,
+            "minScore": 9,
+            "passed": true,
+            "evidence": "application diff only TransformBusyError, except clause, port import and the annotation it needs; greps clean; purity test passes"
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "parallel-run-slots-on-postgres-servers",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-11-30T09:56:42Z",
+      "baseRef": "7d6bf49f7294ad562b084dad356ce0b292d5f884",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/adr/0016-promotion-runs-on-a-self-hosted-runner-per-server.md docs/playbooks/promotion.md docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/next-horizon-brief.md docs/roadmaps/agentic-dataops/state.md src/adops/application/run_pipeline.py src/adops/infrastructure/dbt_transform.py src/adops/infrastructure/deploy_state_store.py src/adops/infrastructure/freshness_state_store.py src/adops/infrastructure/load_history_store.py src/adops/infrastructure/schema_snapshot_store.py src/adops/infrastructure/step_fingerprint_store.py src/adops/infrastructure/warehouse_lock.py src/adops/infrastructure/warehouse_schemas.py src/adops/interface/accept_schema_command.py src/adops/interface/drop_branch_command.py src/adops/interface/run_command.py tests/unit/application/test_run_pipeline.py tests/unit/infrastructure/test_dbt_transform.py tests/unit/infrastructure/test_load_history_store.py tests/unit/infrastructure/test_schema_snapshot_store.py tests/unit/infrastructure/test_warehouse_lock.py tests/unit/infrastructure/test_warehouse_schemas.py tests/unit/interface/conftest.py tests/unit/interface/test_accept_schema_command.py tests/unit/interface/test_drop_branch_command.py tests/unit/interface/test_run_command.py tests/unit/interface/test_server.py docs/roadmaps/agentic-dataops/horizons/horizon-24-parallel-pipelines-and-backfill-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-24-parallel-pipelines-and-backfill-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-24-parallel-pipelines-and-backfill-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-24-parallel-pipelines-and-backfill-roadmap.status.last_good.json  | CHANGED: dagster.yaml (max_concurrent_runs 4 + tag limits adops/pipeline per value, adops/serial), dagster_server.py (ServedPipeline(job,name,schedule), warehouse_type kwarg, job tags, docstring), server.py (ServedPipeline wiring + warehouse_type + comment), validate_command.py (duplicate name: and shared source+table refusals), tests: test_dagster_server.py, test_server.py (unit), test_validate_command.py, test_init_command.py, e2e test_server.py (pipeline_lock_key + parallel Postgres case), docs: ADR-0014 clarification, promotion.md Run Slot text + copy-new-dagster.yaml section. Pre-dirty files touched by this phase: docs/playbooks/promotion.md, tests/unit/interface/test_server.py. | compensation known: revert server/dagster.yaml to max_concurrent_runs: 1 without tag limits; job tags are inert without limits.",
+      "unplannedFiles": [
+        "tests/unit/interface/test_server.py",
+        "tests/unit/interface/test_init_command.py"
+      ],
+      "completedAt": "2026-11-30T10:30:11Z",
+      "gradeResult": {
+        "phaseId": "parallel-run-slots-on-postgres-servers",
+        "dimensions": [
+          {
+            "dimensionId": "dagster-accepts-shipped-config",
+            "score": 10,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "Dagster loads shipped file via DagsterInstance.from_config and asserts both limits; 10: negative test proves Dagster rejects the misspelled key"
+          },
+          {
+            "dimensionId": "job-tags-identify-slot",
+            "score": 9,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "job-level tags, serial only on duckdb, stem!=name fixture, stored-run tags via execute_in_process; not 10: no run from a schedule tick"
+          },
+          {
+            "dimensionId": "e2e-proves-overlap-and-no-double-run",
+            "score": 10,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "overlap from run-record timestamps, every run grouped by adops/pipeline, 53s case; 10: intersecting windows + full coverage + well under 360s"
+          },
+          {
+            "dimensionId": "server-layer-boundaries",
+            "score": 9,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "greps clean, no tag logic in interface; ServedPipeline wiring is a small extra interface change"
+          },
+          {
+            "dimensionId": "validate-refuses-ambiguous-lock-identity",
+            "score": 10,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "both refusals, different-Source negative, three-file case, CLI exit 1, exact relative-path messages"
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": [
+        "ruff check: pass",
+        "pytest tests/unit --cov: pass (2636, 100%)",
+        "e2e test_server and postgres: pass (6, 12m25s; new case 53s)",
+        "e2e test_demo_sync or (test_server and duckdb): pass (11, 11m47s)",
+        "uv build --wheel + template in wheel (g2): pass",
+        "layer greps + test_mcp_server unchanged (g4,g5): pass"
+      ]
+    },
+    {
+      "phaseId": "adops-backfill-command",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-11-30T10:39:00Z",
+      "baseRef": "7d6bf49f7294ad562b084dad356ce0b292d5f884",
+      "baseDirty": true,
+      "notes": "Base dirty: phases 1-4 of horizon 24 are uncommitted (src/, tests/, docs/ — see git status at start). Changed: src/adops/infrastructure/dlt_sync.py (CursorRewind, _rewind_cursor, _cursor_start), tests/unit/infrastructure/test_dlt_sync.py, src/adops/interface/backfill_command.py (new), tests/unit/interface/test_backfill_command.py (new), src/adops/interface/cli.py, src/adops/interface/run_command.py (rewind threaded run_one->run_project->run_in_environment->_run_sync->build_sync; _run_one renamed run_one; build_sync gets rewind= only on a backfill so test_mcp_server's positional fake stays untouched), tests/unit/interface/test_run_command.py (fakes accept rewind; DltSync vars gain _rewind), tests/e2e/test_demo_sync.py (test_backfill_reloads_one_tables_window_by_merge), docs/playbooks/promotion.md ('Backfill one table'), discoveries.md (one line). Amendment 1: managed_state() without extract_state. Gates so far: g1 green (2669 passed, 100% coverage); backfill e2e passed in 18s.",
+      "amendments": [
+        {
+          "at": "2026-11-30T11:00:01Z",
+          "by": "execute",
+          "reason": "changes named managed_state(extract_state=True). That writes a separate state load package, which pipeline.run would load on its own and skip this run's data unless it is finished first. Plain managed_state() bumps the state version and the state still reaches the Warehouse with the data load; the goal is unchanged.",
+          "grounding": "dlt 1.32.0 pipeline.py:2016-2040 (_bump_version_and_extract_state) and :790-800 (restore once, only when remote version >= local); experiment and test_a_rewind_from_an_empty_local_folder_survives_the_restore_from_the_warehouse on DuckDB and Postgres",
+          "before": {
+            "changes": [
+              "Add a small frozen dataclass CursorRewind(table: str, start: datetime) in dlt_sync.py and an optional DltSync constructor argument `rewind: CursorRewind | None = None`. The Sync Protocol in ports.py does not change.",
+              "In sync(), when rewind names a table in this Step: first bring state up to date from the Warehouse (restore_from_destination is on). Then, inside pipeline.managed_state(extract_state=True), set that resource's incremental state for its cursor column to last_value = start_value = rewind.start and clear unique_hashes, before pipeline.run. dlt's max() then leaves state at the newest loaded cursor.",
+              "Leave every other resource's state untouched, and keep write_disposition='merge' with primary_key, as today.",
+              "If dlt cannot compare the start with the cursor column (the column is not a date or timestamp), raise SyncFailedError with a fixed, sanitized message: '<table>: its cursor column is not a date or timestamp, so it cannot be backfilled from a date'.",
+              "Unit tests on a DuckDB Warehouse and on Postgres at ADOPS_TEST_POSTGRES_DSN, using the Source fixture the existing test_dlt_sync.py tests use: rows changed inside the window are updated and no duplicates appear; another table in the same Step does not reload old rows; the state after the run equals the newest cursor; a following normal Sync reads only new rows; a non-date cursor gives the fixed error.",
+              "Add a rewind test that starts from an EMPTY local .adops/dlt/<env> folder against a Warehouse that already holds saved dlt state (as a fresh Server or CI runner does): the rows in the window are still reloaded and the Incremental Cursor ends at the newest value, so dlt's restore from the Warehouse never overwrites the rewind.",
+              "Create src/adops/interface/backfill_command.py with backfill(pipeline, table, --from, --env='dev'). Resolve the Environment with pick_environment, exactly as `run` does, so any Environment `run` accepts is allowed and an unknown one is refused.",
+              "Parse --from as YYYY-MM-DD (midnight) or an ISO timestamp. A value with no timezone is read in the Project's settings timezone. Refuse an unparseable value with a message that shows both accepted forms.",
+              "Refuse with sanitized messages: an unknown Pipeline; a table that no Sync Step of the Pipeline syncs; a table whose mode is full_refresh rather than incremental.",
+              "Thread an optional rewind through run_project, then run_in_environment, then build_sync (run_command.py:125-133), so build_sync passes CursorRewind to DltSync. Run from Step 1 (no resume_from) with every Later Step and no changed-only filter.",
+              "Register the command in cli.py with app.command()(backfill).",
+              "Unit tests in test_backfill_command.py for each refusal, timezone handling, and that run_project receives the rewind and the 30-minute lock timeout.",
+              "Add ONE e2e case to tests/e2e/test_demo_sync.py: sync stage, update some demo orders rows (moving their cursor into the window), run `adops backfill shop_sync orders --from <date> --env stage`, then assert raw orders has no duplicate primary keys and shows the updated values, a Load Record was written, and a following `adops run` reloads nothing old.",
+              "Add a short 'Backfill one table' section to docs/playbooks/promotion.md: what it does, an example, that it waits for a running Pipeline instead of needing a Server pause, and that in stage and prod it really runs Reverse Sync."
+            ],
+            "filesAffected": [
+              "src/adops/infrastructure/dlt_sync.py",
+              "tests/unit/infrastructure/test_dlt_sync.py",
+              "src/adops/interface/backfill_command.py",
+              "src/adops/interface/cli.py",
+              "src/adops/interface/run_command.py",
+              "tests/unit/interface/test_backfill_command.py",
+              "tests/e2e/test_demo_sync.py",
+              "docs/playbooks/promotion.md"
+            ]
+          },
+          "after": {
+            "changes": [
+              "Add a small frozen dataclass CursorRewind(table: str, start: datetime) in dlt_sync.py and an optional DltSync constructor argument `rewind: CursorRewind | None = None`. The Sync Protocol in ports.py does not change.",
+              "In sync(), when rewind names a table in this Step: first call pipeline.sync_destination() to bring state up to date from the Warehouse. Then, inside pipeline.managed_state() (no extract_state), set that resource's incremental state for its cursor column to last_value = start_value = rewind.start (its date for a DATE cursor) and clear unique_hashes, before pipeline.run. The rewrite bumps the state version, so run()'s own restore keeps it; dlt's max() then leaves state at the newest loaded cursor.",
+              "Leave every other resource's state untouched, and keep write_disposition='merge' with primary_key, as today.",
+              "If dlt cannot compare the start with the cursor column (the column is not a date or timestamp), raise SyncFailedError with a fixed, sanitized message: '<table>: its cursor column is not a date or timestamp, so it cannot be backfilled from a date'.",
+              "Unit tests on a DuckDB Warehouse and on Postgres at ADOPS_TEST_POSTGRES_DSN, using the Source fixture the existing test_dlt_sync.py tests use: rows changed inside the window are updated and no duplicates appear; another table in the same Step does not reload old rows; the state after the run equals the newest cursor; a following normal Sync reads only new rows; a non-date cursor gives the fixed error.",
+              "Add a rewind test that starts from an EMPTY local .adops/dlt/<env> folder against a Warehouse that already holds saved dlt state (as a fresh Server or CI runner does): the rows in the window are still reloaded and the Incremental Cursor ends at the newest value, so dlt's restore from the Warehouse never overwrites the rewind.",
+              "Create src/adops/interface/backfill_command.py with backfill(pipeline, table, --from, --env='dev'). Resolve the Environment with pick_environment, exactly as `run` does, so any Environment `run` accepts is allowed and an unknown one is refused.",
+              "Parse --from as YYYY-MM-DD (midnight) or an ISO timestamp. A value with no timezone is read in the Project's settings timezone. Refuse an unparseable value with a message that shows both accepted forms.",
+              "Refuse with sanitized messages: an unknown Pipeline; a table that no Sync Step of the Pipeline syncs; a table whose mode is full_refresh rather than incremental.",
+              "Thread an optional rewind through run_project, then run_in_environment, then build_sync (run_command.py:125-133), so build_sync passes CursorRewind to DltSync. Run from Step 1 (no resume_from) with every Later Step and no changed-only filter.",
+              "Register the command in cli.py with app.command()(backfill).",
+              "Unit tests in test_backfill_command.py for each refusal, timezone handling, and that run_project receives the rewind and the 30-minute lock timeout.",
+              "Add ONE e2e case to tests/e2e/test_demo_sync.py: sync stage, update some demo orders rows (moving their cursor into the window), run `adops backfill shop_sync orders --from <date> --env stage`, then assert raw orders has no duplicate primary keys and shows the updated values, a Load Record was written, and a following `adops run` reloads nothing old.",
+              "Add a short 'Backfill one table' section to docs/playbooks/promotion.md: what it does, an example, that it waits for a running Pipeline instead of needing a Server pause, and that in stage and prod it really runs Reverse Sync."
+            ],
+            "filesAffected": [
+              "src/adops/infrastructure/dlt_sync.py",
+              "tests/unit/infrastructure/test_dlt_sync.py",
+              "src/adops/interface/backfill_command.py",
+              "src/adops/interface/cli.py",
+              "src/adops/interface/run_command.py",
+              "tests/unit/interface/test_backfill_command.py",
+              "tests/e2e/test_demo_sync.py",
+              "docs/playbooks/promotion.md",
+              "tests/unit/interface/test_run_command.py"
+            ]
+          }
+        }
+      ],
+      "unplannedFiles": [
+        "tests/unit/interface/test_run_command.py"
+      ],
+      "gateRun": [
+        "g1 ruff check + pytest tests/unit --cov (fail_under 100): pass — 2669 passed, 100%",
+        "g3 pytest tests/e2e -m e2e -k \"test_demo_sync or (test_server and duckdb)\": pass — 12 passed in 10m58s",
+        "g5 test_mcp_server.py unchanged and in g1: pass",
+        "rubric greps (mcp_server, dlt imports, managed_state/unique_hashes, ports.py diff, DltSync( in backfill): clean",
+        "demo CLI refusal (no_such_table, 2026-02-30): one line, exit 1"
+      ],
+      "failures": [
+        {
+          "kind": "gate",
+          "at": "2026-11-30T11:07:25Z",
+          "gate": "uv run ruff check && uv run pytest tests/unit --cov",
+          "detail": "12 failed in test_run_command.py: unexpected TypeError — fakes of run_project/run_in_environment did not accept the new rewind keyword; coverage 99.88% (dlt_sync 308->305, 316-317)",
+          "resolvedBy": "gate-fix",
+          "resolution": "fakes accept rewind; unreachable NotImplementedError branch removed; test added for a table new to its Step"
+        }
+      ],
+      "completedAt": "2026-11-30T11:09:02Z",
+      "gradeResult": {
+        "phaseId": "adops-backfill-command",
+        "dimensionScores": [
+          {
+            "dimensionId": "rewind-reloads-window-by-merge",
+            "score": 10,
+            "pass": true,
+            "evidence": "DuckDB+Postgres; dup-free merge with updated amounts; saved last_value read from dlt state == newest loaded, not start; next normal sync loads only new rows. Above 9: boundary row at start and row at old last_value both reloaded on both kinds, plus e2e rows moved exactly to --from."
+          },
+          {
+            "dimensionId": "rewind-isolated-and-survives-restore",
+            "score": 10,
+            "pass": true,
+            "evidence": "Sibling table loads 0 and keeps cursor; empty-local-folder rewind runs on Postgres too; exact sanitized non-date message for INTEGER and untyped cursor; ports.py unchanged. Above 9: second rmtree then normal sync loads 0, proving the advanced cursor reached the Warehouse state."
+          },
+          {
+            "dimensionId": "cli-input-refusals-and-timezone",
+            "score": 10,
+            "pass": true,
+            "evidence": "Every refusal via CliRunner with exit 1 and whole-output equality; 2026-02-30/yesterday/empty --from name both forms, no traceback; date, naive and offset forms under Asia/Jerusalem; 22:00Z check; UTC default. Above 9: exact whole-output equality plus path-traversal and empty --from cases."
+          },
+          {
+            "dimensionId": "runs-through-the-normal-run-path",
+            "score": 10,
+            "pass": true,
+            "evidence": "run_in_environment kwargs pinned by dict equality (1800s lock, changed False, rewind, no resume_from); stage backfill writes Reverse Sync, Load Records, fingerprints, lock on shop_sync; no DltSync( in command; e2e: no dups, 100 rows, moved values, +1 Load Record, next run orders 0 rows; g3 10m58s. Above 9: e2e rows behind saved cursor but at --from, so only a backfill reloads them."
+          },
+          {
+            "dimensionId": "cli-only-and-layered",
+            "score": 10,
+            "pass": true,
+            "evidence": "All greps clean; cli.py registers backfill; managed_state/unique_hashes only in dlt_sync.py; test_mcp_server.py and ports.py byte-for-byte unchanged. Above 9: the rubric's 10 conditions are all observed, and a test asserts a normal run builds its Sync with no rewind kwarg."
+          }
+        ],
+        "overallPass": true
+      }
+    }
+  ]
+}

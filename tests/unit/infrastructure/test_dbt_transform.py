@@ -19,9 +19,10 @@ from adops.application.ports import (
     StepStatus,
     Transform,
     TransformResult,
+    WarehouseLocked,
     WarehouseUnreachable,
 )
-from adops.application.run_pipeline import run_pipeline
+from adops.application.run_pipeline import StepError, run_pipeline
 from adops.domain.pipeline import SyncStep
 from adops.domain.schema_snapshot import TableShape
 from adops.domain.transform import DbtTestFacts, DbtTestStatus, TransformStep
@@ -31,12 +32,14 @@ from adops.infrastructure.dbt_transform import (
     PASSWORD_ENV,
     TARGET_SCHEMA,
     DbtTransform,
+    LockedTransform,
     profile_renderer,
     render_duckdb_profile,
     render_postgres_profile,
 )
 from adops.infrastructure.dlt_sync import DltSync, UnknownConnectionKindError
 from adops.infrastructure.schema_snapshot_store import WarehouseSnapshotStore
+from adops.infrastructure.warehouse_lock import dbt_lock
 
 PASSWORD = "s3cr3t-dbt-warehouse-sentinel"
 ERROR_SENTINEL = "dbt_error_text_sentinel_7731"
@@ -847,3 +850,79 @@ def test_a_branch_run_on_postgres_reads_the_raw_schema_from_vars_and_writes_its_
         (2, "branch")
     ]
     assert "analytics" not in postgres_warehouse.schemas()
+
+
+# LockedTransform: every Postgres Transform holds the dbt Lock
+
+
+def dbt_lock_is_free(warehouse) -> bool:
+    try:
+        with dbt_lock(warehouse, 0, environment="stage"):
+            return True
+    except WarehouseLocked:
+        return False
+
+
+class LockProbingTransform:
+    """A Transform that records whether the dbt Lock was held while it ran, then ends as told."""
+
+    def __init__(self, end_with: Exception | None = None) -> None:
+        self.end_with = end_with
+        self.held_while_running: list[bool] = []
+
+    def run(self, step: TransformStep, warehouse) -> TransformResult:
+        self.held_while_running.append(not dbt_lock_is_free(warehouse))
+        if self.end_with is not None:
+            raise self.end_with
+        return TransformResult(tests=(), crashed=False, failed_models=())
+
+
+@pytest.mark.parametrize(
+    "end_with",
+    [None, StepError("Step transform_shop: failed"), RuntimeError("dbt blew up")],
+    ids=["returns", "raises a StepError", "raises RuntimeError"],
+)
+def test_locked_transform_holds_the_dbt_lock_while_running_and_always_releases_it(
+    postgres_warehouse: PostgresWarehouse, end_with: Exception | None
+) -> None:
+    warehouse = postgres_warehouse.connection
+    inner = LockProbingTransform(end_with)
+    transform = LockedTransform(inner, environment="stage", timeout=0)
+
+    if end_with is None:
+        assert transform.run(STEP, warehouse).crashed is False
+    else:
+        with pytest.raises(type(end_with)):
+            transform.run(STEP, warehouse)
+
+    assert inner.held_while_running == [True]
+    assert dbt_lock_is_free(warehouse)
+
+
+def test_locked_transform_does_not_run_while_another_holds_the_dbt_lock(
+    postgres_warehouse: PostgresWarehouse,
+) -> None:
+    warehouse = postgres_warehouse.connection
+    inner = LockProbingTransform()
+
+    with dbt_lock(warehouse, 0, environment="stage"):
+        with pytest.raises(WarehouseLocked):
+            LockedTransform(inner, environment="stage", timeout=0).run(STEP, warehouse)
+
+    assert inner.held_while_running == []
+
+
+def test_locked_transform_runs_unlocked_on_duckdb(tmp_path: Path) -> None:
+    inner = LockProbingTransform()
+    warehouse = ResolvedDuckDb(str(tmp_path / "w.duckdb"))
+
+    LockedTransform(inner, environment="dev", timeout=0).run(STEP, warehouse)
+
+    assert inner.held_while_running == [False]
+
+
+def test_locked_transform_is_a_transform_and_waits_thirty_minutes_by_default() -> None:
+    transform = LockedTransform(LockProbingTransform(), environment="stage")
+
+    assert isinstance(transform, Transform)
+    assert transform.timeout == 30 * 60

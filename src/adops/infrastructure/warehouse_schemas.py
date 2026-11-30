@@ -1,10 +1,14 @@
 import re
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import dlt
+from dlt.common.destination import Destination
+from dlt.destinations.impl.postgres.sql_client import Psycopg2SqlClient
 from dlt.destinations.sql_client import SqlClientBase
 
 from adops.application.ports import ResolvedWarehouse, WarehouseUnreachable
@@ -17,6 +21,51 @@ from adops.infrastructure.dlt_sync import (
 )
 
 BRANCH_ENVIRONMENT = re.compile(re.escape(BRANCH_PREFIX) + r"[a-z0-9_]+")
+# Two-int4 advisory key; its first int differs from the Pipeline Lock namespace.
+ADOPS_DDL_LOCK_KEY = (0x6464_6C5F, 0x6164_6F70)
+
+
+@contextmanager
+def scratch_client(
+    pipeline_name: str, destination: Destination, dataset_name: str, *, environment: str
+) -> Iterator[SqlClientBase[Any]]:
+    """Opens the Warehouse through a dlt pipeline in a throwaway folder.
+
+    The adops stores keep no local dlt state, and a shared folder breaks when two run processes
+    attach the same pipeline name at once.
+    """
+    with TemporaryDirectory(prefix=f"adops-{environment}-") as pipelines_dir:
+        pipeline = dlt.pipeline(
+            pipeline_name=pipeline_name,
+            pipelines_dir=pipelines_dir,
+            destination=destination,
+            dataset_name=dataset_name,
+        )
+        with warehouse_client(pipeline) as client:
+            yield client
+
+
+def create_adops_tables(client: SqlClientBase[Any], tables: Mapping[str, str]) -> None:
+    """Creates the client's schema and each missing table, given as name -> column definitions.
+
+    Two Postgres sessions creating the same schema or table at once can fail on a catalog unique
+    index, so there the DDL runs under a transaction-scoped advisory lock. DuckDB has one writer.
+    """
+    if not isinstance(client, Psycopg2SqlClient):
+        _create_tables(client, tables)
+        return
+    with client.begin_transaction():
+        client.execute_sql("SELECT pg_advisory_xact_lock(%s, %s)", *ADOPS_DDL_LOCK_KEY)
+        _create_tables(client, tables)
+
+
+def _create_tables(client: SqlClientBase[Any], tables: Mapping[str, str]) -> None:
+    if not client.has_dataset():
+        client.create_dataset()
+    for table, columns in tables.items():
+        client.execute_sql(
+            f"CREATE TABLE IF NOT EXISTS {client.make_qualified_table_name(table)} ({columns})"
+        )
 
 
 class WarehouseSchemaAdmin:

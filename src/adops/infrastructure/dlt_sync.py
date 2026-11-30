@@ -141,6 +141,14 @@ def warehouse_destination(
     return WAREHOUSE_DESTINATIONS[kind](connection, project_dir, **options)
 
 
+@dataclass(frozen=True)
+class CursorRewind:
+    """One Sync run reloads `table` from `start`, an aware datetime, as a backfill."""
+
+    table: str
+    start: datetime
+
+
 class DltSync:
     """The Sync port backed by dlt; Incremental Sync state lives in the Environment's state dir."""
 
@@ -153,9 +161,11 @@ class DltSync:
         warehouse_kind: str,
         source_kind: str = "postgres",
         layout: SchemaLayout = DEFAULT_LAYOUT,
+        rewind: CursorRewind | None = None,
     ) -> None:
         self._project_dir = project_dir
         self._layout = layout
+        self._rewind = rewind
         self._pipelines_dir = local_state_dir(project_dir, environment)
         self._pipeline = pipeline
         self._source_kind = source_kind
@@ -182,8 +192,9 @@ class DltSync:
         load_facts: dict[str, LoadFacts] = {}
         try:
             for table in step.tables:
+                rewind = self._rewind_for(table)
                 rows_loaded[table.name], load_facts[table.name] = self._guarded(
-                    step, table, "load failed", _load_table, pipeline, engine, table
+                    step, table, "load failed", _load_table, pipeline, engine, table, rewind
                 )
         finally:
             engine.dispose()
@@ -201,12 +212,17 @@ class DltSync:
             step, table, "making columns nullable failed", _drop_not_null, pipeline, table, columns
         )
 
+    def _rewind_for(self, table: SyncTable) -> CursorRewind | None:
+        if self._rewind is not None and self._rewind.table == table.name:
+            return self._rewind
+        return None
+
     def _guarded[T](
         self, step: SyncStep, table: SyncTable, failed: str, call: Callable[..., T], *args: Any
     ) -> T:
         try:
             return call(*args)
-        except (SourceUnreachable, WarehouseUnreachable):
+        except (SourceUnreachable, WarehouseUnreachable, SyncFailedError):
             raise
         except UnsupportedFreshnessColumnError as error:
             reason = error.reason
@@ -236,13 +252,15 @@ class DltSync:
 
 
 def _load_table(
-    pipeline: dlt.Pipeline, engine: sa.Engine, table: SyncTable
+    pipeline: dlt.Pipeline, engine: sa.Engine, table: SyncTable, rewind: CursorRewind | None
 ) -> tuple[int, LoadFacts]:
     _reach_source(engine, table)
     source_rows = None
     if table.mode is SyncMode.FULL_REFRESH:
         source_rows = _source_row_count(engine, table.name)
     _finish_pending_load(pipeline)
+    if rewind is not None:
+        _rewind_cursor(pipeline, engine, table, rewind.start)
     before = _measure_warehouse(pipeline, table)
     pipeline.run(_resource(engine, table))
     row_counts = pipeline.last_trace.last_normalize_info.row_counts
@@ -269,6 +287,39 @@ def _finish_pending_load(pipeline: dlt.Pipeline) -> None:
     if pipeline.has_pending_data:
         pipeline.normalize()
         pipeline.load()
+
+
+def _rewind_cursor(
+    pipeline: dlt.Pipeline, engine: sa.Engine, table: SyncTable, start: datetime
+) -> None:
+    """Sets the table's saved cursor back to `start` for this run only.
+
+    dlt ignores a new initial_value once state exists, and end_value mode never saves state,
+    so the saved state itself is rewritten. The Warehouse copy is restored first; the rewrite
+    then carries a newer state version, so the restore inside pipeline.run keeps it. dlt's max()
+    moves the cursor on to the newest loaded value again.
+    """
+    cursor_start = _cursor_start(engine, table, start)
+    pipeline.sync_destination()
+    with pipeline.managed_state() as state:
+        for source in state.get("sources", {}).values():
+            resource = source.get("resources", {}).get(table.name, {})
+            saved = resource.get("incremental", {}).get(table.cursor)
+            if saved is not None:
+                saved.update(last_value=cursor_start, start_value=cursor_start, unique_hashes=[])
+
+
+def _cursor_start(engine: sa.Engine, table: SyncTable, start: datetime) -> date | datetime:
+    columns = {c["name"]: c["type"] for c in sa.inspect(engine).get_columns(table.name)}
+    cursor_type = columns[table.cursor].python_type
+    if cursor_type is datetime:
+        return start
+    if cursor_type is date:
+        return start.date()
+    raise SyncFailedError(
+        f"{table.name}: its cursor column is not a date or timestamp, "
+        "so it cannot be backfilled from a date"
+    )
 
 
 def _resource(engine: sa.Engine, table: SyncTable) -> Any:

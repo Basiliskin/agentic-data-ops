@@ -1,3 +1,4 @@
+import itertools
 import json
 import os
 import shutil
@@ -32,10 +33,10 @@ import adops
 from adops.application.alerts import TABLE_RECOVERED_MESSAGE, TABLE_STALE_MESSAGE
 from adops.application.run_pipeline import current_fingerprints
 from adops.domain.loader import load_pipeline
-from adops.infrastructure.dagster_server import RELEASE_TAG
+from adops.infrastructure.dagster_server import PIPELINE_TAG, RELEASE_TAG
 from adops.infrastructure.release_folders import KEEP_NEWEST
 from adops.infrastructure.step_fingerprint_store import FINGERPRINT_TABLE, ProjectTree
-from adops.infrastructure.warehouse_lock import ADVISORY_LOCK_KEY
+from adops.infrastructure.warehouse_lock import pipeline_lock_key
 
 pytestmark = pytest.mark.e2e
 
@@ -240,9 +241,9 @@ def connect_stage_warehouse(env):
 
 
 @contextmanager
-def held_postgres_lock(demo):
+def held_postgres_lock(demo, pipeline=PIPELINE):
     with connect_stage_warehouse(demo.env) as conn:
-        conn.execute("SELECT pg_advisory_lock(%s)", (ADVISORY_LOCK_KEY,))
+        conn.execute("SELECT pg_advisory_lock(%s, %s)", pipeline_lock_key(pipeline))
         yield
 
 
@@ -273,7 +274,7 @@ def stage_lock_is_free(demo, image):
         return subprocess.run(probe, capture_output=True, text=True).stdout.strip() == "free"
     with connect_stage_warehouse(demo.env) as conn:
         [(acquired,)] = conn.execute(
-            "SELECT pg_try_advisory_lock(%s)", (ADVISORY_LOCK_KEY,)
+            "SELECT pg_try_advisory_lock(%s, %s)", pipeline_lock_key(PIPELINE)
         ).fetchall()
     return acquired
 
@@ -763,3 +764,104 @@ def test_server_exports_otel_to_the_grafana_profile(demo, grafana_profile):
     finally:
         took = time.monotonic() - began
         print(f"\nOTel export case [{demo.warehouse_kind}] took {took:.0f}s")
+
+
+SECOND_PIPELINE = "stats_sync"
+STATS_SYNC = f"""name: {SECOND_PIPELINE}
+schedule: "{EVERY_MINUTE}"
+steps:
+  - name: sync_customer_stats
+    source: shop
+    tables:
+      - name: customer_stats
+        mode: full_refresh
+        primary_key: customer_id
+"""
+PARALLEL_DEADLINE_SECONDS = 300
+
+
+@pytest.fixture
+def stats_sync_held(server_demo):
+    """A second Pipeline whose Pipeline Lock is held before the Server starts, so its first
+    run stays in progress and never touches raw_shop before shop_sync has loaded it."""
+    pipelines = server_demo.project / "current" / "pipelines"
+    (pipelines / f"{SECOND_PIPELINE}.yaml").write_text(STATS_SYNC)
+    with ExitStack() as held:
+        held.enter_context(held_postgres_lock(server_demo, SECOND_PIPELINE))
+        yield held
+
+
+@dataclass(frozen=True)
+class RunWindow:
+    run_id: str
+    pipeline: str
+    status: str
+    start: float | None
+    end: float | None
+
+
+def run_windows(env):
+    sql = (
+        "SELECT r.run_id, t.value, r.status, r.start_time, r.end_time FROM runs r"
+        " JOIN run_tags t ON t.run_id = r.run_id WHERE t.key = %s"
+    )
+    return [RunWindow(*row) for row in dagster_meta(env, sql, PIPELINE_TAG)]
+
+
+def wait_for_window(server, describe, found):
+    deadline = time.monotonic() + PARALLEL_DEADLINE_SECONDS
+    while True:
+        windows = run_windows(server.demo.env)
+        match = next((window for window in windows if found(window)), None)
+        if match is not None:
+            return match
+        if time.monotonic() > deadline:
+            pytest.fail(
+                f"no run {describe}; runs seen: {windows}\n"
+                f"dagster_daemon log tail:\n{server.daemon_log_tail()}"
+            )
+        time.sleep(POLL_SECONDS)
+
+
+@pytest.mark.parametrize("demo", ["postgres"], indirect=True)
+def test_postgres_server_runs_two_pipelines_at_once_but_never_one_twice(stats_sync_held, server):
+    began = time.monotonic()
+    try:
+        served = server.demo.project / "current"
+        validated = subprocess.run(
+            ["uv", "run", "adops", "validate", "--project", str(served)],
+            cwd=REPO, capture_output=True, text=True,
+        )  # fmt: skip
+        assert validated.returncode == 0, validated.stdout + validated.stderr
+
+        held = wait_for_window(
+            server,
+            f"of {SECOND_PIPELINE} in STARTED",
+            lambda w: (w.pipeline, w.status) == (SECOND_PIPELINE, "STARTED"),
+        )
+        overlapping = wait_for_window(
+            server,
+            f"of {PIPELINE} succeeded after {SECOND_PIPELINE} started",
+            lambda w: (w.pipeline, w.status) == (PIPELINE, "SUCCESS") and w.start > held.start,
+        )
+        stats_sync_held.close()
+        finished = wait_for_window(
+            server,
+            f"{held.run_id} finished",
+            lambda w: w.run_id == held.run_id and w.end is not None,
+        )
+        windows = run_windows(server.demo.env)
+
+        assert finished.status == "SUCCESS"
+        assert held.start < overlapping.start < overlapping.end < finished.end
+        by_pipeline = {}
+        for window in windows:
+            by_pipeline.setdefault(window.pipeline, []).append(window)
+        assert set(by_pipeline) == {PIPELINE, SECOND_PIPELINE}
+        for runs in by_pipeline.values():
+            started = sorted((w for w in runs if w.start is not None), key=lambda w: w.start)
+            for earlier, later in itertools.pairwise(started):
+                assert earlier.end is not None and earlier.end <= later.start, (earlier, later)
+    finally:
+        took = time.monotonic() - began
+        print(f"\nparallel Pipelines case [{server.demo.warehouse_kind}] took {took:.0f}s")

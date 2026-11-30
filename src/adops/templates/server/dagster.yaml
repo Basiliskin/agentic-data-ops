@@ -12,12 +12,21 @@ storage:
       password:
         env: DAGSTER_PG_PASSWORD
 
-# One run at a time on this Server: later runs wait in the queue.
+# On Postgres, each Pipeline has its own Run Slot: different Pipelines run at the same time, and a
+# Pipeline's later run waits in the queue. On DuckDB every job is tagged adops/serial, so the
+# Server runs one run at a time. At most 4 runs at once keeps a small Server's memory bounded.
 run_coordinator:
   module: dagster._core.run_coordinator
   class: QueuedRunCoordinator
   config:
-    max_concurrent_runs: 1
+    max_concurrent_runs: 4
+    tag_concurrency_limits:
+      - key: adops/pipeline
+        value:
+          applyLimitPerUniqueValue: true
+        limit: 1
+      - key: adops/serial
+        limit: 1
 
 # Fails runs whose worker never started. No max_runtime_seconds: a run can wait through three
 # 5-minute retries. A retry starts at the Failed Step, which only the worker process knows, so a

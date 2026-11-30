@@ -69,7 +69,20 @@
 - 2026-11-27 | horizon 17 | When the first deploy after upgrade runs everything in prod, does saving fingerprints there have any side effects on the prod Warehouse adops schema? Examples: new table creation — — see horizon-17 roadmap.md
 - 2026-11-27 | horizon 17 | Can a deploy's changed-only run and a scheduled full run of the same Pipeline overlap in a way that leaves fingerprints out of step with data? For example, the scheduled run finishes — see horizon-17 roadmap.md
 - 2026-11-29 | horizon 21 | Server cannot load a Project with 2+ Pipelines (duplicate op name run_pipeline in dagster_server._pipeline_job); fixed in 0.3.4 (b0100c2) — resolved
-- 2026-11-30 | horizon 23 | Next horizon (MAP #23 part 2): is the Warehouse lock one per Warehouse, and what must parallel Postgres Pipelines lock on instead? — see next-horizon-brief.md
-- 2026-11-30 | horizon 23 | Next horizon: what does a backfill do (cursor rewind, window reload, dbt range) against dlt state kept in the Warehouse? — see next-horizon-brief.md
+- 2026-11-30 | horizon 23 | Next horizon (MAP #23 part 2): is the Warehouse lock one per Warehouse, and what must parallel Postgres Pipelines lock on instead? — resolved by decision 2026-11-30
+- 2026-11-30 | horizon 23 | Next horizon: what does a backfill do (cursor rewind, window reload, dbt range) against dlt state kept in the Warehouse? — resolved by decision 2026-11-30
 - 2026-11-30 | horizon 23 | Next horizon: does dlt state restore hold up under faults (Source drop mid-Sync, disk full, reboot, a killed load with a pending package)? — see next-horizon-brief.md
 - 2026-11-30 | horizon 23 | Next horizon: does deploy-while-running work on a DuckDB Server, and can a resume e2e fit the 20-min e2e budget? — see next-horizon-brief.md
+- 2026-11-30 | horizon 24 | When two brand-new Pipelines load into the same fresh raw_<source> at once, can dlt's own first-time creation of _dlt_loads/_dlt_version/_dlt_pipeline_state race? This horizon deferred it to the soak test.
+- 2026-11-30 | horizon 24 | If a Source drops mid-Sync, the disk fills or the host reboots, can dlt state restored from the Warehouse hold an older cursor than the loaded data (duplicates) or a newer one (skipped rows)? Still unproven.
+- 2026-11-30 | horizon 24 | Killed load with a pending dlt package in .adops/dlt/<env>: on the next run (or after a release switch), does dlt replay it, drop it or fail? And does the restored Incremental Cursor agree with the replayed data?
+- 2026-11-30 | horizon 24 | h17 overlap: a scheduled run on an old release finishes after a changed-only deploy. Does it save Step Fingerprints that no longer match the data? Parallel Pipelines now make this overlap more likely.
+- 2026-11-30 | horizon 24 | h17 overlap: plan_deploy reads fingerprints before it takes the lock. Can a concurrent run of another Pipeline, or of the same one, make the changed-only plan stale?
+- 2026-11-30 | horizon 24 | Deploy-while-running on a DuckDB Server (flock, release switch, DuckDB file-lock release race): still never tried.
+- 2026-11-30 | horizon 24 | Under parallel Postgres runs, does a long dbt build push other Pipelines' Transforms past the 30-min dbt Lock wait into TransformBusyError (not retried)? How often over days?
+- 2026-11-30 | horizon 24 | Can a Sync from Pipeline B that loads raw tables while Pipeline A's Transform reads them give half-loaded inputs or lock waits? The dbt Lock serializes only Transforms.
+- 2026-11-30 | horizon 24 | If a reboot hits during the 300 s retry wait, the in-process resume dict is lost. Does that really give FAILURE, one alert and a full run on the next tick, as h12/h23 assume?
+- 2026-11-30 | horizon 24 | Does a backfill that overlaps a scheduled run of the same Pipeline, or a crash mid-backfill, leave the Incremental Cursor rewound, which would mean repeated reloads on later runs?
+- 2026-11-30 | horizon 24 | Does the back-up-and-restore playbook still restore a consistent Server (adops schema, _dlt_pipeline_state, release folders) when the backup is taken during parallel runs?
+- 2026-11-30 | horizon 24 | With Run Slots per Pipeline, does the Postgres Server's memory and disk (dbt, dlt staging, Dagster storage, logs) stay bounded over a multi-day run?
+- 2026-11-30 | horizon 24 | Phase dbt-lock-around-transforms should add the dbt Lock to the promotion.md lock section; phase 1 left it out by amendment because the lock did not exist yet. — resolved

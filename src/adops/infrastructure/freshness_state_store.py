@@ -1,22 +1,23 @@
 from collections.abc import Callable, Collection
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import dlt
 from dlt.destinations.sql_client import SqlClientBase
 
 from adops.application.ports import LOADED, ResolvedWarehouse, WarehouseUnreachable
 from adops.domain.freshness import AlertedState
-from adops.infrastructure.dlt_sync import (
-    DEFAULT_LAYOUT,
-    local_state_dir,
-    warehouse_client,
-    warehouse_destination,
-)
+from adops.infrastructure.dlt_sync import DEFAULT_LAYOUT, warehouse_destination
 from adops.infrastructure.load_history_store import LOAD_HISTORY_TABLE
+from adops.infrastructure.warehouse_schemas import create_adops_tables, scratch_client
 
 FRESHNESS_STATE_TABLE = "_adops_freshness_state"
+FRESHNESS_STATE_COLUMNS = (
+    "pipeline TEXT NOT NULL, table_name TEXT NOT NULL, "
+    "first_seen_at TIMESTAMP WITH TIME ZONE NOT NULL, "
+    "alerted_at TIMESTAMP WITH TIME ZONE, PRIMARY KEY (pipeline, table_name)"
+)
 
 
 class WarehouseFreshnessStore:
@@ -35,7 +36,7 @@ class WarehouseFreshnessStore:
         environment: str,
     ) -> None:
         self._project = project
-        self._pipelines_dir = local_state_dir(project, environment)
+        self._environment = environment
         self._warehouse_kind = warehouse_kind
         self._warehouse = warehouse
 
@@ -53,19 +54,19 @@ class WarehouseFreshnessStore:
 
     def _in_warehouse[T](self, work: Callable[[SqlClientBase[Any]], T]) -> T:
         try:
-            with warehouse_client(self._pipeline()) as client:
+            with self._client() as client:
                 return work(client)
         except Exception:
             pass
         # Driver text can hold the DSN or the file path, so none of it is kept.
         raise WarehouseUnreachable()
 
-    def _pipeline(self) -> dlt.Pipeline:
-        return dlt.pipeline(
-            pipeline_name="adops_freshness_state",
-            pipelines_dir=str(self._pipelines_dir),
-            destination=warehouse_destination(self._warehouse_kind, self._warehouse, self._project),
-            dataset_name=DEFAULT_LAYOUT.adops,
+    def _client(self) -> AbstractContextManager[SqlClientBase[Any]]:
+        return scratch_client(
+            "adops_freshness_state",
+            warehouse_destination(self._warehouse_kind, self._warehouse, self._project),
+            DEFAULT_LAYOUT.adops,
+            environment=self._environment,
         )
 
 
@@ -120,15 +121,8 @@ def _load(client: SqlClientBase[Any], pipeline: str) -> dict[str, AlertedState]:
 
 
 def _save(client: SqlClientBase[Any], state: AlertedState) -> None:
-    if not client.has_dataset():
-        client.create_dataset()
+    create_adops_tables(client, {FRESHNESS_STATE_TABLE: FRESHNESS_STATE_COLUMNS})
     qualified = client.make_qualified_table_name(FRESHNESS_STATE_TABLE)
-    client.execute_sql(
-        f"CREATE TABLE IF NOT EXISTS {qualified} ("
-        "pipeline TEXT NOT NULL, table_name TEXT NOT NULL, "
-        "first_seen_at TIMESTAMP WITH TIME ZONE NOT NULL, "
-        "alerted_at TIMESTAMP WITH TIME ZONE, PRIMARY KEY (pipeline, table_name))"
-    )
     client.execute_sql(
         f"INSERT INTO {qualified} (pipeline, table_name, first_seen_at, alerted_at) "
         "VALUES (%s, %s, %s, %s) "

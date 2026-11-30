@@ -135,7 +135,7 @@ def test_stored_row_holds_only_names_and_types_and_no_connection_details(tmp_pat
     assert all(str(path) not in str(value) and "://" not in str(value) for value in row)
     assert vars(store) == {
         "_project": tmp_path,
-        "_pipelines_dir": tmp_path / ".adops" / "dlt" / "dev",
+        "_environment": "dev",
         "_warehouse_kind": "duckdb",
         "_layout": SchemaLayout.default(),
         "_read_only": False,

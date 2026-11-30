@@ -18,6 +18,7 @@ class FakeLocks:
     events: list[tuple[str, ...]] = field(default_factory=list)
     warehouses: list[ResolvedWarehouse] = field(default_factory=list)
     timeouts: list[float] = field(default_factory=list)
+    pipelines: list[str | None] = field(default_factory=list)
 
     @contextmanager
     def build(
@@ -26,8 +27,10 @@ class FakeLocks:
         project: Path,
         environment: str,
         timeout: float = DEFAULT_LOCK_TIMEOUT,
+        pipeline: str | None = None,
     ) -> Iterator[None]:
         self.timeouts.append(timeout)
+        self.pipelines.append(pipeline)
         if self.error is not None:
             raise self.error
         self.warehouses.append(warehouse)

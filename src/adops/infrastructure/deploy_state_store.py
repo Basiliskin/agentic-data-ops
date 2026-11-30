@@ -1,22 +1,22 @@
 from collections.abc import Callable, Collection
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
-import dlt
 from dlt.destinations.sql_client import SqlClientBase
 
 from adops.application.ports import ResolvedWarehouse, WarehouseUnreachable
 from adops.domain.deploy_rerun import DeployState
-from adops.infrastructure.dlt_sync import (
-    DEFAULT_LAYOUT,
-    local_state_dir,
-    warehouse_client,
-    warehouse_destination,
-)
+from adops.infrastructure.dlt_sync import DEFAULT_LAYOUT, warehouse_destination
+from adops.infrastructure.warehouse_schemas import create_adops_tables, scratch_client
 
 DEPLOY_STATE_TABLE = "_adops_deploy_state"
 MARKER = "settings_marker"
 SEEN_RECORD = "seen_record"
+DEPLOY_STATE_COLUMNS = (
+    "kind TEXT NOT NULL, pipeline TEXT NOT NULL, value TEXT NOT NULL, "
+    "PRIMARY KEY (kind, pipeline, value)"
+)
 
 
 class WarehouseDeployStateStore:
@@ -34,7 +34,7 @@ class WarehouseDeployStateStore:
         environment: str,
     ) -> None:
         self._project = project
-        self._pipelines_dir = local_state_dir(project, environment)
+        self._environment = environment
         self._warehouse_kind = warehouse_kind
         self._warehouse = warehouse
 
@@ -49,19 +49,19 @@ class WarehouseDeployStateStore:
 
     def _in_warehouse[T](self, work: Callable[[SqlClientBase[Any]], T]) -> T:
         try:
-            with warehouse_client(self._pipeline()) as client:
+            with self._client() as client:
                 return work(client)
         except Exception:
             pass
         # Driver text can hold the DSN or the file path, so none of it is kept.
         raise WarehouseUnreachable()
 
-    def _pipeline(self) -> dlt.Pipeline:
-        return dlt.pipeline(
-            pipeline_name="adops_deploy_state",
-            pipelines_dir=str(self._pipelines_dir),
-            destination=warehouse_destination(self._warehouse_kind, self._warehouse, self._project),
-            dataset_name=DEFAULT_LAYOUT.adops,
+    def _client(self) -> AbstractContextManager[SqlClientBase[Any]]:
+        return scratch_client(
+            "adops_deploy_state",
+            warehouse_destination(self._warehouse_kind, self._warehouse, self._project),
+            DEFAULT_LAYOUT.adops,
+            environment=self._environment,
         )
 
 
@@ -111,12 +111,5 @@ def _save_marker(client: SqlClientBase[Any], marker: str) -> None:
 
 
 def _created_table(client: SqlClientBase[Any]) -> str:
-    if not client.has_dataset():
-        client.create_dataset()
-    qualified = client.make_qualified_table_name(DEPLOY_STATE_TABLE)
-    client.execute_sql(
-        f"CREATE TABLE IF NOT EXISTS {qualified} ("
-        "kind TEXT NOT NULL, pipeline TEXT NOT NULL, value TEXT NOT NULL, "
-        "PRIMARY KEY (kind, pipeline, value))"
-    )
-    return qualified
+    create_adops_tables(client, {DEPLOY_STATE_TABLE: DEPLOY_STATE_COLUMNS})
+    return client.make_qualified_table_name(DEPLOY_STATE_TABLE)

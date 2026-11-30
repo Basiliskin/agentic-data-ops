@@ -619,3 +619,42 @@ def test_two_stage_runs_at_once_do_not_overlap_on_the_warehouse(demo):
     first, second = sorted(held_interval(output) for output in outputs)
     overlap = f"both runs held the {demo.warehouse_kind} Warehouse at the same time"
     assert first[1] <= second[0], overlap
+
+
+def orders_load_records(demo):
+    sql = (
+        "SELECT count(*) FROM adops._adops_load_history"
+        " WHERE pipeline = 'shop_sync' AND table_name = 'orders'"
+    )
+    return warehouse(demo, sql, "stage")[0][0]
+
+
+@pytest.mark.parametrize("demo", ["postgres"], indirect=True)
+def test_backfill_reloads_one_tables_window_by_merge(demo):
+    project, env = demo.project, demo.env
+    code, output = adops_run(project, *RUN, "--env", "stage")
+    assert code == 0, output
+    records = orders_load_records(demo)
+    # Behind the saved cursor (16:40) but inside the window, so only a backfill reloads them.
+    shop(env, "UPDATE orders SET amount = 1, updated_at = '2026-02-01 12:00+00' WHERE id <= 5")
+
+    code, output = adops_run(
+        project, "backfill", "shop_sync", "orders", "--from", "2026-02-01T12:00", "--env", "stage"
+    )
+
+    assert code == 0, output
+    assert_no_secret_or_row_value(output, env)
+    assert "step sync_shop: passed — customers 20 rows, orders 34 rows" in output.splitlines()
+    assert_reverse_sync_passed(output)
+    assert "Pipeline shop_sync passed in Environment stage." in output.splitlines()
+    duplicates = "SELECT id FROM raw_shop.orders GROUP BY id HAVING count(*) > 1"
+    assert warehouse(demo, duplicates, "stage") == []
+    assert warehouse(demo, "SELECT count(*) FROM raw_shop.orders", "stage") == [(100,)]
+    moved = "SELECT DISTINCT amount FROM raw_shop.orders WHERE id <= 5"
+    assert warehouse(demo, moved, "stage") == [(Decimal("1.00"),)]
+    assert orders_load_records(demo) == records + 1
+
+    code, output = adops_run(project, *RUN, "--env", "stage")
+
+    assert code == 0, output
+    assert "step sync_shop: passed — customers 20 rows, orders 0 rows" in output.splitlines()

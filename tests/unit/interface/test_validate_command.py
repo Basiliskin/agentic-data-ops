@@ -211,6 +211,58 @@ def test_every_pipeline_is_validated_and_the_invalid_one_named(project):
     assert "ok" not in result.output.splitlines()
 
 
+def test_two_pipeline_files_with_one_name_are_refused_naming_both_files(project):
+    write_pipeline(project, "nightly", pipeline_yaml("shop_sync", table_yaml("orders")))
+    write_pipeline(project, "shop_sync", pipeline_yaml("shop_sync", table_yaml("customers")))
+
+    result = validate("--project", str(project))
+
+    assert result.exit_code == 1
+    assert result.output == (
+        "pipelines/shop_sync.yaml: name shop_sync is also the name of pipelines/nightly.yaml\n"
+    )
+
+
+def test_two_pipelines_syncing_one_source_table_are_refused_naming_both(project):
+    write_pipeline(project, "a", pipeline_yaml("a", table_yaml("orders") + table_yaml("items")))
+    write_pipeline(project, "b", pipeline_yaml("b", table_yaml("orders")))
+
+    problems = validate_command.validate_project(project, None).problems
+
+    assert problems == [
+        "pipelines/b.yaml: Pipelines a and b both sync table orders from Source shop"
+    ]
+    assert str(project) not in "".join(problems)
+
+
+CRM_SOURCE = """      crm: {type: postgres, host: localhost, port: 5432, database: c, user: c,
+             password_env: CRM_PASSWORD}
+"""
+
+
+def test_one_table_name_under_two_sources_is_not_shared(project):
+    (project / "adops.yaml").write_text(SETTINGS + CRM_SOURCE)
+    write_pipeline(project, "a", pipeline_yaml("a", table_yaml("orders")))
+    write_pipeline(project, "b", pipeline_yaml("b", table_yaml("orders"), source="crm"))
+
+    result = validate("--project", str(project))
+
+    assert result.exit_code == 0, result.output
+
+
+def test_a_table_shared_by_three_pipelines_is_reported_once_per_later_pipeline(project):
+    for name in ("a", "b", "c"):
+        write_pipeline(project, name, pipeline_yaml(name, table_yaml("orders")))
+
+    problems = validate_command.validate_project(project, None).problems
+
+    assert problems == [
+        "pipelines/b.yaml: Pipelines a and b both sync table orders from Source shop",
+        "pipelines/c.yaml: Pipelines a and c both sync table orders from Source shop",
+        "pipelines/c.yaml: Pipelines b and c both sync table orders from Source shop",
+    ]
+
+
 @pytest.mark.parametrize(
     "skip",
     [
@@ -435,7 +487,7 @@ def test_reverse_sync_skips_are_listed_after_table_skips_with_their_reasons(proj
 
 
 def scheduled_pipeline_yaml(name, schedule):
-    return pipeline_yaml(name, table_yaml("orders")) + f"schedule: {schedule}\n"
+    return pipeline_yaml(name, table_yaml(f"{name}_orders")) + f"schedule: {schedule}\n"
 
 
 def test_each_pipeline_schedule_is_listed_with_its_cron_and_the_project_time_zone(project):

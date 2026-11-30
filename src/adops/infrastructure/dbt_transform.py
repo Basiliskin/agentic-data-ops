@@ -15,6 +15,7 @@ from adops.application.ports import (
     ResolvedConnection,
     ResolvedDuckDb,
     ResolvedWarehouse,
+    Transform,
     TransformResult,
     WarehouseUnreachable,
 )
@@ -22,6 +23,7 @@ from adops.domain.branch_environment import raw_schema_var
 from adops.domain.transform import DbtTestFacts, DbtTestStatus, TransformStep
 from adops.infrastructure.connection_probe import DriverConnectionProbe
 from adops.infrastructure.dlt_sync import UnknownConnectionKindError, duckdb_file
+from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT, dbt_lock
 
 PASSWORD_ENV = "ADOPS_DBT_WAREHOUSE_PASSWORD"
 PROFILE = "adops"
@@ -130,9 +132,7 @@ class DbtTransform:
     def run(self, step: TransformStep, warehouse: ResolvedWarehouse) -> TransformResult:
         with tempfile.TemporaryDirectory(prefix="adops-dbt-") as tmp:
             work = Path(tmp)
-            profile = self.render_profile(
-                PROFILE, warehouse, self.project_root, self.target_schema
-            )
+            profile = self.render_profile(PROFILE, warehouse, self.project_root, self.target_schema)
             (work / "profiles.yml").write_text(profile)
             with _warehouse_environ(warehouse):
                 result = self.runner().invoke(self._build_args(step, work))
@@ -160,6 +160,26 @@ class DbtTransform:
             )
         pairs = [part for option, value in options.items() for part in (option, str(value))]
         return ["build", *pairs, "--quiet", "--no-send-anonymous-usage-stats"]
+
+
+class LockedTransform:
+    """Runs a Transform while holding the Warehouse-wide dbt Lock.
+
+    A Transform builds the whole dbt project, so two at once would rebuild the same models over
+    each other. The dbt Lock is only taken inside a Transform Step of a run that already holds
+    its Pipeline Lock, so the lock order is always Pipeline Lock, then dbt Lock.
+    """
+
+    def __init__(
+        self, transform: Transform, *, environment: str, timeout: float = DEFAULT_LOCK_TIMEOUT
+    ) -> None:
+        self.transform = transform
+        self.environment = environment
+        self.timeout = timeout
+
+    def run(self, step: TransformStep, warehouse: ResolvedWarehouse) -> TransformResult:
+        with dbt_lock(warehouse, self.timeout, environment=self.environment):
+            return self.transform.run(step, warehouse)
 
 
 def _warehouse_environ(warehouse: ResolvedWarehouse) -> AbstractContextManager[None]:

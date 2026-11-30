@@ -1,4 +1,7 @@
+import multiprocessing
 from datetime import UTC, datetime, timedelta
+from multiprocessing.queues import Queue
+from multiprocessing.synchronize import Barrier
 from pathlib import Path
 
 import duckdb
@@ -164,3 +167,57 @@ def test_recording_releases_the_duckdb_file(tmp_path):
         assert connection.execute(
             f"SELECT count(*) FROM adops.{LOAD_HISTORY_TABLE}"
         ).fetchone() == (1,)
+
+
+ATTACH_ROUNDS = 5
+
+
+def _record_in_rounds(
+    projects: list[Path], warehouse: ResolvedConnection, start: Barrier, results: Queue
+) -> None:
+    for project in projects:
+        start.wait()
+        store = WarehouseLoadHistoryStore(project, "postgres", warehouse, environment="stage")
+        try:
+            store.record([SYNC])
+            results.put(None)
+        except Exception as error:
+            results.put(repr(error))
+
+
+def test_two_processes_attaching_under_one_pipelines_dir_both_succeed(
+    tmp_path, postgres_warehouse, monkeypatch
+):
+    WarehouseLoadHistoryStore(
+        tmp_path, "postgres", postgres_warehouse.connection, environment="stage"
+    ).record([SYNC])
+    temp_root = tmp_path / "tmp"
+    temp_root.mkdir()
+    monkeypatch.setenv("TMPDIR", str(temp_root))
+    projects = [tmp_path / f"project_{round}" for round in range(ATTACH_ROUNDS)]
+    spawn = multiprocessing.get_context("spawn")
+    start = spawn.Barrier(2)
+    results = spawn.Queue()
+    recorders = [
+        spawn.Process(
+            target=_record_in_rounds,
+            args=(projects, postgres_warehouse.connection, start, results),
+        )
+        for _ in range(2)
+    ]
+    for recorder in recorders:
+        recorder.start()
+    try:
+        outcomes = [results.get(timeout=60) for _ in range(2 * ATTACH_ROUNDS)]
+    finally:
+        start.abort()
+        for recorder in recorders:
+            recorder.kill()
+            recorder.join()
+
+    assert outcomes == [None] * (2 * ATTACH_ROUNDS)
+    assert postgres_warehouse.rows(f"SELECT count(*) FROM adops.{LOAD_HISTORY_TABLE}") == [
+        (1 + 2 * ATTACH_ROUNDS,)
+    ]
+    assert not any((project / ".adops").exists() for project in projects)
+    assert list(temp_root.iterdir()) == []

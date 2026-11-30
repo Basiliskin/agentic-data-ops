@@ -238,6 +238,7 @@ def test_the_drop_holds_stages_warehouse_lock(tmp_path, stage_postgres, locks):
         ("exit", "stage"),
     ]
     assert locks.warehouses == [STAGE_WAREHOUSE]
+    assert locks.pipelines == [None]
 
 
 def test_the_cli_drop_waits_the_default_lock_timeout(tmp_path, stage_postgres, locks):

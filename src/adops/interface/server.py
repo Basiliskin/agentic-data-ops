@@ -30,6 +30,7 @@ from adops.infrastructure.dagster_server import (
     DEFAULT_FRESHNESS_INTERVAL_SECONDS,
     Definitions,
     Runner,
+    ServedPipeline,
     build_server_definitions,
 )
 from adops.infrastructure.freshness_state_store import WarehouseFreshnessStore
@@ -83,11 +84,15 @@ def load_definitions(environ: Mapping[str, str]) -> Definitions:
     pipelines = _pipelines(project)
     first_steps = {name: pipeline.steps[0].name for name, pipeline in pipelines.items()}
     return build_server_definitions(
-        [(name, pipeline.schedule) for name, pipeline in pipelines.items()],
+        [
+            ServedPipeline(stem, pipeline.name, pipeline.schedule)
+            for stem, pipeline in pipelines.items()
+        ],
         settings.timezone,
         _runner(project, environment, first_steps),
         _on_failure(project, settings.alert_webhook_env),
         release=str(project),
+        warehouse_type=settings.environments[environment].warehouse.type,
         check_freshness=_freshness_checker(
             project,
             environment,
@@ -134,8 +139,8 @@ def _run_once(
     resume_from: str | None,
     telemetry: RunTelemetry | None,
 ) -> RunResult:
-    # A run waiting for the Warehouse lock holds the single run slot
-    # (max_concurrent_runs: 1), so later scheduled runs queue behind it. This is accepted.
+    # A run waiting for its lock holds its Run Slot. On Postgres that is only its own Pipeline's
+    # slot; on DuckDB it is the Server's one slot, so later runs queue behind it. This is accepted.
     try:
         return run_in_environment(
             project,

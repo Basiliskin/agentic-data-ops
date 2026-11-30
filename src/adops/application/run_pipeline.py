@@ -33,6 +33,7 @@ from adops.application.ports import (
     TargetUnreachable,
     Transform,
     TransformResult,
+    WarehouseLocked,
     WarehouseUnreachable,
     WriteFailed,
 )
@@ -155,6 +156,14 @@ class TransformFailedError(StepError):
         self.failed_models = tuple(failed_models)
         models = f" (models: {', '.join(self.failed_models)})" if self.failed_models else ""
         super().__init__(f"Pipeline {pipeline}, Step {step}: dbt run failed{models}")
+
+
+class TransformBusyError(StepError):
+    def __init__(self, pipeline: str, step: str) -> None:
+        super().__init__(
+            f"Pipeline {pipeline}, Step {step}: another Transform is building the dbt project "
+            "on this Warehouse; try again when it finishes"
+        )
 
 
 class BreakingChangeError(StepError):
@@ -442,7 +451,9 @@ class PlannedTransformStep:
         try:
             return self.transform.run(self.step, self.warehouse)
         except WarehouseUnreachable:
-            failure = WarehouseUnreachableError(self.pipeline, self.name)
+            failure: StepError = WarehouseUnreachableError(self.pipeline, self.name)
+        except WarehouseLocked:
+            failure = TransformBusyError(self.pipeline, self.name)
         except Exception:
             # dbt's own error text may hold the Warehouse password, so none of it is kept.
             return CRASHED

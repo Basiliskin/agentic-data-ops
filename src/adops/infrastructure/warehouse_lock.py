@@ -1,4 +1,5 @@
 import fcntl
+import hashlib
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
@@ -24,6 +25,10 @@ DUCKDB_CLOSE_GRACE_SECONDS = 10
 CONNECT_TIMEOUT_SECONDS = 10
 # Advisory locks are scoped to one database, so a fixed key gives one lock per Warehouse.
 ADVISORY_LOCK_KEY = 0x6164_6F70_735F_6C6B
+# Pipeline keys use the two-int4 advisory form, a key space apart from the one-bigint key.
+PIPELINE_LOCK_NAMESPACE = 0x6164_6F70
+# The dbt Lock is one two-int4 key per Warehouse, in its own namespace.
+DBT_LOCK_KEY = (0x6462_745F, 0)
 APPLICATION_NAME = "adops-warehouse-lock"
 
 type TryAcquire = Callable[[], bool]
@@ -38,16 +43,17 @@ def warehouse_lock(
     poll: float = DEFAULT_POLL_SECONDS,
     sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.monotonic,
+    *,
+    pipeline: str | None = None,
 ) -> Iterator[None]:
-    """Hold the Warehouse's exclusive lock for the block, waiting up to `timeout` seconds for it."""
+    """Hold the lock for the block, waiting up to `timeout` seconds for it.
+
+    On Postgres a `pipeline` run excludes only runs of the same Pipeline and Warehouse-wide
+    holders; with no `pipeline` the lock excludes every run. DuckDB has one lock per file.
+    """
 
     def wait_until(try_acquire: TryAcquire, limit: float) -> bool:
-        deadline = monotonic() + limit
-        while not try_acquire():
-            if monotonic() >= deadline:
-                return False
-            sleep(poll)
-        return True
+        return _wait_until(try_acquire, limit, poll, sleep, monotonic)
 
     def wait_for(try_acquire: TryAcquire) -> None:
         if not wait_until(try_acquire, timeout):
@@ -58,10 +64,69 @@ def warehouse_lock(
 
     if isinstance(warehouse, ResolvedDuckDb):
         lock = _file_lock(duckdb_file(project_dir, warehouse.path), wait_for, settle)
+    elif pipeline is None:
+        lock = _warehouse_wide_lock(warehouse, environment, timeout)
     else:
-        lock = _advisory_lock(warehouse, wait_for)
+        lock = _pipeline_lock(warehouse, pipeline_lock_key(pipeline), wait_for)
     with lock:
         yield
+
+
+@contextmanager
+def dbt_lock(
+    warehouse: ResolvedWarehouse,
+    timeout: float = DEFAULT_LOCK_TIMEOUT,
+    poll: float = DEFAULT_POLL_SECONDS,
+    sleep: Callable[[float], None] = time.sleep,
+    monotonic: Callable[[], float] = time.monotonic,
+    *,
+    environment: str,
+) -> Iterator[None]:
+    """Hold the Warehouse-wide dbt Lock for the block, waiting up to `timeout` seconds for it.
+
+    Postgres only: on DuckDB the Warehouse lock already lets one run at a time in.
+    """
+    if isinstance(warehouse, ResolvedDuckDb):
+        yield
+        return
+    connection = _connect(warehouse)
+    acquired = False
+
+    def try_acquire() -> bool:
+        nonlocal acquired
+        acquired = _query_flag(connection, "SELECT pg_try_advisory_lock(%s, %s)", *DBT_LOCK_KEY)
+        return acquired
+
+    try:
+        if not _wait_until(try_acquire, timeout, poll, sleep, monotonic):
+            raise WarehouseLocked(environment, timeout)
+        yield
+    finally:
+        if acquired:
+            with suppress(psycopg.Error):
+                connection.execute("SELECT pg_advisory_unlock(%s, %s)", DBT_LOCK_KEY)
+        connection.close()
+
+
+def _wait_until(
+    try_acquire: TryAcquire,
+    limit: float,
+    poll: float,
+    sleep: Callable[[float], None],
+    monotonic: Callable[[], float],
+) -> bool:
+    deadline = monotonic() + limit
+    while not try_acquire():
+        if monotonic() >= deadline:
+            return False
+        sleep(poll)
+    return True
+
+
+def pipeline_lock_key(name: str) -> tuple[int, int]:
+    """The same pair in every process, unlike hash(), which Python salts per process."""
+    digest = hashlib.sha256(name.encode()).digest()
+    return PIPELINE_LOCK_NAMESPACE, int.from_bytes(digest[:4], "big", signed=True)
 
 
 def _lock_file(warehouse_file: Path) -> Path:
@@ -69,15 +134,22 @@ def _lock_file(warehouse_file: Path) -> Path:
 
 
 @contextmanager
-def _advisory_lock(
-    warehouse: ResolvedConnection, wait_for: Callable[[TryAcquire], None]
+def _pipeline_lock(
+    warehouse: ResolvedConnection,
+    key: tuple[int, int],
+    wait_for: Callable[[TryAcquire], None],
 ) -> Iterator[None]:
     connection = _connect(warehouse)
     acquired = False
 
     def try_acquire() -> bool:
         nonlocal acquired
-        acquired = _try_advisory_lock(connection)
+        if not _query_flag(connection, "SELECT pg_try_advisory_lock_shared(%s)", ADVISORY_LOCK_KEY):
+            return False
+        acquired = _query_flag(connection, "SELECT pg_try_advisory_lock(%s, %s)", *key)
+        if not acquired:
+            # Not held while sleeping, so a queued Warehouse-wide holder is not kept waiting.
+            _query_flag(connection, "SELECT pg_advisory_unlock_shared(%s)", ADVISORY_LOCK_KEY)
         return acquired
 
     try:
@@ -85,10 +157,48 @@ def _advisory_lock(
         yield
     finally:
         if acquired:
-            # A broken connection already ended the session, and with it the lock.
+            # A broken connection already ended the session, and with it the locks.
             with suppress(psycopg.Error):
-                connection.execute("SELECT pg_advisory_unlock(%s)", (ADVISORY_LOCK_KEY,))
+                connection.execute("SELECT pg_advisory_unlock(%s, %s)", key)
+                connection.execute("SELECT pg_advisory_unlock_shared(%s)", (ADVISORY_LOCK_KEY,))
         connection.close()
+
+
+@contextmanager
+def _warehouse_wide_lock(
+    warehouse: ResolvedConnection, environment: str, timeout: float
+) -> Iterator[None]:
+    # A blocking request joins Postgres's lock queue, and queued requests make new shared
+    # requests from Pipeline runs fail, so turn-taking Pipeline runs cannot starve it.
+    connection = _connect(warehouse)
+    try:
+        if not _blocking_advisory_lock(connection, timeout):
+            raise WarehouseLocked(environment, timeout)
+        yield
+    finally:
+        # Closing the session releases the lock.
+        connection.close()
+
+
+def _blocking_advisory_lock(connection: psycopg.Connection, timeout: float) -> bool:
+    # A lock_timeout of 0 would wait for ever, so the shortest wait is 1 ms.
+    limit = f"{max(1, int(timeout * 1000))}ms"
+    acquired: bool | None
+    try:
+        connection.execute("SELECT set_config('lock_timeout', %s, false)", (limit,))
+        connection.execute("SELECT pg_advisory_lock(%s)", (ADVISORY_LOCK_KEY,))
+        acquired = True
+    except psycopg.errors.LockNotAvailable:
+        acquired = False
+    except psycopg.Error:
+        acquired = None
+    if acquired is None:
+        raise WarehouseUnreachable()
+    if acquired:
+        # Statements later on this session must not inherit the wait limit.
+        with suppress(psycopg.Error):
+            connection.execute("RESET lock_timeout")
+    return acquired
 
 
 def _connect(warehouse: ResolvedConnection) -> psycopg.Connection:
@@ -110,11 +220,9 @@ def _connect(warehouse: ResolvedConnection) -> psycopg.Connection:
     return connection
 
 
-def _try_advisory_lock(connection: psycopg.Connection) -> bool:
+def _query_flag(connection: psycopg.Connection, query: str, *params: int) -> bool:
     try:
-        row = connection.execute(
-            "SELECT pg_try_advisory_lock(%s)", (ADVISORY_LOCK_KEY,)
-        ).fetchone()
+        row = connection.execute(query, params).fetchone()
     except psycopg.Error:
         row = None
     if row is None:

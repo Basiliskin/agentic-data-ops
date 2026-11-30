@@ -3,6 +3,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+import yaml
 from dagster import (
     DagsterInstance,
     DagsterRunStatus,
@@ -18,6 +19,7 @@ from dagster import (
     in_process_executor,
 )
 from dagster._core.definitions.sensor_definition import SensorExecutionData
+from dagster._core.errors import DagsterInvalidConfigError
 from dagster._core.remote_origin import (
     InProcessCodeLocationOrigin,
     RemoteJobOrigin,
@@ -36,8 +38,11 @@ from adops.infrastructure.dagster_server import (
     DEFAULT_FRESHNESS_INTERVAL_SECONDS,
     FRESHNESS_SENSOR,
     NOTHING_TO_REPORT,
+    PIPELINE_TAG,
     RELEASE_TAG,
+    SERIAL_TAG,
     STALE_RUN_FAILURE,
+    ServedPipeline,
     build_server_definitions,
     clear_stale_runs,
 )
@@ -46,6 +51,9 @@ SECRET = "s3cr3t-server-sentinel"
 UNREACHABLE = "Step extract: the Source shop is unreachable"
 CHECK_FAILED = "Step extract: Check not_null failed on orders.id"
 RELEASE = "/srv/adops/releases/4f2a9c1"
+SHIPPED_DAGSTER_YAML = (
+    Path(__file__).parents[3] / "src" / "adops" / "templates" / "server" / "dagster.yaml"
+)
 
 
 def passed() -> RunResult:
@@ -119,14 +127,15 @@ class Server:
         return self.results.pop(0) if len(self.results) > 1 else self.results[0]
 
     def definitions(
-        self, pipelines: list[tuple[str, Schedule | None]] | None = None
+        self, pipelines: list[ServedPipeline] | None = None, warehouse_type: str = "postgres"
     ) -> Definitions:
         return build_server_definitions(
-            pipelines or [("orders", Schedule.parse("daily at 02:00"))],
+            pipelines or [ServedPipeline("orders", "orders", Schedule.parse("daily at 02:00"))],
             "Europe/Berlin",
             run=self.run,
             on_failure=self.alerts.append,
             release=RELEASE,
+            warehouse_type=warehouse_type,
             retry_delay_seconds=0,
             resume_points=self.resume_points,
         )
@@ -139,10 +148,86 @@ def execute(server: Server, instance: DagsterInstance | None = None):
     )
 
 
-def two_pipelines() -> Definitions:
+def two_pipelines(warehouse_type: str = "postgres") -> Definitions:
     return Server(passed()).definitions(
-        [("orders", Schedule.parse("daily at 02:00")), ("customers", None)]
+        [
+            ServedPipeline("orders", "orders", Schedule.parse("daily at 02:00")),
+            ServedPipeline("customers", "crm_customers", None),
+        ],
+        warehouse_type,
     )
+
+
+def job_tags(definitions: Definitions) -> dict[str, dict[str, str]]:
+    return {
+        job.name: dict(job.tags) for job in definitions.jobs or [] if isinstance(job, JobDefinition)
+    }
+
+
+def test_postgres_jobs_are_tagged_with_the_pipeline_name_only():
+    assert job_tags(two_pipelines("postgres")) == {
+        "orders": {PIPELINE_TAG: "orders"},
+        "customers": {PIPELINE_TAG: "crm_customers"},
+    }
+
+
+def test_duckdb_jobs_are_also_tagged_serial():
+    assert job_tags(two_pipelines("duckdb")) == {
+        "orders": {PIPELINE_TAG: "orders", SERIAL_TAG: "true"},
+        "customers": {PIPELINE_TAG: "crm_customers", SERIAL_TAG: "true"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("warehouse_type", "expected"),
+    [
+        ("postgres", {PIPELINE_TAG: "orders"}),
+        ("duckdb", {PIPELINE_TAG: "orders", SERIAL_TAG: "true"}),
+    ],
+)
+def test_a_run_of_the_job_carries_its_queue_tags(warehouse_type, expected):
+    job = Server(passed()).definitions(warehouse_type=warehouse_type).resolve_job_def("orders")
+
+    with DagsterInstance.ephemeral() as instance:
+        outcome = job.execute_in_process(instance=instance)
+        stored = instance.get_run_by_id(outcome.run_id)
+
+    assert stored is not None
+    assert {key: stored.tags[key] for key in expected} == expected
+    assert (SERIAL_TAG in stored.tags) == (SERIAL_TAG in expected)
+
+
+def dagster_home(tmp_path: Path, text: str) -> str:
+    """The shipped file without its Postgres storage, which needs a database to load."""
+    config = yaml.safe_load(text)
+    del config["storage"]
+    config["compute_logs"]["config"]["base_dir"] = str(tmp_path / "compute_logs")
+    (tmp_path / "dagster.yaml").write_text(yaml.safe_dump(config))
+    return str(tmp_path)
+
+
+def test_the_shipped_dagster_yaml_limits_runs_per_pipeline_and_serial_jobs(tmp_path: Path):
+    with DagsterInstance.from_config(
+        dagster_home(tmp_path, SHIPPED_DAGSTER_YAML.read_text())
+    ) as instance:
+        queue = instance.run_coordinator.get_run_queue_config()
+
+    assert queue.max_concurrent_runs == 4
+    assert queue.tag_concurrency_limits == [
+        {"key": PIPELINE_TAG, "value": {"applyLimitPerUniqueValue": True}, "limit": 1},
+        {"key": SERIAL_TAG, "limit": 1},
+    ]
+
+
+def test_dagster_refuses_a_misspelled_per_pipeline_limit(tmp_path: Path):
+    text = SHIPPED_DAGSTER_YAML.read_text()
+    misspelled = text.replace("applyLimitPerUniqueValue", "apply_limit_per_unique_value")
+
+    with (
+        DagsterInstance.from_config(dagster_home(tmp_path, misspelled)) as instance,
+        pytest.raises(DagsterInvalidConfigError, match="applyLimitPerUniqueValue"),
+    ):
+        instance.run_coordinator  # noqa: B018
 
 
 def only_schedule(definitions: Definitions) -> ScheduleDefinition:
@@ -252,9 +337,7 @@ def test_an_unreachable_failure_retries_three_times_then_alerts_once():
     assert not result.success
     assert server.runs == ["orders"] * 4
     assert server.alerts == [unreachable()]
-    assert result.failure_data_for_node("run_orders").user_failure_data.description == (
-        UNREACHABLE
-    )
+    assert result.failure_data_for_node("run_orders").user_failure_data.description == (UNREACHABLE)
 
 
 def test_a_retry_that_then_passes_never_alerts():
@@ -357,7 +440,10 @@ def test_a_resumed_attempt_writes_no_resume_step_to_tags_or_metadata():
         stored = instance.get_run_by_id(outcome.run_id)
 
     assert stored is not None
-    assert {key for key in stored.tags if not key.startswith("dagster/")} == {RELEASE_TAG}
+    assert {key for key in stored.tags if not key.startswith("dagster/")} == {
+        RELEASE_TAG,
+        PIPELINE_TAG,
+    }
     assert "transform" not in stored.tags.values()
     (output,) = [event for event in outcome.all_node_events if event.is_successful_output]
     stored_metadata = {key: v.value for key, v in output.step_output_data.metadata.items()}
@@ -422,11 +508,12 @@ def test_no_secret_reaches_dagster_storage(
         return next(results)
 
     job = build_server_definitions(
-        [("orders", Schedule.parse("hourly"))],
+        [ServedPipeline("orders", "orders", Schedule.parse("hourly"))],
         "UTC",
         run=run,
         on_failure=lambda result: None,
         release=RELEASE,
+        warehouse_type="postgres",
         retry_delay_seconds=0,
     ).resolve_job_def("orders")
     with DagsterInstance.get() as instance:
@@ -601,11 +688,12 @@ def test_no_secret_reaches_dagster_storage_or_the_line_after_a_sweep(tmp_path: P
 
 def freshness_definitions(check: Callable[[], str | None] | None, **interval: int) -> Definitions:
     return build_server_definitions(
-        [("orders", Schedule.parse("daily at 02:00"))],
+        [ServedPipeline("orders", "orders", Schedule.parse("daily at 02:00"))],
         "Europe/Berlin",
         run=Server(passed()).run,
         on_failure=lambda _: None,
         release=RELEASE,
+        warehouse_type="postgres",
         check_freshness=check,
         **interval,
     )
@@ -629,8 +717,10 @@ def test_without_a_freshness_check_there_is_no_sensor():
     [({}, DEFAULT_FRESHNESS_INTERVAL_SECONDS), ({"freshness_interval_seconds": 10}, 10)],
 )
 def test_the_freshness_sensor_starts_running_at_its_interval(interval, expected):
-    sensor = freshness_definitions(lambda: None, **interval).get_repository_def().get_sensor_def(
-        FRESHNESS_SENSOR
+    sensor = (
+        freshness_definitions(lambda: None, **interval)
+        .get_repository_def()
+        .get_sensor_def(FRESHNESS_SENSOR)
     )
     assert sensor.default_status == DefaultSensorStatus.RUNNING
     assert sensor.minimum_interval_seconds == expected

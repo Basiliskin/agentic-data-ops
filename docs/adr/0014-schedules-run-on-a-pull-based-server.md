@@ -32,3 +32,7 @@ stage and prod each get a Server: an always-on machine running Dagster's schedul
 - The Server also runs a Freshness Checker: a Dagster sensor, `adops_freshness_check`, that runs every `ADOPS_FRESHNESS_CHECK_SECONDS` (default 60). It sends one Stale Alert when a table with `stale_after` has not been Loaded within its Stale Limit, then nothing until the table Loads again, then one Recovery Notice, through the same webhook Secret Reference as failure alerts.
 - `stale_after` needs a Schedule on its Pipeline; without one, `adops validate`, `adops run` and the Server refuse it. A deploy that reruns nothing does not count as a Load.
 - The sensor's on/off state lives in the Dagster database like a Schedule's, so on a machine where stage and prod share one Dagster database, pausing the sensor on stage leaves it paused for prod too. The Alerted State lives in each Environment's Warehouse, so it is never shared.
+
+**Clarification (2026-11-30):**
+- "One run at a time per Server" now holds only on DuckDB. On a Postgres Warehouse each Pipeline has its own Run Slot: runs of different Pipelines go at the same time (at most 4), and the same Pipeline never runs twice at once. `server/dagster.yaml` limits runs per `adops/pipeline` tag (the Pipeline's `name:`) and per `adops/serial` tag, which only DuckDB jobs carry. A run due while the same Pipeline is still running is still skipped.
+- `adops validate` refuses two Pipeline files with the same `name:` and two Pipelines that sync the same Source table, so parallel runs never share a lock identity or a raw table.

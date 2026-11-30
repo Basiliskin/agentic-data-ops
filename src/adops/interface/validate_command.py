@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
@@ -60,12 +60,20 @@ def validate_project(project: Path, pipeline: str | None) -> Report:
     report = Report(problems=[], skipped=[], schedules=[])
     settings = _load(project, Path(SETTINGS_FILE), load_project_settings, report)
     pipelines: dict[str, Pipeline] = {}
+    files: dict[str, Path] = {}
     unloadable: set[str] = set()
     for relative in _pipeline_files(project, pipeline):
         loaded = _load(project, relative, load_pipeline, report)
         if loaded is None:
             unloadable.add(relative.stem)
             continue
+        if loaded.name in files:
+            report.problems.append(
+                f"{relative}: name {loaded.name} is also the name of {files[loaded.name]}"
+            )
+            continue
+        _check_shared_tables(relative, loaded, pipelines.values(), report)
+        files[loaded.name] = relative
         pipelines[loaded.name] = loaded
         if settings is not None:
             _check_connections(relative, loaded, settings, report)
@@ -74,6 +82,28 @@ def validate_project(project: Path, pipeline: str | None) -> Report:
         report.skipped.extend(_skipped_checks(loaded))
     _check_records(project, pipelines, _cross_checked(pipeline, unloadable), report)
     return report
+
+
+def _check_shared_tables(
+    relative: Path, pipeline: Pipeline, earlier: Iterable[Pipeline], report: Report
+) -> None:
+    """Two Pipelines that Sync one Source table would race on its raw table when run at once."""
+    tables = _synced_tables(pipeline)
+    for other in earlier:
+        report.problems.extend(
+            f"{relative}: Pipelines {other.name} and {pipeline.name} both sync table {table} "
+            f"from Source {source}"
+            for source, table in sorted(tables & _synced_tables(other))
+        )
+
+
+def _synced_tables(pipeline: Pipeline) -> set[tuple[str, str]]:
+    return {
+        (step.source, table.name)
+        for step in pipeline.steps
+        if isinstance(step, SyncStep)
+        for table in step.tables
+    }
 
 
 def _check_records(

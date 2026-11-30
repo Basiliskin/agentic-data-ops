@@ -1,20 +1,20 @@
 from collections.abc import Callable, Collection, Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import dlt
 from dlt.destinations.sql_client import SqlClientBase
 
 from adops.application.ports import ResolvedWarehouse, WarehouseUnreachable
-from adops.infrastructure.dlt_sync import (
-    DEFAULT_LAYOUT,
-    local_state_dir,
-    warehouse_client,
-    warehouse_destination,
-)
+from adops.infrastructure.dlt_sync import DEFAULT_LAYOUT, warehouse_destination
+from adops.infrastructure.warehouse_schemas import create_adops_tables, scratch_client
 
 FINGERPRINT_TABLE = "_adops_step_fingerprints"
+FINGERPRINT_COLUMNS = (
+    "pipeline TEXT NOT NULL, step TEXT NOT NULL, fingerprint TEXT NOT NULL, "
+    "saved_order BIGINT NOT NULL, PRIMARY KEY (pipeline, step)"
+)
 GENERATED_DIRS = frozenset({"target", "logs", "dbt_packages", ".adops"})
 GENERATED_SUFFIXES = (".pyc",)
 
@@ -35,7 +35,7 @@ class WarehouseFingerprintStore:
         environment: str,
     ) -> None:
         self._project = project
-        self._pipelines_dir = local_state_dir(project, environment)
+        self._environment = environment
         self._warehouse_kind = warehouse_kind
         self._warehouse = warehouse
 
@@ -50,19 +50,19 @@ class WarehouseFingerprintStore:
 
     def _in_warehouse[T](self, work: Callable[[SqlClientBase[Any]], T]) -> T:
         try:
-            with warehouse_client(self._pipeline()) as client:
+            with self._client() as client:
                 return work(client)
         except Exception:
             pass
         # Driver text can hold the DSN or the file path, so none of it is kept.
         raise WarehouseUnreachable()
 
-    def _pipeline(self) -> dlt.Pipeline:
-        return dlt.pipeline(
-            pipeline_name="adops_step_fingerprints",
-            pipelines_dir=str(self._pipelines_dir),
-            destination=warehouse_destination(self._warehouse_kind, self._warehouse, self._project),
-            dataset_name=DEFAULT_LAYOUT.adops,
+    def _client(self) -> AbstractContextManager[SqlClientBase[Any]]:
+        return scratch_client(
+            "adops_step_fingerprints",
+            warehouse_destination(self._warehouse_kind, self._warehouse, self._project),
+            DEFAULT_LAYOUT.adops,
+            environment=self._environment,
         )
 
 
@@ -88,14 +88,8 @@ def _load(client: SqlClientBase[Any], pipeline: str) -> dict[str, str]:
 
 
 def _save(client: SqlClientBase[Any], pipeline: str, step: str, fingerprint: str) -> None:
-    if not client.has_dataset():
-        client.create_dataset()
+    create_adops_tables(client, {FINGERPRINT_TABLE: FINGERPRINT_COLUMNS})
     qualified = client.make_qualified_table_name(FINGERPRINT_TABLE)
-    client.execute_sql(
-        f"CREATE TABLE IF NOT EXISTS {qualified} ("
-        "pipeline TEXT NOT NULL, step TEXT NOT NULL, fingerprint TEXT NOT NULL, "
-        "saved_order BIGINT NOT NULL, PRIMARY KEY (pipeline, step))"
-    )
     client.execute_sql(
         f"INSERT INTO {qualified} (pipeline, step, fingerprint, saved_order) "
         f"SELECT %s, %s, %s, coalesce(max(saved_order), 0) + 1 FROM {qualified} "

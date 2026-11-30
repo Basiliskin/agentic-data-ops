@@ -1,5 +1,4 @@
 import re
-import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -547,7 +546,6 @@ def test_accept_schema_in_stage_reads_stages_snapshot_and_writes_only_the_record
         REAL_BUILD_SNAPSHOT_STORE(project, environment, "duckdb").save(
             ResolvedDuckDb(str(project / f"{environment}.duckdb")), *KEY, shape
         )
-    shutil.rmtree(project / ".adops")
     stage_bytes = (project / "stage.duckdb").read_bytes()
     monkeypatch.setattr(run_command, "build_snapshot_store", REAL_BUILD_SNAPSHOT_STORE)
 
@@ -621,6 +619,7 @@ def test_branch_saves_its_baseline_while_holding_stages_lock(project, branch, lo
     assert result.exit_code == 0, result.output
     assert locks.events == [("enter", "stage"), ("save",), ("exit", "stage")]
     assert locks.timeouts == [DEFAULT_LOCK_TIMEOUT]
+    assert locks.pipelines == ["shop_sync"]
     assert [warehouse.host for warehouse in locks.warehouses] == ["stage-db"]
     assert branch.store.shapes == {KEY: TableShape(ORDERS)}
 

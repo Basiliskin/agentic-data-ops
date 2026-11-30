@@ -53,6 +53,7 @@ def drop_project_branch(
     stage = stage_environment(load_project_settings(settings_text).environments)
     env = run_command.project_env(project)
     warehouse = run_command.resolve_environment_warehouse(stage, env)
+    # No Pipeline: a Branch holds schemas of every Pipeline, so the drop waits for every run.
     with run_command.build_warehouse_lock(warehouse, project, STAGE, lock_timeout):
         return drop_branch_environment(
             settings_text,

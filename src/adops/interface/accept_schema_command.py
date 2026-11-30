@@ -21,7 +21,7 @@ from adops.domain.accepted_change_record import AcceptedChangeRecord, dump_accep
 from adops.domain.assistant_access import DEV
 from adops.domain.branch_environment import STAGE, SchemaLayout
 from adops.domain.errors import PipelineValidationError
-from adops.domain.loader import load_project_settings
+from adops.domain.loader import load_pipeline, load_project_settings
 from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT
 from adops.interface import run_command
 from adops.interface.assistant_files import resolve_project_file
@@ -154,7 +154,8 @@ def accept_branch_schema(
     kind = stage.warehouse.type
     env = run_command.project_env(project)
     warehouse = run_command.resolve_environment_warehouse(stage, env)
-    with run_command.build_warehouse_lock(warehouse, project, STAGE, lock_timeout):
+    pipeline_name = load_pipeline(pipeline_text).name
+    with run_command.build_warehouse_lock(warehouse, project, STAGE, lock_timeout, pipeline_name):
         return accept_table_schema(
             pipeline_text,
             settings_text,

@@ -73,13 +73,14 @@ def environ(project: Path, environment: str = "stage") -> dict[str, str]:
 def captured(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
     calls: dict[str, object] = {}
 
-    def capture(pipelines, time_zone, run, on_failure, *, release, **freshness):
+    def capture(pipelines, time_zone, run, on_failure, *, release, warehouse_type, **freshness):
         calls.update(
             pipelines=pipelines,
             time_zone=time_zone,
             run=run,
             on_failure=on_failure,
             release=release,
+            warehouse_type=warehouse_type,
             **freshness,
         )
         return Definitions()
@@ -149,8 +150,25 @@ def test_a_pipeline_without_a_schedule_gets_a_job_but_no_schedule(project, captu
 
     load_definitions(environ(project))
 
-    assert captured["pipelines"] == [("shop_sync", None)]
+    assert captured["pipelines"] == [("shop_sync", "shop_sync", None)]
     assert captured["time_zone"] == "UTC"
+
+
+def test_jobs_are_named_by_file_and_tagged_by_the_pipeline_name(project, captured):
+    pipeline = project / "pipelines" / "shop_sync.yaml"
+    pipeline.rename(project / "pipelines" / "nightly.yaml")
+
+    load_definitions(environ(project))
+
+    [(job, name, _)] = captured["pipelines"]
+    assert (job, name) == ("nightly", "shop_sync")
+
+
+def test_the_served_environments_warehouse_type_is_passed(project, captured):
+    load_definitions(environ(project))
+
+    settings = yaml.safe_load((project / "adops.yaml").read_text())
+    assert captured["warehouse_type"] == settings["environments"]["stage"]["warehouse"]["type"]
 
 
 def test_the_project_defaults_to_the_working_directory(project, captured, monkeypatch):
@@ -158,7 +176,7 @@ def test_the_project_defaults_to_the_working_directory(project, captured, monkey
 
     load_definitions({"ADOPS_ENVIRONMENT": "stage"})
 
-    [(name, schedule)] = captured["pipelines"]
+    [(name, _, schedule)] = captured["pipelines"]
     assert (name, schedule.cron) == ("shop_sync", "0 6 * * *")
 
 
@@ -469,7 +487,7 @@ class ReleaseServer:
                 ".env": env["RELEASE_MARKER"],
                 "pipelines/accepted/": [record.id for record in records],
                 "dbt tree": dbt["release.txt"].decode(),
-                "dbt runner": transform.project_root,
+                "dbt runner": transform.transform.project_root,
             }
         )
         if self.switch_to is None:
