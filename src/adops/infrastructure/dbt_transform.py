@@ -16,9 +16,11 @@ from adops.application.ports import (
     ResolvedDuckDb,
     ResolvedWarehouse,
     TransformResult,
+    WarehouseUnreachable,
 )
 from adops.domain.branch_environment import raw_schema_var
 from adops.domain.transform import DbtTestFacts, DbtTestStatus, TransformStep
+from adops.infrastructure.connection_probe import DriverConnectionProbe
 from adops.infrastructure.dlt_sync import UnknownConnectionKindError, duckdb_file
 
 PASSWORD_ENV = "ADOPS_DBT_WAREHOUSE_PASSWORD"
@@ -45,6 +47,7 @@ PROFILE_TEMPLATE = """\
 """
 
 ProfileRenderer = Callable[[str, Any, Path, str], str]
+WarehouseProbe = Callable[[ResolvedConnection], bool]
 
 
 def render_postgres_profile(
@@ -114,6 +117,7 @@ class DbtTransform:
         runner: Callable[[], dbtRunner] = dbtRunner,
         target_schema: str = TARGET_SCHEMA,
         raw_schemas: Mapping[str, str] = NO_RAW_SCHEMAS,
+        probe: WarehouseProbe | None = None,
     ) -> None:
         renderer = profile_renderer(warehouse_kind)
         self.project_root = project_root
@@ -121,6 +125,7 @@ class DbtTransform:
         self.runner = runner
         self.target_schema = target_schema
         self.raw_schemas = raw_schemas
+        self.probe = probe or DriverConnectionProbe(project_root).postgres
 
     def run(self, step: TransformStep, warehouse: ResolvedWarehouse) -> TransformResult:
         with tempfile.TemporaryDirectory(prefix="adops-dbt-") as tmp:
@@ -131,7 +136,14 @@ class DbtTransform:
             (work / "profiles.yml").write_text(profile)
             with _warehouse_environ(warehouse):
                 result = self.runner().invoke(self._build_args(step, work))
-        return _measure(result)
+        measured = _measure(result)
+        if (measured.crashed or measured.failed_models) and self._unreachable(warehouse):
+            raise WarehouseUnreachable()
+        return measured
+
+    def _unreachable(self, warehouse: ResolvedWarehouse) -> bool:
+        # A Warehouse that drops mid-build shows up as failed models, not only as a crash.
+        return isinstance(warehouse, ResolvedConnection) and not self.probe(warehouse)
 
     def _build_args(self, step: TransformStep, work: Path) -> list[str]:
         options: dict[str, object] = {

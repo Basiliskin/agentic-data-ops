@@ -19,11 +19,13 @@ from adops.application.ports import (
     StepStatus,
     Transform,
     TransformResult,
+    WarehouseUnreachable,
 )
 from adops.application.run_pipeline import run_pipeline
 from adops.domain.pipeline import SyncStep
 from adops.domain.schema_snapshot import TableShape
 from adops.domain.transform import DbtTestFacts, DbtTestStatus, TransformStep
+from adops.infrastructure.connection_probe import DriverConnectionProbe
 from adops.infrastructure.dagster_orchestrator import DagsterOrchestrator
 from adops.infrastructure.dbt_transform import (
     PASSWORD_ENV,
@@ -288,6 +290,92 @@ def test_missing_project_folder_is_a_crash(transform: DbtTransform, duck: Resolv
     result = transform.run(STEP, duck)
 
     assert result == TransformResult(tests=(), crashed=True, failed_models=())
+
+
+class RecordingProbe:
+    def __init__(self, reachable: bool) -> None:
+        self.reachable = reachable
+        self.calls: list[ResolvedConnection] = []
+
+    def __call__(self, connection: ResolvedConnection) -> bool:
+        self.calls.append(connection)
+        return self.reachable
+
+
+def write_broken_model(root: Path) -> None:
+    write_dbt_project(
+        root, {"orders": HEALTHY_ORDERS, "broken": f"select * from {ERROR_SENTINEL}"}
+    )
+
+
+@pytest.mark.parametrize("failure", ["crash", "failed models"])
+def test_a_failed_postgres_build_on_an_unreachable_warehouse_raises_warehouse_unreachable(
+    tmp_path: Path, root: Path, failure: str
+):
+    if failure == "failed models":
+        write_broken_model(root)
+    probe = RecordingProbe(reachable=False)
+    transform = password_transform(tmp_path, root, probe=probe)
+
+    with pytest.raises(WarehouseUnreachable) as raised:
+        transform.run(STEP, WAREHOUSE)
+
+    assert probe.calls == [WAREHOUSE]
+    assert str(raised.value) == ""
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
+
+
+def test_a_crash_on_a_reachable_postgres_warehouse_stays_a_crash(tmp_path: Path, root: Path):
+    probe = RecordingProbe(reachable=True)
+
+    result = password_transform(tmp_path, root, probe=probe).run(STEP, WAREHOUSE)
+
+    assert result == TransformResult(tests=(), crashed=True, failed_models=())
+    assert probe.calls == [WAREHOUSE]
+
+
+def test_failed_models_on_a_reachable_postgres_warehouse_stay_failed_models(
+    tmp_path: Path, root: Path
+):
+    write_broken_model(root)
+    probe = RecordingProbe(reachable=True)
+
+    result = password_transform(tmp_path, root, probe=probe).run(STEP, WAREHOUSE)
+
+    assert (result.crashed, result.failed_models) == (False, ("broken",))
+    assert probe.calls == [WAREHOUSE]
+
+
+@pytest.mark.parametrize("failure", ["crash", "failed models"])
+def test_a_failed_duckdb_build_never_probes_the_warehouse(
+    root: Path, duck: ResolvedDuckDb, failure: str
+):
+    if failure == "failed models":
+        write_broken_model(root)
+    probe = RecordingProbe(reachable=False)
+
+    result = DbtTransform(root, warehouse_kind="duckdb", probe=probe).run(STEP, duck)
+
+    assert result.crashed or result.failed_models == ("broken",)
+    assert probe.calls == []
+
+
+def test_a_healthy_postgres_build_opens_no_probe_connection(tmp_path: Path, root: Path):
+    write_dbt_project(root, {"orders": orders_sql((1, "paid"), (2, None))})
+    probe = RecordingProbe(reachable=False)
+
+    result = password_transform(tmp_path, root, probe=probe).run(STEP, WAREHOUSE)
+
+    assert (result.crashed, result.failed_models) == (False, ())
+    assert result.tests
+    assert probe.calls == []
+
+
+def test_the_default_probe_opens_a_real_postgres_connection(root: Path):
+    probe = DbtTransform(root, warehouse_kind="postgres").probe
+
+    assert isinstance(probe.__self__, DriverConnectionProbe)  # type: ignore[attr-defined]
+    assert probe.__func__ is DriverConnectionProbe.postgres  # type: ignore[attr-defined]
 
 
 def test_same_adapter_twice_in_one_process_gives_independent_results(

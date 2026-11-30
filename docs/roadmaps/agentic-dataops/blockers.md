@@ -69,3 +69,7 @@
 - 2026-11-27 | horizon 17 | When the first deploy after upgrade runs everything in prod, does saving fingerprints there have any side effects on the prod Warehouse adops schema? Examples: new table creation — — see horizon-17 roadmap.md
 - 2026-11-27 | horizon 17 | Can a deploy's changed-only run and a scheduled full run of the same Pipeline overlap in a way that leaves fingerprints out of step with data? For example, the scheduled run finishes — see horizon-17 roadmap.md
 - 2026-11-29 | horizon 21 | Server cannot load a Project with 2+ Pipelines (duplicate op name run_pipeline in dagster_server._pipeline_job); fixed in 0.3.4 (b0100c2) — resolved
+- 2026-11-30 | horizon 23 | Next horizon (MAP #23 part 2): is the Warehouse lock one per Warehouse, and what must parallel Postgres Pipelines lock on instead? — see next-horizon-brief.md
+- 2026-11-30 | horizon 23 | Next horizon: what does a backfill do (cursor rewind, window reload, dbt range) against dlt state kept in the Warehouse? — see next-horizon-brief.md
+- 2026-11-30 | horizon 23 | Next horizon: does dlt state restore hold up under faults (Source drop mid-Sync, disk full, reboot, a killed load with a pending package)? — see next-horizon-brief.md
+- 2026-11-30 | horizon 23 | Next horizon: does deploy-while-running work on a DuckDB Server, and can a resume e2e fit the 20-min e2e budget? — see next-horizon-brief.md

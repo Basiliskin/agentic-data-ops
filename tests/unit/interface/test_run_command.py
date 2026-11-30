@@ -1899,6 +1899,19 @@ def test_a_step_prints_each_applied_record_under_its_status_line():
     ]
 
 
+def test_a_step_that_passed_in_an_earlier_try_says_so():
+    earlier = StepReport("sync_shop", StepStatus.PASSED_EARLIER)
+    passed = StepReport("transform_shop", StepStatus.PASSED)
+
+    output = run_command.result_output(RunResult("shop_sync", "stage", (earlier, passed)))
+
+    assert [line.text for line in output][:2] == [
+        "step sync_shop: passed in an earlier try",
+        "step transform_shop: passed",
+    ]
+    assert not output[0].err
+
+
 ORDERS_BEFORE = {"id": "bigint", "updated_at": "timestamp", "customer_id": "bigint"}
 ORDERS_AFTER = {"id": "bigint", "updated_at": "timestamp"}
 ACCEPT_ORDERS_DROP = """

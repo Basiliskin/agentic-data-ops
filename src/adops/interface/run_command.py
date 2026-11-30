@@ -573,12 +573,13 @@ def run_in_environment(
     lock_timeout: float = DEFAULT_LOCK_TIMEOUT,
     changed: bool = False,
     telemetry: RunTelemetry | None = None,
+    resume_from: str | None = None,
 ) -> RunResult:
     """Run a Pipeline in a named Environment, holding its Warehouse lock for the whole run.
 
     With `changed`, the Deploy Plan is made inside the lock, from the Environment's saved
     fingerprints and Deploy State. The Project files and .env are read at call time.
-    `telemetry` gets the Load Records the run writes.
+    `telemetry` gets the Load Records the run writes. `resume_from` starts at that Step.
     """
     settings_text, pipeline_text = read_project_files(project, pipeline)
     env = project_env(project)
@@ -623,6 +624,7 @@ def run_in_environment(
             deploy=deploy,
             load_history=build_load_history_store(project, environment, kind, warehouse),
             telemetry=telemetry,
+            resume_from=resume_from,
         )
 
     return _holding_lock(
@@ -849,6 +851,9 @@ def result_output(result: RunResult) -> list[OutputLine]:
             continue
         if step.status is StepStatus.UNCHANGED:
             lines.append(OutputLine(f"step {step.name}: unchanged in {result.environment}"))
+            continue
+        if step.status is StepStatus.PASSED_EARLIER:
+            lines.append(OutputLine(f"step {step.name}: passed in an earlier try"))
             continue
         status = f"step {step.name}: {step.status}" + (f" — {rows}" if rows else "")
         lines.append(OutputLine(status))

@@ -44,7 +44,7 @@
 - 2026-11-20 | horizon 7 | adops init generates a Dockerfile installing the pinned adops version (ARG ADOPS_PACKAGE); E2E builds it from the local wheel — user choice, keeps ADR-0008
 - 2026-11-20 | horizon 7 | Server containers use network_mode: host so the same localhost adops.yaml works on host and Server; Docker Desktop on Mac needs host networking — user choice
 - 2026-11-20 | horizon 7 | Only SourceUnreachableError and WarehouseUnreachableError are retried (3x, 300s); Reverse Sync target unreachable is not — user choice, ADR-0014 read literally
-- 2026-11-20 | horizon 7 | A Server retry re-runs the whole Pipeline and holds the single run slot while waiting — accepted for horizon 7 by the user
+- 2026-11-20 | horizon 7 | A Server retry re-runs the whole Pipeline and holds the single run slot while waiting — accepted for horizon 7 by the user — first half superseded in horizon 23
 - 2026-11-20 | horizon 7 | The Dagster webserver binds to DAGSTER_WEBSERVER_HOST (default 127.0.0.1); Dagster OSS has no per-action permissions — user choice
 - 2026-11-20 | horizon 7 | A Server serves exactly one Environment from ADOPS_ENVIRONMENT and refuses anything but stage or prod — because dev and Branch Environments never run on a Schedule (ADR-0014)
 - 2026-11-20 | horizon 7 | Server dagster.yaml and workspace.yaml live in <project>/server/, not the root — because a root dagster.yaml switches host adops run to Postgres Dagster storage
@@ -81,7 +81,7 @@
 - 2026-11-21 | horizon 11 | read-logs applies only the dev/Branch allow-list (not the shared-database refusal) and reads only Run Log names inside .adops/logs/<env>/ — because it touches no database
 - 2026-11-21 | horizon 11 | The plain Project template ships a gitignore with .env and .adops/ — so Run Logs are never committed in plain Projects
 - 2026-11-22 | horizon 12 | Runs left STARTED after a Server crash are cleared by `adops server-recover` before dagster-daemon starts, plus run_monitoring on — user choice; Dagster 1.13.30 DefaultRunLauncher has no worker health check
-- 2026-11-22 | horizon 12 | Server run_monitoring sets no max_runtime_seconds and max_resume_run_attempts 0 — because real runs sit STARTED through 3x300s retry waits and a retry re-runs the whole Pipeline
+- 2026-11-22 | horizon 12 | Server run_monitoring sets no max_runtime_seconds and max_resume_run_attempts 0 — because real runs sit STARTED through 3x300s retry waits and a retry re-runs the whole Pipeline — Clarification h23
 - 2026-11-22 | horizon 12 | The startup sweep fails only STARTED/STARTING runs of its own Dagster DB and sends one name-only stale-run alert per run; it never runs in load_definitions — user choice
 - 2026-11-22 | horizon 12 | The crash E2E keeps a scheduled run STARTED by holding the Warehouse lock from the test, then kills the Server with docker compose kill — user choice
 - 2026-11-22 | horizon 12 | Existing Projects get stale-run recovery only by re-running adops init or hand-editing server/dagster.yaml (run_monitoring) and the dagster_daemon command (adops server-recover && exec dagster-daemon run)
@@ -168,3 +168,11 @@
 - 2026-11-29 | horizon 22 | run_id goes on spans and logs only, never as a metric label; a retried scheduled run gives one trace per attempt — because metric cardinality must stay bounded
 - 2026-11-29 | horizon 22 | The demo 'grafana' compose profile is a pinned standalone OTel collector on 127.0.0.1:4318 forwarding to one pinned grafana/otel-lgtm with one dashboard — user choice
 - 2026-11-29 | horizon 22 | OTel proof is unit tests with in-memory exporters + a Secret Scan, plus one Postgres-only e2e case in the 'Server on Postgres' CI job — user choice
+- 2026-11-30 | horizon 23 | Horizon 23 is MAP #23 part 1: retry resume, Incremental state after losing .adops/, backup/restore playbook; parallel Pipelines, backfill, soak test go to the next horizon — user choice
+- 2026-11-30 | horizon 23 | A Server Retry starts at the Failed Step; supersedes the first half of the h7 line (retry re-runs the whole Pipeline); 'holds the single run slot' stands — user choice
+- 2026-11-30 | horizon 23 | A dbt Transform reports an unreachable Postgres Warehouse (probe after a crash or failed models) as WarehouseUnreachableError, so it is retried — user choice
+- 2026-11-30 | horizon 23 | Steps skipped on a retry get StepStatus PASSED_EARLIER ('passed in an earlier try'), count as success and write no Load Record — user choice
+- 2026-11-30 | horizon 23 | The resume Step lives in an in-process dict keyed by Dagster run_id, never a tag; a crash loses it and the next run starts at Step 1 — because h12 keeps max_resume_run_attempts 0
+- 2026-11-30 | horizon 23 | Each retry attempt keeps its own run_id; RunResult.resume_from(previous) never moves the resume point back (a lock-time failure reports the first Step)
+- 2026-11-30 | horizon 23 | Clarification of the h12 max_resume_run_attempts 0 line: it stands; the reason is now that a retry's start Step lives only in the worker, so a crashed run fails and the next run starts at Step 1
+- 2026-11-30 | horizon 23 | Clarification of the h21 Load Record run id line: each Server Retry attempt mints its own run id (one trace per attempt, as in h22); Steps that passed in an earlier try write no Load Record

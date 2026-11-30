@@ -246,6 +246,7 @@ can be committed safely.
 ## Going further
 
 - **Run stage and prod**: [Run stage and prod locally on a Mac](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/playbooks/run-stage-and-prod-on-a-mac.md)
+- **Back up a Server, or move it to a new machine**: [Back up and restore a Server](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/playbooks/back-up-and-restore-a-server.md)
 - **Pull request → stage → prod through GitHub**: [Promotion](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/playbooks/promotion.md)
 - **Check the quickstart and Assistant example still work**: [Try the Assistant on the demo](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/playbooks/try-the-assistant.md)
 - **Why it's built this way**: [Architecture decisions](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/)

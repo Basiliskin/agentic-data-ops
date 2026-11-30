@@ -1,4 +1,5 @@
 import logging
+import shutil
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1079,3 +1080,104 @@ def test_a_default_layout_sync_on_postgres_keeps_the_raw_schema_names(shop, post
     adapter.sync(step(INCREMENTAL_ORDERS), shop.source, postgres_warehouse.connection)
 
     assert raw_schemas(postgres_warehouse.schemas()) == {"raw_shop", "raw_shop_staging"}
+
+
+def test_the_built_pipeline_restores_its_state_from_the_warehouse_whatever_dlt_is_told(
+    shop, monkeypatch
+):
+    monkeypatch.setenv("RESTORE_FROM_DESTINATION", "false")
+
+    pipeline = shop.adapter()._warehouse_pipeline(step(INCREMENTAL_ORDERS), shop.warehouse)
+
+    assert pipeline.config.restore_from_destination is True
+
+
+def postgres_adapter(shop: Shop, environment: str = "dev", **layout: SchemaLayout) -> DltSync:
+    return DltSync(
+        shop.project,
+        "shop",
+        environment=environment,
+        source_kind="sqlite",
+        warehouse_kind="postgres",
+        **layout,
+    )
+
+
+def saved_states(warehouse, dataset: str) -> list[tuple]:
+    return warehouse.rows(
+        f"SELECT version, state FROM {dataset}._dlt_pipeline_state "  # noqa: S608
+        "WHERE pipeline_name = 'adops_shop_orders' ORDER BY version"
+    )
+
+
+@pytest.mark.parametrize("lost", [".adops/dlt/dev", ".adops"])
+def test_an_incremental_sync_after_losing_local_state_loads_only_rows_past_the_saved_cursor(
+    shop, postgres_warehouse, lost
+):
+    orders = step(INCREMENTAL_ORDERS)
+    first = postgres_adapter(shop).sync(orders, shop.source, postgres_warehouse.connection)
+    assert saved_states(postgres_warehouse, "raw_shop") != []
+    shutil.rmtree(shop.project / lost)
+    shop.execute(
+        "INSERT INTO orders VALUES (4, 4, 40)",
+        "UPDATE orders SET updated_at = 5, amount = 99 WHERE id = 2",
+    )
+
+    second = postgres_adapter(shop).sync(orders, shop.source, postgres_warehouse.connection)
+
+    assert first.rows_loaded == {"orders": 3}
+    assert second.rows_loaded == {"orders": 2}
+    assert second.load_facts["orders"].cursor_max_before == 3
+    assert postgres_warehouse.rows("SELECT id FROM raw_shop.orders ORDER BY id") == [
+        (1,),
+        (2,),
+        (3,),
+        (4,),
+    ]
+    assert (
+        postgres_warehouse.rows("SELECT id FROM raw_shop.orders GROUP BY id HAVING count(*) > 1")
+        == []
+    )
+    assert postgres_warehouse.rows("SELECT amount FROM raw_shop.orders WHERE id = 2") == [(99,)]
+
+
+def test_a_full_refresh_after_losing_local_state_ends_equal_to_the_source(
+    shop, postgres_warehouse
+):
+    customers = step(FULL_REFRESH_CUSTOMERS, name="customers")
+    postgres_adapter(shop).sync(customers, shop.source, postgres_warehouse.connection)
+    shutil.rmtree(shop.project / ".adops" / "dlt" / "dev")
+    shop.execute("DELETE FROM customers WHERE id = 1")
+
+    result = postgres_adapter(shop).sync(customers, shop.source, postgres_warehouse.connection)
+
+    assert result.rows_loaded == {"customers": 2}
+    assert sorted(postgres_warehouse.rows("SELECT id, email FROM raw_shop.customers")) == sorted(
+        shop.source_rows("SELECT id, email FROM customers")
+    )
+
+
+def test_a_branch_after_losing_local_state_resumes_from_its_own_cursor_not_the_mains(
+    shop, postgres_warehouse
+):
+    orders = step(INCREMENTAL_ORDERS)
+    warehouse = postgres_warehouse.connection
+    postgres_adapter(shop, "br_x", layout=BRANCH).sync(orders, shop.source, warehouse)
+    shop.execute("INSERT INTO orders VALUES (4, 4, 40)")
+    postgres_adapter(shop).sync(orders, shop.source, warehouse)
+    main_state = saved_states(postgres_warehouse, "raw_shop")
+    shutil.rmtree(shop.project / ".adops" / "dlt" / "br_x")
+    shop.execute("INSERT INTO orders VALUES (5, 5, 50)")
+
+    branch = postgres_adapter(shop, "br_x", layout=BRANCH).sync(orders, shop.source, warehouse)
+
+    assert branch.rows_loaded == {"orders": 2}
+    assert postgres_warehouse.rows("SELECT id FROM br_x__raw_shop.orders ORDER BY id") == [
+        (1,),
+        (2,),
+        (3,),
+        (4,),
+        (5,),
+    ]
+    assert postgres_warehouse.rows("SELECT count(*) FROM raw_shop.orders") == [(4,)]
+    assert saved_states(postgres_warehouse, "raw_shop") == main_state

@@ -80,7 +80,8 @@ cloud-init status --wait
 When it prints `status: done`, `docker` and `git` are ready. If you connected before the install
 finished, disconnect and connect again so that `docker` works without `sudo`.
 
-From here, set up the Server as in [Promotion](promotion.md).
+From here, set up the Server as in [Promotion](promotion.md). Before you delete a machine whose
+state you want to keep, back it up as in [Back up and restore a Server](back-up-and-restore-a-server.md).
 
 ## Step 3 — Delete everything
 

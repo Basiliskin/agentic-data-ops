@@ -248,6 +248,8 @@ class FingerprintSavingStep:
         try:
             work()
             return
+        except WarehouseUnreachable:
+            failure: StepError = WarehouseUnreachableError(self.pipeline, self.name)
         except Exception as error:
             # Only the type: the store's error text may hold a Warehouse secret.
             failure = SyncFailedError(
@@ -439,9 +441,12 @@ class PlannedTransformStep:
     def _run(self) -> TransformResult:
         try:
             return self.transform.run(self.step, self.warehouse)
+        except WarehouseUnreachable:
+            failure = WarehouseUnreachableError(self.pipeline, self.name)
         except Exception:
             # dbt's own error text may hold the Warehouse password, so none of it is kept.
             return CRASHED
+        raise failure
 
 
 @dataclass(frozen=True)
@@ -608,6 +613,7 @@ def run_pipeline(
     deploy: DeployRun | None = None,
     load_history: LoadHistory | None = None,
     telemetry: RunTelemetry | None = None,
+    resume_from: str | None = None,
 ) -> RunResult:
     """Run a Pipeline; a Branch run uses stage's settings under the Branch Environment's name.
 
@@ -615,15 +621,20 @@ def run_pipeline(
     they cover; dev accepts by hand with accept-schema. A deploy run reruns only from its start
     Step and, once it passes, marks the Pipeline's records seen in the Environment's Deploy State.
     A stage or prod run given a `load_history` records a Load Record for every Step it ran,
-    and hands the same records to `telemetry`.
+    and hands the same records to `telemetry`. A run given `resume_from` starts at that Step,
+    reporting every earlier one as passed in an earlier try; an unknown name starts at Step 1.
     """
     if branch is not None and deploy is not None:
         raise ValueError("a run is either a Branch run or a deploy run, not both")
+    if resume_from is not None and (branch is not None or deploy is not None):
+        raise ValueError("only a run that is neither a Branch run nor a deploy run can resume")
     pipeline = load_pipeline(pipeline_text)
     settings = load_project_settings(settings_text)
     if branch is None:
         environment = pick_environment(settings.environments, environment_name)
-        first: int | None = 0 if deploy is None else deploy.start_index
+        first: int | None = (
+            _resume_index(pipeline, resume_from) if deploy is None else deploy.start_index
+        )
     else:
         if branch.environment != environment_name:
             raise ValueError("a Branch run must run under its Branch Environment's name")
@@ -631,7 +642,9 @@ def run_pipeline(
         first = branch.first_changed
     ensure_sources_defined(pipeline, environment)
     ensure_targets_defined(pipeline, environment)
-    not_rerun = _deferred if deploy is None else _unchanged
+    not_rerun = (
+        _unchanged if deploy is not None else _deferred if branch is not None else _passed_earlier
+    )
     if first is None:
         return RunResult(pipeline.name, environment_name, not_rerun(pipeline.steps))
     pipeline_records = (
@@ -702,11 +715,11 @@ def _exporting(telemetry: RunTelemetry, records: Sequence[LoadRecord]) -> None:
 def load_records(
     run_id: str, result: RunResult, pipeline: Pipeline, times: StepTimes
 ) -> tuple[LoadRecord, ...]:
-    """The final result's Load Records; Steps left unchanged or deferred did not run."""
+    """The final result's Load Records; unchanged, deferred or earlier-passed Steps did not run."""
     steps = {step.name: step for step in pipeline.steps}
     records: list[LoadRecord] = []
     for report in result.steps:
-        if report.status in (StepStatus.UNCHANGED, StepStatus.DEFERRED):
+        if report.status in (StepStatus.UNCHANGED, StepStatus.DEFERRED, StepStatus.PASSED_EARLIER):
             continue
         step = steps[report.name]
         started, finished = times.get(report.name, (None, None))
@@ -819,6 +832,15 @@ def _deferred(steps: Sequence[Step]) -> tuple[StepReport, ...]:
 
 def _unchanged(steps: Sequence[Step]) -> tuple[StepReport, ...]:
     return tuple(StepReport(step.name, StepStatus.UNCHANGED) for step in steps)
+
+
+def _passed_earlier(steps: Sequence[Step]) -> tuple[StepReport, ...]:
+    return tuple(StepReport(step.name, StepStatus.PASSED_EARLIER) for step in steps)
+
+
+def _resume_index(pipeline: Pipeline, resume_from: str | None) -> int:
+    names = [step.name for step in pipeline.steps]
+    return names.index(resume_from) if resume_from in names else 0
 
 
 def stage_environment(environments: Mapping[str, Environment]) -> Environment:

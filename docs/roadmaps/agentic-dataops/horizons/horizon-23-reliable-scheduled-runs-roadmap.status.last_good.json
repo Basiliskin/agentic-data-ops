@@ -1,0 +1,234 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-23-reliable-scheduled-runs-roadmap.json",
+  "roadmapTask": "reliable scheduled runs (MAP #23, part 1): a Server retry resumes from the failed Step, Incremental Sync state survives losing .adops/, and a backup/restore playbook — parallel Pipelines, backfill and the soak test deferred to the next horizon by user choice",
+  "createdAt": "2026-11-30T05:37:31Z",
+  "updatedAt": "2026-11-30T06:52:47Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "transform-reports-warehouse-unreachable",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-11-30T05:37:31Z",
+      "baseRef": "58b99a053726584eccb90044e6f2af995bc6b4bc",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/MAP.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,docs/roadmaps/agentic-dataops/horizons/horizon-23-reliable-scheduled-runs-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-23-reliable-scheduled-runs-roadmap.md,docs/roadmaps/agentic-dataops/next-horizon-brief.md | changed: src/adops/infrastructure/dbt_transform.py, src/adops/application/run_pipeline.py, tests/unit/infrastructure/test_dbt_transform.py, tests/unit/application/test_run_pipeline.py — DbtTransform probes a Postgres Warehouse (injectable probe, default DriverConnectionProbe.postgres) only after a crash or failed models and raises WarehouseUnreachable; PlannedTransformStep._run and FingerprintSavingStep._in_store map it to retryable WarehouseUnreachableError",
+      "unplannedFiles": [],
+      "gateRun": "uv run ruff check: pass; uv run pytest tests/unit --cov --cov-report=term-missing (ADOPS_TEST_POSTGRES_DSN set): pass, 2515 passed, 100% line+branch; g2 template gate n/a (no template change)",
+      "completedAt": "2026-11-30T05:45:14Z",
+      "gradeResult": {
+        "phaseId": "transform-reports-warehouse-unreachable",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "outage-maps-to-retryable-error",
+            "score": 8,
+            "pass": true,
+            "evidence": "adapter test parametrized crash/failed-models raises WarehouseUnreachable; run_pipeline test shows FAILED + WarehouseUnreachableError + retryable; not 10: real adapter not driven through run_pipeline"
+          },
+          {
+            "dimensionId": "healthy-and-reachable-paths-unchanged",
+            "score": 9,
+            "pass": true,
+            "evidence": "all four cases tested, probe not called on success and DuckDB; DuckDB assertion loose"
+          },
+          {
+            "dimensionId": "fingerprint-store-outage-retryable",
+            "score": 9,
+            "pass": true,
+            "evidence": "before/after both retryable with exact error; other error stays SyncFailedError naming only RuntimeError"
+          },
+          {
+            "dimensionId": "no-secret-leak-and-layering",
+            "score": 10,
+            "pass": true,
+            "evidence": "no psycopg/dbt in application/; sentinel absent; earned 10: tests assert __cause__ and __context__ are None at both layers"
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "resume-start-for-pipeline-run",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-11-30T05:55:20Z",
+      "baseRef": "58b99a053726584eccb90044e6f2af995bc6b4bc",
+      "baseDirty": true,
+      "notes": "already dirty at start: phase transform-reports-warehouse-unreachable (uncommitted) — src/adops/application/run_pipeline.py, src/adops/infrastructure/dbt_transform.py, tests/unit/application/test_run_pipeline.py, tests/unit/infrastructure/test_dbt_transform.py, plus roadmap/memory docs; pre-phase diff snapshot taken for an exact phase diff | changed: src/adops/application/ports.py, src/adops/application/run_pipeline.py, tests/unit/application/test_run_pipeline.py — StepStatus.PASSED_EARLIER (in SUCCEEDED), pure RunResult.resume_from(previous) no-rewind rule, run_pipeline(resume_from=) sharing the first-index path (no DeployRun; ValueError with deploy/branch), PASSED_EARLIER skipped by load_records. fakes.py needed no change. | compensation known: remove resume_from keyword and PASSED_EARLIER member (no Load Record can hold it); not invoked.",
+      "completedAt": "2026-11-30T06:00:08Z",
+      "gradeResult": {
+        "phaseId": "resume-start-for-pipeline-run",
+        "dimensionScores": [
+          {
+            "dimensionId": "earlier-steps-passed-earlier",
+            "score": 9,
+            "pass": true,
+            "evidence": "middle, Step 1, unknown-name and omitted cases tested with never-called/plan assertions"
+          },
+          {
+            "dimensionId": "no-deploy-or-load-side-effects",
+            "score": 8,
+            "pass": true,
+            "evidence": "no Load Record for PASSED_EARLIER Step, no DeployStateStore needed, fresh run_id per attempt; seen-marking excluded by construction + ValueError test, no explicit seen-store assertion"
+          },
+          {
+            "dimensionId": "resume-from-no-rewind-rule",
+            "score": 10,
+            "pass": true,
+            "evidence": "all four cases plus resumed-failed-further-on and resumed-passed, proving PASSED_EARLIER lets the point advance"
+          },
+          {
+            "dimensionId": "fingerprint-and-halt-rules-hold-on-resume",
+            "score": 10,
+            "pass": true,
+            "evidence": "each rule has its own resumed test; fingerprint test also asserts forget calls and no re-saves, ruling out both failureExamples"
+          },
+          {
+            "dimensionId": "application-layer-purity",
+            "score": 9,
+            "pass": true,
+            "evidence": "no forbidden imports or pragma; diff limited to application/ and tests"
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": "ruff check: pass; pytest tests/unit --cov (100% line+branch, ADOPS_TEST_POSTGRES_DSN set): pass, 2536 tests; e2e (g3) and wheel templates (g2) not run — no e2e/template paths touched"
+    },
+    {
+      "phaseId": "server-retry-starts-at-failed-step",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-11-30T06:07:31Z",
+      "baseRef": "58b99a053726584eccb90044e6f2af995bc6b4bc",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/MAP.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/ports.py,src/adops/application/run_pipeline.py,src/adops/infrastructure/dbt_transform.py,tests/unit/application/test_run_pipeline.py,tests/unit/infrastructure/test_dbt_transform.py,docs/roadmaps/agentic-dataops/horizons/horizon-23-reliable-scheduled-runs-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-23-reliable-scheduled-runs-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-23-reliable-scheduled-runs-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-23-reliable-scheduled-runs-roadmap.status.last_good.json,docs/roadmaps/agentic-dataops/next-horizon-brief.md | changed: src/adops/infrastructure/dagster_server.py, src/adops/interface/server.py, src/adops/interface/run_command.py, src/adops/templates/server/dagster.yaml, docs/roadmaps/agentic-dataops/decisions.md, tests/unit/infrastructure/test_dagster_server.py, tests/unit/interface/test_server.py, tests/unit/interface/test_run_command.py — Runner type (str, str|None); op pops resume Step from a per-run_id dict (build_server_definitions resume_points kw, closure-held) and stores result.resume_from(previous) before RetryRequested; server _runner/_run_once and run_in_environment pass resume_from; result_output prints passed in an earlier try; docstring + dagster.yaml comment updated; decisions h7 superseded-half marker, h12/h21 Clarifications. application/ untouched (pre-phase diff snapshot compared). gates: ruff ok, unit 2547 passed, coverage 100%, wheel lists server/dagster.yaml.",
+      "unplannedFiles": [
+        "tests/unit/interface/test_run_command.py"
+      ],
+      "completedAt": "2026-11-30T06:15:36Z",
+      "gradeResult": {
+        "phaseId": "server-retry-starts-at-failed-step",
+        "dimensionScores": [
+          {
+            "dimensionId": "retry-starts-at-failed-step",
+            "score": 9,
+            "pass": true,
+            "evidence": "Harness records resumes per call; Transform, first-Step, non-retryable and lock-time-after-Transform cases covered; not 10: which Steps ran is shown only via faked RunResults"
+          },
+          {
+            "dimensionId": "retry-state-lifecycle",
+            "score": 10,
+            "pass": true,
+            "evidence": "Every end path asserts resume_points empty; above a 9: another run_id entry is seeded and shown neither read nor dropped, and tags are asserted to hold only RELEASE_TAG besides dagster/ tags"
+          },
+          {
+            "dimensionId": "release-pin-and-secret-safety",
+            "score": 9,
+            "pass": true,
+            "evidence": "New mid-Pipeline retry test repoints current between attempts and still reads release A; SENTINEL absent from tags and event logs; resumed case added to secret test; not 10: checks span all events, not the resumed attempt alone"
+          },
+          {
+            "dimensionId": "operator-output-and-docs",
+            "score": 9,
+            "pass": true,
+            "evidence": "PASSED_EARLIER branch with exact-text test; docstring and template comment state the new behaviour; grep finds no whole-Pipeline claim"
+          },
+          {
+            "dimensionId": "interface-layer-boundary",
+            "score": 9,
+            "pass": true,
+            "evidence": "Runner alias in infrastructure; run_command gets a plain str|None keyword, no dagster import; application/ unchanged; no RunResult field added"
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": "ruff check: pass; pytest tests/unit --cov (ADOPS_TEST_POSTGRES_DSN set): pass, 2547 tests, 100% coverage; uv build --wheel + template grep: pass; e2e Docker matrix (g3): not run locally, no e2e file changed — left to CI"
+    },
+    {
+      "phaseId": "incremental-state-survives-lost-folder",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-11-30T06:20:11Z",
+      "baseRef": "58b99a053726584eccb90044e6f2af995bc6b4bc",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/MAP.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/ports.py,src/adops/application/run_pipeline.py,src/adops/infrastructure/dagster_server.py,src/adops/infrastructure/dbt_transform.py,src/adops/interface/run_command.py,src/adops/interface/server.py,src/adops/templates/server/dagster.yaml,tests/unit/application/test_run_pipeline.py,tests/unit/infrastructure/test_dagster_server.py,tests/unit/infrastructure/test_dbt_transform.py,tests/unit/interface/test_run_command.py,tests/unit/interface/test_server.py,docs/roadmaps/agentic-dataops/horizons/horizon-23-reliable-scheduled-runs-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-23-reliable-scheduled-runs-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-23-reliable-scheduled-runs-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-23-reliable-scheduled-runs-roadmap.status.last_good.json,docs/roadmaps/agentic-dataops/next-horizon-brief.md || changed: src/adops/infrastructure/dlt_sync.py, tests/unit/infrastructure/test_dlt_sync.py — DltSync._warehouse_pipeline pins pipeline.config.restore_from_destination=True; 5 new tests (pin under RESTORE_FROM_DESTINATION=false env, Postgres Incremental restore after deleting .adops/dlt/dev and .adops, Full Refresh, Branch own-cursor with main state unchanged). No fix needed beyond the pin; flipping it to False fails 4 of the 5.",
+      "gateRun": [
+        "ruff check: pass",
+        "ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov: pass (2552 passed, 100% coverage)"
+      ],
+      "completedAt": "2026-11-30T06:26:35Z",
+      "gradeResult": {
+        "phaseId": "incremental-state-survives-lost-folder",
+        "dimensionScores": [
+          {
+            "dimensionId": "incremental-resumes-after-folder-loss",
+            "score": 10,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "both deletion cases parametrized; state row asserted before rmtree; fresh DltSync; rows_loaded==2, cursor_max_before==3, no-dup GROUP BY; above 9: asserts restored cursor value and mutation run shows both cases fail with restore False"
+          },
+          {
+            "dimensionId": "restore-setting-pinned",
+            "score": 10,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "dlt_sync.py:234 assigned right after dlt.pipeline; test asserts on built pipeline; flip to False fails it; above 9: test runs under RESTORE_FROM_DESTINATION=false proving the pin overrides config resolution"
+          },
+          {
+            "dimensionId": "full-refresh-and-branch-unaffected",
+            "score": 10,
+            "minScore": 7,
+            "passed": true,
+            "evidence": "Full Refresh equals Source after folder loss; Branch loads 2 rows from its own cursor while main is ahead; above 9: main (version,state) rows compared exactly before/after and setup makes wrong-dataset restore visible"
+          },
+          {
+            "dimensionId": "fix-stays-in-dlt-adapter",
+            "score": 10,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "only dlt_sync.py and its test; no dlt import in domain/application; no _adops_ table; one-line config pin"
+          }
+        ],
+        "overallPass": true,
+        "summary": "All four dimensions pass; grader ran passCriteria incl. mutation check (4 of 5 new tests fail with restore False)."
+      }
+    },
+    {
+      "phaseId": "backup-restore-playbook",
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "startedAt": "2026-11-30T06:46:14Z",
+      "baseRef": "58b99a053726584eccb90044e6f2af995bc6b4bc",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/MAP.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/ports.py,src/adops/application/run_pipeline.py,src/adops/infrastructure/dagster_server.py,src/adops/infrastructure/dbt_transform.py,src/adops/infrastructure/dlt_sync.py,src/adops/interface/run_command.py,src/adops/interface/server.py,src/adops/templates/server/dagster.yaml,tests/unit/application/test_run_pipeline.py,tests/unit/infrastructure/test_dagster_server.py,tests/unit/infrastructure/test_dbt_transform.py,tests/unit/infrastructure/test_dlt_sync.py,tests/unit/interface/test_run_command.py,tests/unit/interface/test_server.py,docs/roadmaps/agentic-dataops/horizons/horizon-23-reliable-scheduled-runs-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-23-reliable-scheduled-runs-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-23-reliable-scheduled-runs-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-23-reliable-scheduled-runs-roadmap.status.last_good.json,docs/roadmaps/agentic-dataops/next-horizon-brief.md || changed: docs/playbooks/back-up-and-restore-a-server.md (new), README.md, docs/playbooks/run-stage-and-prod-on-a-mac.md, docs/playbooks/run-a-trial-server-on-aws.md, docs/playbooks/promotion.md (+ discoveries.md lines). New playbook: Server State inventory with loss impact, pg_dump/tar backup, ordered restore, recorded 2026-11-30 Mac-host Postgres restore trial (restore into a fresh init at a new path; counts preserved, next scheduled run SUCCESS, orders loaded 0). Amendment 1: .env restored first (compose needs it to start the databases).",
+      "amendments": [
+        {
+          "at": "2026-11-30T06:51:42Z",
+          "by": "execute",
+          "reason": "changes[2] restores .env after the databases, but docker compose refuses to start any service without .env (every port and password interpolates from it), so .env must come back first; the goal and rubric order (Dagster metadata Postgres before the daemon, then Warehouse, then .adops/, links, start) still hold.",
+          "grounding": "2026-11-30 Mac restore trial: docker compose up with no .env failed with required variable WAREHOUSE_PORT is missing a value: set WAREHOUSE_PORT in .env",
+          "before": {
+            "changes": [
+              "Write docs/playbooks/back-up-and-restore-a-server.md. Cover each piece of Server State: the Server-root .env and .adops/ (dlt state, DuckDB Warehouse files and their .lock, Run Logs in .adops/logs/<env>, compute logs in .adops/dagster/compute_logs); each Environment's Warehouse database and its adops schema tables (_adops_schema_snapshots, _adops_applied_records, _adops_deploy_state, _adops_load_history, _adops_freshness_state, _adops_step_fingerprints, and '<prefix>adops' for Branches); the Dagster metadata Postgres volume; server/ (dagster.yaml, workspace.yaml); and releases/ with the relative 'current' link.",
+              "For each piece, say what is lost without it (for example: lost Step Fingerprints or deploy state cause a full deploy rerun, lost snapshots re-baseline Breaking Change detection, lost load history resets freshness, and on Postgres lost .adops/dlt is restored from the Warehouse). Then give the backup steps (pg_dump for the Postgres databases, copying files with the Server stopped for DuckDB).",
+              "Give the restore order: restore the Dagster metadata Postgres before the daemon starts; restore the Warehouse; copy back .env and .adops/ at the Server root; recreate releases/<commit> with relative ../../.env and ../../.adops links and a relative 'current' link (a copy that follows symlinks breaks the layout); then start the Server. Explain the DuckDB difference: the Warehouse file is inside .adops/, so losing .adops/ loses the data, and the .lock file need not be restored.",
+              "Measure free disk first, then run the restore steps once on a Postgres-Warehouse Server on the Mac host (no VMs), and write the date, the commands used and the outcome into the playbook.",
+              "Link the new playbook from the README.md playbook list (~248-250) and from run-stage-and-prod-on-a-mac.md, run-a-trial-server-on-aws.md and promotion.md."
+            ]
+          },
+          "after": {
+            "changes": [
+              "Write docs/playbooks/back-up-and-restore-a-server.md. Cover each piece of Server State: the Server-root .env and .adops/ (dlt state, DuckDB Warehouse files and their .lock, Run Logs in .adops/logs/<env>, compute logs in .adops/dagster/compute_logs); each Environment's Warehouse database and its adops schema tables (_adops_schema_snapshots, _adops_applied_records, _adops_deploy_state, _adops_load_history, _adops_freshness_state, _adops_step_fingerprints, and '<prefix>adops' for Branches); the Dagster metadata Postgres volume; server/ (dagster.yaml, workspace.yaml); and releases/ with the relative 'current' link.",
+              "For each piece, say what is lost without it (for example: lost Step Fingerprints or deploy state cause a full deploy rerun, lost snapshots re-baseline Breaking Change detection, lost load history resets freshness, and on Postgres lost .adops/dlt is restored from the Warehouse). Then give the backup steps (pg_dump for the Postgres databases, copying files with the Server stopped for DuckDB).",
+              "Give the restore order: put .env back and start only the database containers (docker compose needs .env for every port and password); restore the Dagster metadata Postgres before the daemon starts; restore the Warehouse; copy back .adops/, server/ and releases/ at the Server root; recreate releases/<commit> with relative ../../.env and ../../.adops links and a relative 'current' link (a copy that follows symlinks breaks the layout); then start the Server. Explain the DuckDB difference: the Warehouse file is inside .adops/, so losing .adops/ loses the data, and the .lock file need not be restored.",
+              "Measure free disk first, then run the restore steps once on a Postgres-Warehouse Server on the Mac host (no VMs), and write the date, the commands used and the outcome into the playbook.",
+              "Link the new playbook from the README.md playbook list (~248-250) and from run-stage-and-prod-on-a-mac.md, run-a-trial-server-on-aws.md and promotion.md."
+            ]
+          }
+        }
+      ],
+      "unplannedFiles": [],
+      "gateRun": "ruff: pass; unit (pytest tests/unit --cov, fail_under 100, ADOPS_TEST_POSTGRES_DSN set): pass; g2 wheel templates: not applicable (no template change); g3 e2e: not applicable (docs only, CI-only gate, guardNotes g3)"
+    }
+  ]
+}

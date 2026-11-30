@@ -41,6 +41,7 @@ from fakes import (
 from adops.application import run_pipeline as run_pipeline_module
 from adops.application.ports import (
     LOADED,
+    SUCCEEDED,
     Clock,
     DeployStateStore,
     LoadHistory,
@@ -2141,6 +2142,45 @@ def test_a_transform_failure_is_not_retryable():
     assert result.retryable is False
 
 
+@pytest.mark.parametrize(
+    "unreachable",
+    [WarehouseUnreachable(), WarehouseUnreachable(f"password={WAREHOUSE_PASSWORD}")],
+    ids=["bare", "with-driver-text"],
+)
+def test_a_transform_on_an_unreachable_warehouse_fails_its_step_as_retryable(unreachable):
+    transform = FakeTransform(fail_with=unreachable)
+
+    result = run(RecordingSync(), pipeline=SYNC_TRANSFORM_SYNC, transform=transform)
+
+    assert statuses(result) == [
+        ("customers", StepStatus.PASSED),
+        ("transform", StepStatus.FAILED),
+        ("products", StepStatus.SKIPPED),
+    ]
+    assert result.steps[1].error == str(WarehouseUnreachableError("shop", "transform"))
+    assert result.steps[1].retryable is True
+    assert result.retryable is True
+    assert_no_secret_in(repr(result), str(result), *(step.error or "" for step in result.steps))
+
+
+def test_an_unreachable_warehouse_from_the_transform_is_raised_without_its_cause():
+    transform = FakeTransform(fail_with=WarehouseUnreachable(f"password={WAREHOUSE_PASSWORD}"))
+
+    with pytest.raises(WarehouseUnreachableError) as raised:
+        planned_transform(transform)(RecordingSync())
+
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
+
+
+def test_a_transform_crash_on_a_reachable_warehouse_stays_not_retryable():
+    transform = FakeTransform(fail_with=RuntimeError("dbt blew up"))
+
+    result = run(RecordingSync(), pipeline=SYNC_TRANSFORM_SYNC, transform=transform)
+
+    assert result.steps[1].error == "Pipeline shop, Step transform: dbt run failed"
+    assert result.retryable is False
+
+
 def test_a_passed_run_is_not_retryable():
     result = run(RecordingSync())
 
@@ -2376,6 +2416,7 @@ def run_four_steps(
     sync: RecordingSync | None = None,
     branch: BranchRun | None = None,
     deploy: DeployRun | None = None,
+    resume_from: str | None = None,
 ) -> RunResult:
     return run_pipeline(
         FOUR_STEP_PIPELINE,
@@ -2391,6 +2432,7 @@ def run_four_steps(
         StepFingerprinting(store, files),
         branch,
         deploy=deploy,
+        resume_from=resume_from,
     )
 
 
@@ -2509,6 +2551,31 @@ def test_a_branch_run_after_a_failed_stage_run_forgets_nothing_and_rebuilds_from
         ("report", StepStatus.PASSED),
     ]
     assert store.calls == stage_calls
+
+
+@pytest.mark.parametrize("failing", ["fail_forget", "fail_save"], ids=["before", "after"])
+def test_a_fingerprint_store_that_cannot_reach_the_warehouse_fails_the_step_as_retryable(failing):
+    unreachable = WarehouseUnreachable(f"password={WAREHOUSE_PASSWORD}")
+    store = FakeFingerprintStore(**{failing: unreachable})
+
+    result = run_four_steps(store, dbt_files())
+
+    assert statuses(result)[:2] == [("customers", StepStatus.FAILED), ("build", StepStatus.SKIPPED)]
+    assert result.steps[0].error == str(WarehouseUnreachableError("shop", "customers"))
+    assert result.steps[0].retryable is True
+    assert result.retryable is True
+    assert_no_secret_in(repr(result), str(result))
+
+
+def test_any_other_fingerprint_store_error_stays_a_sync_failure_naming_only_its_type():
+    store = FakeFingerprintStore(fail_forget=RuntimeError("secret-text"))
+
+    result = run_four_steps(store, dbt_files())
+
+    error = result.steps[0].error or ""
+    assert error == "Step customers: step fingerprint store: RuntimeError"
+    assert "secret-text" not in repr(result)
+    assert result.retryable is False
 
 
 def test_a_fingerprint_store_failure_to_forget_fails_the_step_before_it_runs():
@@ -2878,3 +2945,216 @@ def test_a_deploy_that_reruns_nothing_exports_nothing_and_has_no_run_id():
 
     assert telemetry.exports == []
     assert result.run_id is None
+
+
+def run_resumed(
+    resume_from: str | None,
+    environment: str = STAGE,
+    sync: RecordingSync | None = None,
+    orchestrator: CountingOrchestrator | None = None,
+    engine: FakeReverseSync | None = None,
+    history: FakeLoadHistory | None = None,
+    records: tuple[AcceptedChangeRecord, ...] = (),
+) -> RunResult:
+    return run_pipeline(
+        BRANCH_PIPELINE,
+        PROD_SETTINGS,
+        environment,
+        BRANCH_ENV,
+        sync or RecordingSync(),
+        FakeSnapshotStore(),
+        TickingClock(),
+        orchestrator,
+        FakeTransform(),
+        engine or FakeReverseSync(),
+        records=records,
+        load_history=history,
+        resume_from=resume_from,
+    )
+
+
+def test_a_resumed_run_marks_earlier_steps_passed_earlier_and_runs_from_the_resume_step():
+    sync, orchestrator, history = RecordingSync(), CountingOrchestrator(), FakeLoadHistory()
+
+    result = run_resumed("build", sync=sync, orchestrator=orchestrator, history=history)
+
+    [plan] = orchestrator.plans
+    assert [task.name for task in plan.steps] == ["build", "push_stats"]
+    assert sync.calls == []
+    assert statuses(result) == [
+        ("customers", StepStatus.PASSED_EARLIER),
+        ("build", StepStatus.PASSED),
+        ("push_stats", StepStatus.PASSED),
+    ]
+    assert result.succeeded and not result.retryable
+    assert [r.step for r in history.records] == ["build", "push_stats"]
+
+
+def test_passed_earlier_counts_as_success_and_never_as_the_first_failure():
+    assert StepStatus.PASSED_EARLIER in SUCCEEDED
+    assert StepStatus.PASSED_EARLIER is not StepStatus.UNCHANGED
+    assert str(StepStatus.PASSED_EARLIER) == "passed_earlier"
+
+
+@pytest.mark.parametrize("resume_from", ["customers", "no_such_step", None])
+def test_a_run_resumed_at_step_one_or_an_unknown_step_runs_every_step(resume_from):
+    sync, orchestrator = RecordingSync(), CountingOrchestrator()
+
+    result = run_resumed(resume_from, sync=sync, orchestrator=orchestrator)
+
+    [plan] = orchestrator.plans
+    assert [task.name for task in plan.steps] == STEP_NAMES
+    assert ("sync", "customers") in sync.calls
+    assert [status for _, status in statuses(result)] == [StepStatus.PASSED] * 3
+
+
+def test_a_resumed_run_needs_no_deploy_state_and_still_applies_its_pipelines_records():
+    baseline = TableShape({"id": "integer", "email": "text"})
+    store = FakeSnapshotStore({("shop", "shop", "customers"): baseline})
+    sync = RecordingSync(source_facts={"customers": facts_with_types({"id": "integer"})})
+    covering = record("r1", "customers", "email dropped")
+
+    result = run_pipeline(
+        BRANCH_PIPELINE,
+        PROD_SETTINGS,
+        STAGE,
+        BRANCH_ENV,
+        sync,
+        store,
+        FixedClock(),
+        None,
+        FakeTransform(),
+        FakeReverseSync(),
+        records=(covering,),
+        resume_from="customers",
+    )
+
+    assert result.succeeded
+    assert store.applied == {"r1"}
+
+
+@pytest.mark.parametrize("kind", ["deploy", "branch"])
+def test_a_deploy_or_branch_run_cannot_also_resume(kind):
+    options = (
+        {"deploy": DeployRun(1, FakeDeployStateStore())}
+        if kind == "deploy"
+        else {"branch": BranchRun(BRANCH, {}, 0)}
+    )
+
+    with pytest.raises(ValueError, match="can resume"):
+        run_pipeline(
+            BRANCH_PIPELINE,
+            PROD_SETTINGS,
+            BRANCH if kind == "branch" else STAGE,
+            BRANCH_ENV,
+            RecordingSync(),
+            FakeSnapshotStore(),
+            FixedClock(),
+            resume_from="build",
+            **options,
+        )
+
+
+def test_each_resumed_attempt_gets_its_own_run_id():
+    first, second = FakeLoadHistory(), FakeLoadHistory()
+
+    run_resumed("build", history=first)
+    run_resumed("build", history=second)
+
+    [first_id] = {r.run_id for r in first.records}
+    [second_id] = {r.run_id for r in second.records}
+    assert first_id != second_id
+
+
+def test_a_resumed_run_that_fails_keeps_only_the_steps_that_passed_before_it_saved():
+    files = dbt_files()
+    current = four_step_fingerprints(files)
+    saved = {name: current[name] for name in FOUR_STEP_NAMES[:2]}
+    store = FakeFingerprintStore({"shop": {**saved, "push_stats": "old", "report": "old"}})
+
+    result = run_four_steps(store, files, engine=failing_push_stats(), resume_from="push_stats")
+
+    assert statuses(result) == [
+        ("customers", StepStatus.PASSED_EARLIER),
+        ("build", StepStatus.PASSED_EARLIER),
+        ("push_stats", StepStatus.CHECK_FAILED),
+        ("report", StepStatus.SKIPPED),
+    ]
+    assert list(store.load("shop").items()) == [
+        ("customers", current["customers"]),
+        ("build", current["build"]),
+    ]
+    assert store.saves == []
+    assert store.calls == [("forget", "push_stats", "report")]
+
+
+def test_a_breaking_change_in_the_resumed_step_halts_the_run_as_an_unresumed_run_does():
+    def broken_run(resume_from: str | None) -> RunResult:
+        sync = RecordingSync(source_facts={"order_items": ORDER_ID_DROPPED})
+        return run_pipeline(
+            PIPELINE,
+            SETTINGS,
+            "dev",
+            ENV,
+            sync,
+            baseline_store(),
+            FixedClock(),
+            resume_from=resume_from,
+        )
+
+    resumed, unresumed = broken_run("orders"), broken_run(None)
+
+    assert statuses(resumed) == [
+        ("customers", StepStatus.PASSED_EARLIER),
+        ("orders", StepStatus.FAILED),
+        ("products", StepStatus.SKIPPED),
+    ]
+    assert resumed.steps[1:] == unresumed.steps[1:]
+    assert not resumed.retryable
+
+
+@pytest.mark.parametrize(("environment", "writes"), [("dev", False), (STAGE, True)])
+def test_a_resumed_reverse_sync_writes_only_where_the_environment_allows(environment, writes):
+    engine = FakeReverseSync()
+
+    result = run_resumed("push_stats", environment, engine=engine)
+
+    assert statuses(result)[-1] == ("push_stats", StepStatus.PASSED)
+    assert bool(engine.applied) is writes
+    assert result.steps[-1].preview is not None
+    assert result.steps[-1].preview.written is writes
+
+
+def resumable(*statuses: StepStatus) -> RunResult:
+    names = ("customers", "build", "push_stats", "report")
+    return RunResult("shop", STAGE, tuple(map(StepReport, names, statuses)))
+
+
+P, F, S, E = StepStatus.PASSED, StepStatus.FAILED, StepStatus.SKIPPED, StepStatus.PASSED_EARLIER
+
+
+@pytest.mark.parametrize(
+    ("result", "previous", "expected"),
+    [
+        (resumable(F, S, S, S), None, "customers"),
+        (resumable(P, P, F, S), None, "push_stats"),
+        (resumable(E, E, F, S), "push_stats", "push_stats"),
+        (resumable(E, E, P, F), "push_stats", "report"),
+        (resumable(F, S, S, S), "push_stats", "push_stats"),
+        (resumable(F, S, S, S), "no_such_step", "customers"),
+        (resumable(P, P, P, P), None, None),
+        (resumable(E, E, P, P), "push_stats", None),
+    ],
+    ids=[
+        "first step failed",
+        "later step failed",
+        "resumed step failed again",
+        "resumed run failed further on",
+        "lock-time failure keeps the earlier point",
+        "unknown previous step",
+        "nothing failed",
+        "resumed run passed",
+    ],
+)
+def test_resume_from_picks_the_failed_step_and_never_moves_back(result, previous, expected):
+    assert result.resume_from(previous) == expected

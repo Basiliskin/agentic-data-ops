@@ -30,7 +30,7 @@ from dagster._utils.schedules import is_valid_cron_string
 from pydantic import ValidationError
 
 from adops.application.alerts import notify_stale_run
-from adops.application.ports import RunResult, StepReport, StepStatus
+from adops.application.ports import SUCCEEDED, RunResult, StepReport, StepStatus
 from adops.domain.schedule import WEEKDAYS, Schedule
 from adops.infrastructure.dagster_server import (
     DEFAULT_FRESHNESS_INTERVAL_SECONDS,
@@ -81,16 +81,41 @@ def check_failed(error: str | None = CHECK_FAILED) -> RunResult:
     )
 
 
+def three_steps(*statuses: StepStatus, retryable: bool = True) -> RunResult:
+    """orders with Steps extract, transform, reverse; the first non-passed status fails."""
+    steps = tuple(
+        StepReport(
+            name,
+            status,
+            error=None if status in SUCCEEDED else f"Step {name}: down",
+            retryable=retryable and status not in SUCCEEDED,
+        )
+        for name, status in zip(("extract", "transform", "reverse"), statuses, strict=True)
+    )
+    return RunResult("orders", "prod", steps)
+
+
+PASS, FAIL, SKIP, EARLIER = (
+    StepStatus.PASSED,
+    StepStatus.FAILED,
+    StepStatus.SKIPPED,
+    StepStatus.PASSED_EARLIER,
+)
+
+
 class Server:
     """Plays the run worker: hands out results in order and records every call."""
 
     def __init__(self, *results: RunResult) -> None:
         self.results = list(results)
         self.runs: list[str] = []
+        self.resumes: list[str | None] = []
         self.alerts: list[RunResult] = []
+        self.resume_points: dict[str, str | None] = {}
 
-    def run(self, name: str) -> RunResult:
+    def run(self, name: str, resume_from: str | None) -> RunResult:
         self.runs.append(name)
+        self.resumes.append(resume_from)
         return self.results.pop(0) if len(self.results) > 1 else self.results[0]
 
     def definitions(
@@ -103,6 +128,7 @@ class Server:
             on_failure=self.alerts.append,
             release=RELEASE,
             retry_delay_seconds=0,
+            resume_points=self.resume_points,
         )
 
 
@@ -251,6 +277,97 @@ def test_a_failed_check_is_not_retried_and_alerts_once():
     assert server.alerts == [check_failed()]
 
 
+def test_a_retry_after_an_unreachable_transform_starts_at_the_transform():
+    server = Server(three_steps(PASS, FAIL, SKIP), three_steps(EARLIER, PASS, PASS))
+
+    result = execute(server)
+
+    assert result.success
+    assert server.resumes == [None, "transform"]
+    assert server.alerts == []
+    assert server.resume_points == {}
+
+
+def test_a_retry_after_a_first_step_failure_starts_at_the_first_step():
+    server = Server(three_steps(FAIL, SKIP, SKIP), three_steps(PASS, PASS, PASS))
+
+    assert execute(server).success
+    assert server.resumes == [None, "extract"]
+
+
+def test_a_failure_that_is_not_retryable_runs_once_and_keeps_no_resume_step():
+    server = Server(three_steps(PASS, FAIL, SKIP, retryable=False))
+
+    assert not execute(server).success
+    assert server.resumes == [None]
+    assert server.resume_points == {}
+
+
+def test_a_lock_time_failure_after_a_transform_failure_does_not_rewind_the_retry():
+    server = Server(
+        three_steps(PASS, FAIL, SKIP),
+        three_steps(FAIL, SKIP, SKIP),
+        three_steps(EARLIER, PASS, PASS),
+    )
+
+    assert execute(server).success
+    assert server.resumes == [None, "transform", "transform"]
+
+
+def test_retries_used_up_fail_the_run_and_keep_no_resume_step():
+    server = Server(three_steps(PASS, FAIL, SKIP))
+
+    with DagsterInstance.ephemeral() as instance:
+        outcome = execute(server, instance)
+        stored = instance.get_run_by_id(outcome.run_id)
+
+    assert stored is not None
+    assert stored.status is DagsterRunStatus.FAILURE
+    assert server.resumes == [None, "transform", "transform", "transform"]
+    assert server.resume_points == {}
+    assert len(server.alerts) == 1
+
+
+def test_each_run_starts_at_the_first_step_and_runs_share_no_resume_step():
+    server = Server(three_steps(PASS, FAIL, SKIP))
+    job = server.definitions().resolve_job_def("orders")
+
+    with DagsterInstance.ephemeral() as instance:
+        job.execute_in_process(instance=instance, raise_on_error=False)
+        job.execute_in_process(instance=instance, raise_on_error=False)
+
+    assert server.resumes == [None, "transform", "transform", "transform"] * 2
+    assert server.resume_points == {}
+
+
+def test_a_resume_step_kept_for_another_run_is_neither_used_nor_dropped():
+    server = Server(three_steps(PASS, FAIL, SKIP), three_steps(EARLIER, PASS, PASS))
+    server.resume_points["another-run"] = "reverse"
+
+    assert execute(server).success
+    assert server.resumes == [None, "transform"]
+    assert server.resume_points == {"another-run": "reverse"}
+
+
+def test_a_resumed_attempt_writes_no_resume_step_to_tags_or_metadata():
+    server = Server(three_steps(PASS, FAIL, SKIP), three_steps(EARLIER, PASS, PASS))
+
+    with DagsterInstance.ephemeral() as instance:
+        outcome = execute(server, instance)
+        stored = instance.get_run_by_id(outcome.run_id)
+
+    assert stored is not None
+    assert {key for key in stored.tags if not key.startswith("dagster/")} == {RELEASE_TAG}
+    assert "transform" not in stored.tags.values()
+    (output,) = [event for event in outcome.all_node_events if event.is_successful_output]
+    stored_metadata = {key: v.value for key, v in output.step_output_data.metadata.items()}
+    assert stored_metadata == {
+        "extract": "passed_earlier",
+        "transform": "passed",
+        "reverse": "passed",
+    }
+
+
 def test_a_passing_run_never_alerts_and_stores_each_step_status_as_metadata():
     server = Server(passed())
 
@@ -279,19 +396,30 @@ def test_a_failure_without_an_error_message_names_the_failing_step():
     assert failure.description == "Pipeline orders: Step extract check_failed"
 
 
-@pytest.mark.parametrize("outcome", [passed, check_failed, unreachable])
+def resumed() -> Iterator[RunResult]:
+    yield three_steps(PASS, FAIL, SKIP)
+    yield three_steps(EARLIER, PASS, PASS)
+
+
+@pytest.mark.parametrize(
+    "outcomes",
+    [lambda: iter([passed()]), lambda: iter([check_failed()]), lambda: iter([unreachable()] * 4)]
+    + [resumed],
+    ids=["passed", "check_failed", "unreachable", "resumed"],
+)
 def test_no_secret_reaches_dagster_storage(
-    outcome: Callable[[], RunResult], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    outcomes: Callable[[], Iterator[RunResult]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     home = tmp_path / "dagster_home"
     home.mkdir()
     monkeypatch.setenv("DAGSTER_HOME", str(home))
     secrets = {"SHOP_PASSWORD": SECRET}
     read: list[str] = []
+    results = outcomes()
 
-    def run(name: str) -> RunResult:
+    def run(name: str, resume_from: str | None) -> RunResult:
         read.append(secrets["SHOP_PASSWORD"])
-        return outcome()
+        return next(results)
 
     job = build_server_definitions(
         [("orders", Schedule.parse("hourly"))],

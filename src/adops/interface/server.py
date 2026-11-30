@@ -29,6 +29,7 @@ from adops.domain.secret_reference import SecretReference
 from adops.infrastructure.dagster_server import (
     DEFAULT_FRESHNESS_INTERVAL_SECONDS,
     Definitions,
+    Runner,
     build_server_definitions,
 )
 from adops.infrastructure.freshness_state_store import WarehouseFreshnessStore
@@ -112,13 +113,13 @@ def _pipelines(project: Path) -> dict[str, Pipeline]:
     }
 
 
-def _runner(
-    project: Path, environment: str, first_steps: Mapping[str, str]
-) -> Callable[[str], RunResult]:
-    def run(pipeline: str) -> RunResult:
+def _runner(project: Path, environment: str, first_steps: Mapping[str, str]) -> Runner:
+    def run(pipeline: str, resume_from: str | None) -> RunResult:
         # Built per run, so a retry is its own trace; the Server writes no Run Log file.
         telemetry = build_otel_export(project_env(project), environment)
-        result = _run_once(project, pipeline, environment, first_steps[pipeline], telemetry)
+        result = _run_once(
+            project, pipeline, environment, first_steps[pipeline], resume_from, telemetry
+        )
         export_run_lines(project, result, telemetry)
         return result
 
@@ -130,13 +131,19 @@ def _run_once(
     pipeline: str,
     environment: str,
     first_step: str,
+    resume_from: str | None,
     telemetry: RunTelemetry | None,
 ) -> RunResult:
     # A run waiting for the Warehouse lock holds the single run slot
     # (max_concurrent_runs: 1), so later scheduled runs queue behind it. This is accepted.
     try:
         return run_in_environment(
-            project, pipeline, environment, InOrderOrchestrator(), telemetry=telemetry
+            project,
+            pipeline,
+            environment,
+            InOrderOrchestrator(),
+            telemetry=telemetry,
+            resume_from=resume_from,
         )
     except RUN_ERRORS as error:
         message = "; ".join(error_lines(error))

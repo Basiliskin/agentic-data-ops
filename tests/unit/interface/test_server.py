@@ -168,18 +168,22 @@ def test_runs_go_through_run_in_environment_with_the_in_order_orchestrator(
     calls = []
     passed = RunResult("shop_sync", "stage", (StepReport("sync_shop", StepStatus.PASSED),))
 
-    def run_in_environment(project_dir, pipeline, environment, orchestrator, *, telemetry):
-        calls.append((project_dir, pipeline, environment, orchestrator, telemetry))
+    def run_in_environment(
+        project_dir, pipeline, environment, orchestrator, *, telemetry, resume_from
+    ):
+        calls.append((project_dir, pipeline, environment, orchestrator, telemetry, resume_from))
         return passed
 
     monkeypatch.setattr(server, "run_in_environment", run_in_environment)
     load_definitions(environ(project))
 
-    assert captured["run"]("shop_sync") is passed
-    [(project_dir, pipeline, environment, orchestrator, telemetry)] = calls
+    assert captured["run"]("shop_sync", None) is passed
+    assert captured["run"]("shop_sync", "sync_shop") is passed
+    [(project_dir, pipeline, environment, orchestrator, telemetry, first), second] = calls
     assert (project_dir, pipeline, environment) == (project.resolve(), "shop_sync", "stage")
     assert telemetry is None
     assert isinstance(orchestrator, InOrderOrchestrator)
+    assert (first, second[-1]) == (None, "sync_shop")
 
 
 @pytest.fixture
@@ -201,8 +205,8 @@ def test_a_scheduled_run_holds_the_environments_warehouse_lock(
     monkeypatch.setattr(run_command, "run_pipeline", run_pipeline)
     load_definitions(environ(project))
 
-    assert captured["run"]("shop_sync") is passed
-    assert captured["run"]("shop_sync") is passed
+    assert captured["run"]("shop_sync", None) is passed
+    assert captured["run"]("shop_sync", None) is passed
     assert locks.events == [("enter", "stage"), ("work",), ("exit", "stage")] * 2
 
 
@@ -236,7 +240,7 @@ def test_a_missing_secret_becomes_the_failed_result_adops_run_prints(
     assert cli_result.exit_code == 1
     load_definitions(environ(project))
 
-    result = captured["run"]("shop_sync")
+    result = captured["run"]("shop_sync", None)
 
     assert result.steps[0].error == cli_result.output.strip()
     assert "WAREHOUSE_PASSWORD" in result.steps[0].error
@@ -249,7 +253,7 @@ def test_an_unexpected_error_keeps_only_its_type_name(project, captured, monkeyp
     monkeypatch.setattr(server, "run_in_environment", explode)
     load_definitions(environ(project))
 
-    result = captured["run"]("shop_sync")
+    result = captured["run"]("shop_sync", None)
 
     assert result.steps[0].error == "RuntimeError"
     assert not result.succeeded
@@ -440,11 +444,22 @@ class ReleaseServer:
         self.folders = {name: make_release(project, releases, name) for name in "AB"}
         switch_current(self.dir, "A")
         self.reads: list[dict[str, object]] = []
+        self.resumes: list[str | None] = []
         self.switch_to: str | None = None
+        self.failed_step = "sync_shop"
 
     def run_pipeline(
-        self, pipeline_text, settings_text, *args, records, deploy, load_history, telemetry
+        self,
+        pipeline_text,
+        settings_text,
+        *args,
+        records,
+        deploy,
+        load_history,
+        telemetry,
+        resume_from,
     ) -> RunResult:
+        self.resumes.append(resume_from)
         env, transform, fingerprinting = args[1], args[6], args[8]
         dbt = fingerprinting.files.read_tree("dbt")
         self.reads.append(
@@ -461,8 +476,14 @@ class ReleaseServer:
             return RunResult("shop_sync", "stage", (StepReport("sync_shop", StepStatus.PASSED),))
         switch_current(self.dir, self.switch_to)
         self.switch_to = None
-        unreachable = StepReport("sync_shop", StepStatus.FAILED, error="down", retryable=True)
-        return RunResult("shop_sync", "stage", (unreachable,))
+        return RunResult("shop_sync", "stage", self._failed_at(self.failed_step))
+
+    @staticmethod
+    def _failed_at(step: str) -> tuple[StepReport, ...]:
+        unreachable = StepReport(step, StepStatus.FAILED, error="down", retryable=True)
+        if step == "sync_shop":
+            return (unreachable,)
+        return (StepReport("sync_shop", StepStatus.PASSED), unreachable)
 
     def expected_reads(self, release: str) -> dict[str, object]:
         return {
@@ -513,8 +534,27 @@ def test_a_run_and_its_retry_read_only_the_release_current_named_at_start(releas
 
     assert (release_server.dir / "current").resolve() == release_server.folders["B"]
     assert release_server.reads == [release_server.expected_reads("A")] * 2
+    assert release_server.resumes == [None, "sync_shop"]
     assert tags[RELEASE_TAG] == str(release_server.folders["A"])
     assert all(SENTINEL not in value for value in tags.values())
+
+
+def test_a_retry_that_starts_at_a_later_step_still_reads_the_release_named_at_start(
+    release_server,
+):
+    release_server.switch_to = "B"
+    release_server.failed_step = "transform_shop"
+
+    with instance_for_test() as instance:
+        tags = run_through_dagster_loader(instance)
+        stored = [instance.all_logs(run.run_id) for run in instance.get_runs()]
+
+    assert release_server.resumes == [None, "transform_shop"]
+    assert release_server.reads == [release_server.expected_reads("A")] * 2
+    assert tags[RELEASE_TAG] == str(release_server.folders["A"])
+    assert all(SENTINEL not in value for value in tags.values())
+    assert stored
+    assert all(SENTINEL not in str(event) for events in stored for event in events)
 
 
 def test_a_run_worker_started_after_the_switch_reads_the_new_release(release_server):
@@ -831,7 +871,7 @@ def test_a_scheduled_run_exports_its_masked_result_lines_and_writes_no_run_log(
 ):
     load_definitions(environ(project))
 
-    result = captured["run"]("shop_sync")
+    result = captured["run"]("shop_sync", None)
 
     [run] = otel.runs
     [root] = root_spans(run)
@@ -851,8 +891,8 @@ def test_a_scheduled_run_exports_its_masked_result_lines_and_writes_no_run_log(
 def test_each_scheduled_run_builds_and_shuts_down_its_own_exporter(project, captured, otel):
     load_definitions(environ(project))
 
-    captured["run"]("shop_sync")
-    captured["run"]("shop_sync")
+    captured["run"]("shop_sync", None)
+    captured["run"]("shop_sync", None)
 
     assert len(otel.built) == len(otel.runs) == 2
 
@@ -861,7 +901,7 @@ def test_a_scheduled_run_that_fails_early_exports_nothing(project, captured, ote
     locks.error = WarehouseLocked("stage", 0)
     load_definitions(environ(project))
 
-    result = captured["run"]("shop_sync")
+    result = captured["run"]("shop_sync", None)
 
     assert not result.succeeded
     [run] = otel.runs
@@ -876,12 +916,12 @@ def test_an_unreachable_collector_leaves_the_scheduled_run_outcome_unchanged(
     monkeypatch.setenv("WAREHOUSE_PASSWORD", SENTINEL)
     monkeypatch.setenv("SHOP_PASSWORD", SENTINEL)
     load_definitions(environ(project))
-    without = captured["run"]("shop_sync")
+    without = captured["run"]("shop_sync", None)
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", f"http://127.0.0.1:{port}")
 
-    down = captured["run"]("shop_sync")
+    down = captured["run"]("shop_sync", None)
 
     assert down == without

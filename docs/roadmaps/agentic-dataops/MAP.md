@@ -5,44 +5,41 @@ Pipelines (Sync, dbt Transform, Reverse Sync with Preview) run on Postgres or Du
 stage, prod and Branch Environments, operated by the user's own Assistant through MCP and six Skills,
 with Promotion through GitHub Actions.
 
-**As of:** 2026-11-28 · **Ordering:** whatever unblocks the most remaining work comes first; ties go
+**As of:** 2026-11-29 · **Ordering:** whatever unblocks the most remaining work comes first; ties go
 to whatever closes an open question, then to the earliest visible capability. The user's own order
-for the production-readiness themes (decisions.md, 2026-11-26) is kept. · **User goal:** none given;
-the vision is the whole goal. · **User ordering (2026-11-28):** OTel split out of run
-metrics/anomaly Checks and placed right after freshness alerts; then reliable scheduled runs, then
-the SQL Source family, both added from a comparison scorecard against mature SaaS tools (Connectors
-1★, Reliability 2★).
+for the production-readiness themes is kept: freshness alerts (done, h21), OpenTelemetry (done,
+h22), then reliable scheduled runs, then the SQL Source family. · **User goal:** none given this run;
+the vision is the whole goal.
 
 This file is regenerated on every run. It is a view, not a plan. Only the "Done" rows are fact; every
 row marked `candidate` is a current best guess.
 
 ## Where the project stands
 
-All 20 horizons are complete and nothing is in flight. Since the last map, horizon 19 added the
-real-runner trial of changed-only deploys and the first-run fixes. Horizon 20 proved a DuckDB Server
-on AWS with all 7 checks after 2 small fixes. adops is on PyPI as 0.3.3. Nothing is briefed as the
-next horizon: `next-horizon-brief.md` still describes horizon 18. Sources are Postgres only today.
-What remains for v1 is more Sources (SQL databases, then MongoDB, REST APIs and PyAirbyte), the
-plain scaffold and an upgrade path for existing Projects, the OTel/Grafana profile, a prod approval
-that works on private repos, and two Assistant-safety questions. Reliability beyond a single short
-trial is not yet proven. Freshness alerts lead the user's production-readiness themes.
+All 22 horizons are complete and nothing is in flight. Since the last map, horizon 21 added
+freshness alerts and a Load Record for every stage/prod run, and horizon 22 added OpenTelemetry
+export with a demo Grafana profile, proven end to end in CI. Both shipped to PyPI as adops 0.4.0.
+Vision criteria 2 and 6 now have their OTel/Grafana part. What remains for v1: reliability beyond
+short trials, more Sources, a plain scaffold with an upgrade path for existing Projects, a prod
+approval that works on private repos, a confirmed single-VM production playbook, and two
+Assistant-safety questions. Nothing is briefed as the next horizon.
 
 ## The ordered path
 
 | # | What | Delivers | Unblocks | Status / Confidence |
 |---|---|---|---|---|
-| 1–18 | Horizons 1–18 | Everything listed under Done below | — | Done (fact) |
-| 19 | Real-runner trial of changed-only deploys, plus first-run fixes | First push skipped, first PR rebuilds everything, changed-only stage and prod, a failed deploy reruns from the failed Step | — | Done (horizon 19) |
-| 20 | DuckDB Server trial on AWS | All 7 checks on one `m7i-flex.large`. Fixed the DuckDB close race after the lock and the dlt leftover load after `kill -9`. Minimum size 2 vCPU / 8 GB / 20 GB | Closed the DuckDB single-writer and type-mapping questions; Mongo can now start | Done (horizon 20) |
-| 21 | Freshness alerts | Each table declares how stale it may get. The Server alerts when a table hasn't loaded in time, including when a Schedule silently stops or is paused, and sends a recovery notice | First on the user's production-readiness list; staleness depends only on Schedules since h18; answers the h7 no-Schedule run question. Plan it to record per-run load time and row counts in a form #22 can export, so they aren't recorded twice | candidate · likely · user-requested |
-| 22 | OpenTelemetry profile, run metrics and secret-safe spans | Runs export traces and metrics (load time, rows, duration per Step) through a local OTel collector, shown in an optional Grafana compose profile, with tests that no span, metric or log carries a secret value | Vision criteria 2 and 6, which have nothing built yet; the metric history volume-anomaly Checks need as a baseline; gives the soak test in #23 something to measure | candidate · likely · user-requested; placed here by the user 2026-11-28 |
-| 23 | Reliable scheduled runs | A failed scheduled run retries from its failed Step, not the whole Pipeline. Incremental state survives losing `.adops/`. A backfill command. Postgres Servers run more than one Pipeline at a time. A backup/restore playbook. A multi-day soak test on the AWS trial machine with injected faults (Source drops mid-Sync, disk full, reboot) | The 2026-11-26 production-readiness items (resume, backfill, more than one run at a time, Incremental cursor restore); reuses horizon 19's forget-fingerprints-before-rerun for retries (Server `dagster.yaml` says today "No resuming"); scorecard Reliability | candidate · possible · user-requested 2026-11-28; DuckDB stays one writer at a time |
-| 24 | SQL Source family plus a connector test harness | MySQL/MariaDB and SQL Server (maybe Oracle) as Sources through the same dlt `sql_table` path, with the same Checks and Breaking Change detection, each tested in its own CI job instead of the 20-minute Docker e2e | Scorecard Connectors; settles the h1/h2 e2e budget question for every later Source; MongoDB/REST (#26) and PyAirbyte reuse the harness | candidate · possible · user-requested 2026-11-28 |
-| 25 | Assistant dev-safety and lock-safe reads | The Assistant can't point dev at stage/prod data through config under `dbt/`. Long dev/Branch runs don't silently hit the MCP timeout. `validate` refuses a stage/prod DuckDB path outside `.adops/` | h9 `dbt/profiles.yml` and MCP-timeout questions; the h20 known bug of read-only DuckDB opens that take no lock (MCP test-connection, non-dev accept-schema); makes the user-requested read-only `select` tool safe to add | candidate · possible |
-| 26 | MongoDB, a generic REST API Source, and CDC Sync | MongoDB (ADR-0017/0018, with its DuckDB Heavy-read check); dlt `rest_api` so a SaaS API is described in YAML, not code; CDC so deleted rows are seen | Vision criterion 10 beyond SQL databases; PyAirbyte (Beyond current visibility) | candidate · speculative · user-requested |
-| 27 | Full plain Project scaffold and an upgrade path for existing Projects | Plain `adops init` gives a dbt project and starter Pipelines. An existing Project picks up a new version's Skills, workflows and `adops==` pin without hand edits | Vision criterion 1; h15 and h19 deferred upgrade work; h12 stale-run recovery for old Projects; every release after 0.3.3 reaching existing Projects; the h1 dbt raw-table question, the h3 source-test naming bug, and h19's Transform-first first Branch run | candidate · speculative. Has the most unblocks; it sits low only so the user's ranking stands. Moving it up is the user's call |
+| 1–20 | Horizons 1–20 | Everything listed under Done below | — | Done (fact) |
+| 21 | Freshness alerts and Load Records | Each Sync table can declare `stale_after`; the Server sends one stale alert and one recovery notice; every stage/prod run records its loads in `adops._adops_load_history` | Volume-anomaly Checks' history; OTel export | Done (horizon 21) |
+| 22 | OpenTelemetry export and demo Grafana profile | stage/prod runs send traces, step metrics and masked result-line logs when `OTEL_EXPORTER_OTLP_ENDPOINT` is set; demo `grafana` profile with a collector and dashboard; read back through Grafana in CI | Vision criteria 2 and 6; something for the soak test to measure | Done (horizon 22) |
+| 23 | Reliable scheduled runs | A failed scheduled run resumes from its failed Step; Incremental state survives losing `.adops/`; a backfill command; Postgres Servers run more than one Pipeline at a time; a backup/restore playbook; a multi-day soak test with injected faults (Source drop mid-Sync, disk full, reboot) | The soak test h22 deferred; the backup/restore playbook and through it the single-VM playbook (vision 11); a first try of deploy-while-running on DuckDB; a real check of the two h17 overlap questions; what an outside dead-Server monitor must catch | next candidate · likely · user-requested. Two binding decisions PLAN must put to the user: h8's per-run Warehouse lock vs. concurrent Pipelines on Postgres, and h7/h12's "a retry re-runs the whole Pipeline" |
+| 24 | SQL Source family plus a connector test harness | MySQL/MariaDB and SQL Server (maybe Oracle) Sources with the same Checks and Breaking Change detection, each proven in its own CI job instead of the shared 20-minute e2e | Settles the h1/h2 e2e-budget questions; MongoDB/REST/CDC (#29) and PyAirbyte reuse the harness; a MySQL Reverse Sync target; vision 10 | candidate · likely · user-requested |
+| 25 | Full plain Project scaffold and an upgrade path for existing Projects | Plain `adops init` gives a dbt project and starter Pipelines; an existing Project picks up a new release's Skills, workflows, Server config and `adops==` pin without hand edits | Vision 1; h12/h15/h19 deferred upgrade work; h22's Grafana profile for plain Projects; every release (now 0.4.0) reaching existing Projects; the h1 dbt raw-table and h3 source-test questions; the first-PR red Branch run and early adops-stage discoveries | candidate · possible. **Has the most unblocks of any candidate**; it sits third only so the user's ranking stands. Moving it up is the user's call |
+| 26 | Assistant dev-safety and lock-safe reads | The Assistant can't point dev at stage/prod data through a `profiles.yml` under `dbt/`; long dev/Branch runs don't silently hit the MCP timeout; `validate` refuses a stage/prod DuckDB path outside `.adops/`; read-only DuckDB opens take the lock | Both h9 questions; the h20 lock bug (MCP test-connection, non-dev accept-schema); the user-requested read-only `select` tool; vision 7 against the `dbt/` redirect gap | candidate · possible |
+| 27 | Volume-anomaly Checks over load history | A stage/prod Pipeline halts when a load's row count is far outside that table's own history | The volume-anomaly Checks h21 and h22 deferred (their row-count history now exists); load history retention | candidate · possible |
+| 28 | Promotion and production operations | Rollback command; prod approval on private repos without GitHub Enterprise; confirmed single-VM production playbook; an outside monitor that reports a dead Server; a guard keeping account ids, IPs, tokens and `.env` values out of committed docs | Vision 9 and 11; the dead-Server monitor h21 deferred | candidate · speculative; waits on #23's playbook and soak findings |
+| 29 | MongoDB, a generic REST API Source, and CDC Sync | MongoDB (ADR-0017/0018, with its DuckDB Heavy-read check); a SaaS REST API described in YAML; CDC so deleted rows are seen | PyAirbyte (Beyond current visibility); vision 10 beyond SQL databases | candidate · speculative · user-requested; waits on #24's harness |
 
-Numbers 21–27 are positions on this path, not horizon numbers. A PLAN run assigns the real number.
+Numbers 23–29 are positions on this path, not horizon numbers. A PLAN run assigns the real number.
 
 ## Done
 
@@ -66,45 +63,40 @@ Numbers 21–27 are positions on this path, not horizon numbers. A PLAN run assi
 - Horizon 18 — deploys rerun only Changed Steps; prod saves fingerprints; Deploy State table (6)
 - Horizon 19 — real-runner trial of changed-only deploys plus first-run fixes (4)
 - Horizon 20 — DuckDB Server trial on AWS, two small fixes, minimum Server size (2)
-- Outside a horizon — Promotion proven on real self-hosted runners (2026-11-26/27); adops on PyPI (0.1.0 → 0.3.3)
+- Horizon 21 — freshness alerts and Load Records (5)
+- Horizon 22 — OpenTelemetry export and demo Grafana profile; e2e found and fixed a dropped OTLP Content-Type (5)
+- Outside a horizon — Promotion proven on real self-hosted runners (2026-11-26/27); adops on PyPI (0.1.0 → 0.4.0)
 
 ## Open questions blocking the path
 
 | Question (from blockers.md) | Gates |
 |---|---|
-| h7: do runs started right after a version is accepted queue behind scheduled runs, and does a no-Schedule Pipeline run only then? | 21 |
-| h9: can `dbt/` hold a `profiles.yml` that redirects dev to stage/prod data? | 25 |
-| h9: Claude Code's MCP tool-call timeout versus long dev/Branch runs | 25 |
-| h1/h2: how long and stable is the Docker E2E job, and does it fit the 20-minute budget as Sources are added? | 24 (settles it), 26, PyAirbyte |
-| h1: how do dbt models reference dlt's raw tables, and does adops generate `sources.yml`? | 27 |
-| h3: DbtTransform reports a dbt source test under the source name, not its table | 27 |
-| h8: what did first user feedback on Promotion say? | Promotion operations (Beyond current visibility) |
-| h13: how often is a PR's accepted-change record actually exercised in its Branch before merge? | — |
+| h1/h2: how long and stable is the Docker E2E job, and does it fit the 20-minute budget as Sources are added? | 24 (settles it), 29, PyAirbyte |
+| h1: how do dbt models reference dlt's raw tables, and does adops generate `sources.yml`? | 25 |
+| h3: DbtTransform reports a dbt source test under the source name, not its table | 25 |
+| h9: can `dbt/` hold a `profiles.yml` that redirects dev to stage/prod data? | 26 |
+| h9: Claude Code's MCP tool-call timeout versus long dev/Branch runs | 26 |
+| h17: first-prod-deploy fingerprint side effects; changed-only deploy vs. scheduled run overlap (previous map: answered by h18/h19) | 23 (soak test confirms) |
+| h8: what did first user feedback on Promotion say? | — needs real users, not a horizon |
+| h13: how often is a PR's accepted-change record actually exercised in its Branch before merge? | — needs real users, not a horizon |
 
 **Housekeeping for the next PLAN run (MAP does not edit memory):**
-- blockers.md still lists as open several questions that later work answered: the two h17
-  questions on first-prod-deploy side effects and deploy/schedule overlap (settled by the h18/h19
-  decisions and the h19 trial), and the h1/h2 questions on the Environment model, dbtRunner reuse,
-  dbt crash-vs-failure, dbt output leaks, dlt error types, NOT NULL relaxation and the h2 names.
-  They should be marked `— resolved`.
-- `next-horizon-brief.md` briefs horizon 18, so it is stale.
-- Record the user's 2026-11-28 ordering in decisions.md: freshness alerts, OTel, reliable
-  scheduled runs, SQL Source family.
-- The horizon 20 lines in discoveries.md are not yet marked `[landed]`.
+- blockers.md still lists as open questions that later work answered: the h2 NOT NULL relaxation
+  question (answered by the h2 amendment) and the two h17 questions (settled by h18/h19 decisions
+  and the h19 trial). They should be marked `— resolved`.
+- Record the user's 2026-11-28 production-readiness order in decisions.md (freshness alerts, OTel,
+  reliable scheduled runs, SQL Source family); it lives only in this map's header today.
+- The `[open]` discoveries tagged "outside a horizon" (first-PR red Branch run, early adops-stage
+  run, disk use of trial VMs, untried DuckDB deploy-while-running) are carried by #23 and #25.
 
 ## Beyond current visibility
 
-- **Cut by the 7-candidate cap, in rough order:**
-  - Volume-anomaly Checks: halt a Pipeline when a load's row count is far outside its recent
-    history; needs #22's metric history.
-  - Promotion and production operations: rollback command, a prod approval that works on private
-    repos without GitHub Enterprise (vision criterion 9), a guard keeping account ids, IPs, tokens
-    and `.env` values out of committed docs, a confirmed single-VM production playbook.
-  - Docker-free Community Sources through PyAirbyte (vision objective, ADR-0012): waits on #24's
-    harness and #26.
-  - More Reverse Sync targets than Postgres (at least MySQL).
-- **Known gaps with no theme yet:** a deploy while a run is in progress on DuckDB (not tried), and
-  the promotion.md wording that says one machine per Server.
+- **Docker-free Community Sources through PyAirbyte** (vision objective, ADR-0012): waits on #24's
+  harness and #29. Its shape past the harness is still vague.
+- **More Reverse Sync targets than Postgres** (at least MySQL): becomes cheap once #24 has a MySQL
+  test service.
+- **How many Sources v1 needs** is unclear: the vision names "Verified Sources" without a list. The
+  SQL, Mongo and REST Sources are user-requested, not literal vision items.
 - **Honest ceiling on Connectors:** mature tools maintain hundreds of connectors. The SQL family,
   REST API and PyAirbyte together aim at roughly 3★ on the scorecard, not 5★.
 - **Analytics Agent:** ADR-0010 defers it to v1.1 (user-requested). **Big-data Warehouse:** deferred

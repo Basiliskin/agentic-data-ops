@@ -238,9 +238,12 @@ class StepStatus(StrEnum):
     SKIPPED = "skipped"
     DEFERRED = "deferred"
     UNCHANGED = "unchanged"
+    PASSED_EARLIER = "passed_earlier"
 
 
-SUCCEEDED = frozenset({StepStatus.PASSED, StepStatus.DEFERRED, StepStatus.UNCHANGED})
+SUCCEEDED = frozenset(
+    {StepStatus.PASSED, StepStatus.DEFERRED, StepStatus.UNCHANGED, StepStatus.PASSED_EARLIER}
+)
 
 
 @dataclass(frozen=True)
@@ -307,6 +310,20 @@ class RunResult:
     def retryable(self) -> bool:
         first_failure = next((s for s in self.steps if s.status not in SUCCEEDED), None)
         return first_failure is not None and first_failure.retryable
+
+    def resume_from(self, previous: str | None) -> str | None:
+        """The Step a retry starts at: the Failed Step, but never a Step before `previous`.
+
+        A run that fails before any Step runs, such as at the Warehouse lock, reports its first
+        Step as failed; keeping the further `previous` stops that from rewinding the retry.
+        """
+        names = [step.name for step in self.steps]
+        failed = next((i for i, s in enumerate(self.steps) if s.status not in SUCCEEDED), None)
+        if failed is None:
+            return None
+        if previous in names and names.index(previous) > failed:
+            return previous
+        return names[failed]
 
 
 LOADED = "loaded"

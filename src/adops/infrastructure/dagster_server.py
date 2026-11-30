@@ -1,7 +1,7 @@
 """Dagster jobs and schedules for the Server, one job per Pipeline.
 
-Accepted trade-off: a retry re-runs the whole Pipeline (every Step is safe to re-run) and keeps
-holding the Server's single run slot while it waits, so other Pipelines queue behind it.
+A retry starts at the Failed Step; Steps that passed in an earlier try are not re-run. A run
+keeps holding the Server's single run slot while it waits, so other Pipelines queue behind it.
 """
 
 from collections.abc import Callable, Sequence
@@ -50,25 +50,33 @@ FRESHNESS_SENSOR = "adops_freshness_check"
 DEFAULT_FRESHNESS_INTERVAL_SECONDS = 60
 NOTHING_TO_REPORT = "freshness checked: nothing to report"
 
+Runner = Callable[[str, str | None], RunResult]
+"""Runs a Pipeline by name, starting at the given Step, or at the first Step for None."""
+
 
 def build_server_definitions(
     pipelines: Sequence[tuple[str, Schedule | None]],
     time_zone: str,
-    run: Callable[[str], RunResult],
+    run: Runner,
     on_failure: Callable[[RunResult], None],
     *,
     release: str,
     retry_delay_seconds: int = RETRY_DELAY_SECONDS,
     check_freshness: Callable[[], str | None] | None = None,
     freshness_interval_seconds: int = DEFAULT_FRESHNESS_INTERVAL_SECONDS,
+    resume_points: dict[str, str | None] | None = None,
 ) -> Definitions:
     """`run` reads any secret itself, inside the run worker; none goes into run config or tags.
 
     `release` is the Project folder `run` reads; each run is tagged RELEASE_TAG with it.
     `check_freshness`, when given, runs on every tick of a sensor the daemon starts by itself.
+    `resume_points` holds, per Dagster run id, the Step a waiting retry starts at. It lives only
+    in the worker process: a crash loses it, and max_resume_run_attempts 0 then fails the run.
     """
+    points = {} if resume_points is None else resume_points
     jobs = [
-        _pipeline_job(name, run, on_failure, release, retry_delay_seconds) for name, _ in pipelines
+        _pipeline_job(name, run, on_failure, release, retry_delay_seconds, points)
+        for name, _ in pipelines
     ]
     schedules = [
         _schedule(job_def, schedule, time_zone)
@@ -126,21 +134,24 @@ def in_use_release_folders(instance: DagsterInstance, releases: PurePosixPath) -
 
 def _pipeline_job(
     name: str,
-    run: Callable[[str], RunResult],
+    run: Runner,
     on_failure: Callable[[RunResult], None],
     release: str,
     retry_delay_seconds: int,
+    resume_points: dict[str, str | None],
 ) -> JobDefinition:
     # Op names must be unique across the whole code location, not only within one job.
     @op(name=f"run_{name}")
     def run_pipeline(context: OpExecutionContext) -> None:
         context.instance.add_run_tags(context.run_id, {RELEASE_TAG: release})
-        result = run(name)
+        previous = resume_points.pop(context.run_id, None)
+        result = run(name, previous)
         metadata = {step.name: MetadataValue.text(str(step.status)) for step in result.steps}
         if result.succeeded:
             context.add_output_metadata(metadata)
             return
         if result.retryable and context.retry_number < MAX_RETRIES:
+            resume_points[context.run_id] = result.resume_from(previous)
             raise RetryRequested(max_retries=MAX_RETRIES, seconds_to_wait=retry_delay_seconds)
         on_failure(result)
         raise Failure(description=_first_error(result), metadata=metadata, allow_retries=False)

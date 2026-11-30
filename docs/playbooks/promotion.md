@@ -420,6 +420,12 @@ cd <your-server-folder>
 sudo -u <runner-user> docker compose --profile server run --rm --no-deps dagster_daemon adops drop-branch <branch>
 ```
 
+## Back up the Server
+
+A Server's state lives in `.env`, `.adops/`, `server/`, `releases/`, each Warehouse and the Dagster
+metadata database. To back it up, or to rebuild a Server on a new machine, see
+[Back up and restore a Server](back-up-and-restore-a-server.md).
+
 ## Recorded trials
 
 | Date | Where | Result |

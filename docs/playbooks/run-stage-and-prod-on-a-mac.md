@@ -150,6 +150,12 @@ If you want separate run history per Environment, give each Environment its own 
 create a second database in the `dagster_meta` container and change `DAGSTER_PG_DB` in `.env` when
 you switch. adops does not set this up for you.
 
+## Back up and restore
+
+To keep this Server's run history, Load Records, Step Fingerprints and Incremental state through a
+lost disk or a move to another folder, see [Back up and restore a Server](back-up-and-restore-a-server.md).
+It was tried on this Mac setup.
+
 ## Freshness alerts
 
 A Server can alert when a table stops loading. Add `stale_after` to a Sync table in a Pipeline

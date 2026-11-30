@@ -218,7 +218,7 @@ class DltSync:
         )
 
     def _warehouse_pipeline(self, step: SyncStep, warehouse: ResolvedWarehouse) -> dlt.Pipeline:
-        return dlt.pipeline(
+        pipeline = dlt.pipeline(
             pipeline_name=f"adops_{self._pipeline}_{step.name}",
             pipelines_dir=str(self._pipelines_dir),
             destination=warehouse_destination(
@@ -229,6 +229,10 @@ class DltSync:
             ),
             dataset_name=self._layout.raw(step.source),
         )
+        # The Incremental cursor must come back from the Warehouse when .adops/ is lost, so this
+        # is pinned rather than left to dlt's default.
+        pipeline.config.restore_from_destination = True
+        return pipeline
 
 
 def _load_table(

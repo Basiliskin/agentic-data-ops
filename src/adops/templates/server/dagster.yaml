@@ -20,7 +20,8 @@ run_coordinator:
     max_concurrent_runs: 1
 
 # Fails runs whose worker never started. No max_runtime_seconds: a run can wait through three
-# 5-minute retries. No resuming: a retry always re-runs the whole Pipeline.
+# 5-minute retries. A retry starts at the Failed Step, which only the worker process knows, so a
+# crashed run is not resumed: it fails, and the next run starts at the first Step.
 run_monitoring:
   enabled: true
   start_timeout_seconds: 180
