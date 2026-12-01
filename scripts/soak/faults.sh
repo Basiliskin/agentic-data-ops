@@ -630,6 +630,7 @@ fault_backfill_overlap() {
   local key start end before since
   key=$(pipeline_key "$PIPELINE")
   before=$(cursor_max)
+  wait_pipeline_idle
   hold_lock "dbt Lock" "$DBT_LOCK"
   wait_scheduled_run_in_lock "$PIPELINE" "$key"
   pause 15
