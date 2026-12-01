@@ -1,0 +1,228 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-25-soak-test-parallel-pipelines-under-faults-roadmap.json",
+  "roadmapTask": "soak test of the parallel-Pipelines build with injected faults",
+  "createdAt": "2026-11-30T12:54:30Z",
+  "updatedAt": "2026-11-30T16:29:02Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "add-trial-machine-soak-setup",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-11-30T12:54:30Z",
+      "baseRef": "72eca1b6674088138338025395f9ffc580f043dd",
+      "baseDirty": true,
+      "notes": "Already dirty at start (horizon-25 planning files): docs/roadmaps/agentic-dataops/{decisions,discoveries,state}.md, horizon-25 roadmap .json/.md. CHANGED: scripts/trial-sample.sh (CSV log with header, UTC date-time stamps, --interval with fixed cadence, per-path size columns for .adops, dlt, compute_logs, releases, 3 compose volumes, container logs; docker stats in <log>.docker; new trend subcommand); scripts/soak/setup.sh (idempotent: disk check first, first-boot file, apt+venv+wheel, adops init --demo, overlay, release folders, ALERT_WEBHOOK_URL written with xtrace off, deploy checkout, 4 systemd units, DBs+events table, image build, first load events_sync->shop_sync->events_sync, validate, Server start); scripts/soak/source_writer.sh; scripts/soak/alert_receiver.py; scripts/soak/project/{pipelines/shop_sync.yaml (*/10), pipelines/events_sync.yaml (*/7), seed/04_events.sql, dbt/models/events.sql, dbt/models/sources.yml}; .gitignore (soak-evidence/). REHEARSAL (Ubuntu 24.04 OrbStack VM with real systemd+Docker, as trial user-data; VM deleted after): fresh setup exit 0, reruns exit 0 x3 (one after a VM reboot), units listed once, raw_shop.events 50->60 not reset, first-boot unchanged across reboot+rerun, setup -x logs 0 hits of webhook URL, SOAK_MIN_FREE_GB=999 exits 1 with free-disk message and no folder made, validate exit 0, scheduled runs 13:14-13:30 UTC all SUCCESS (events_sync x3, shop_sync x2), writer exit 0 + failure line with shop stopped, 6 existing order ids updated over 2 ticks, receiver POST -> 1 JSONL line with received_at, journal SECRET123 hits 0, listens 127.0.0.1:8765 only; sampler --interval 1 -> 5 rows in 5 s, default 2 s cadence, missing paths -> empty fields (12 fields every row), trend on hand-made log -> 60.0/h growing, 0.0 flat. shellcheck (docker koalaman/shellcheck) clean on all 3 scripts. Fixes found in rehearsal: first-load ordering (shared dbt project), writer churn tripping max_change (orders limited to customers 1-4), sampler cadence (docker stats backgrounded). Units come back after reboot, Server containers do not (known discovery; Fault Script restarts them).",
+      "unplannedFiles": [],
+      "completedAt": "2026-11-30T13:55:31Z",
+      "gradeResult": {
+        "phaseId": "add-trial-machine-soak-setup",
+        "dimensionScores": [
+          {
+            "dimensionId": "sampler-48h-columns-and-trend",
+            "score": 9,
+            "pass": true,
+            "evidence": "bash -n/shellcheck clean; trend 60.0/h vs 0.0 flat, empty columns shown as -; 12-column header, missing path gives empty field; 2 s default kept. Not 10: run cadence rests on rehearsal; strptime local-time nit."
+          },
+          {
+            "dimensionId": "setup-rerunnable-and-disk-guarded",
+            "score": 9,
+            "pass": true,
+            "evidence": "disk check first, refuses with free-disk message and no change; every step guarded; 3 reruns exit 0. Not 10: overlay rerun does not refresh releases/local; image rebuilt each rerun."
+          },
+          {
+            "dimensionId": "units-survive-reboot",
+            "score": 9,
+            "pass": true,
+            "evidence": "units WantedBy multi-user/timers, receiver Before=docker.service, sampler --interval 60 log under /var/lib/adops-soak, first-boot written once. Not 10: reboot evidence not re-runnable; writer timer enabled only in last step."
+          },
+          {
+            "dimensionId": "overlay-valid-and-templates-untouched",
+            "score": 9,
+            "pass": true,
+            "evidence": "templates diff empty; schedules */10 and */7; events model + sources entry; validate before Server start; scheduled runs SUCCESS in rehearsal. Not 10: shared dbt project coupling."
+          },
+          {
+            "dimensionId": "writer-receiver-fault-tolerant-and-quiet",
+            "score": 9,
+            "pass": true,
+            "evidence": "writer no set -e, logs failure, exit 0, INSERT+UPDATE; receiver 127.0.0.1, stdlib, no body logging; ruff passes; URL written with xtrace off. Not 10: proofs are rehearsal claims; single-threaded receiver."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": "g1 uv run ruff check: pass; g2 ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov: pass; g3 uv run pytest tests/e2e -m e2e: pass (18 passed, 22 min, both matrix selections); bash -n + shellcheck (docker koalaman/shellcheck:stable) on trial-sample.sh, soak/setup.sh, soak/source_writer.sh: pass; ruff format --check alert_receiver.py: pass"
+    },
+    {
+      "phaseId": "add-invariant-checker",
+      "status": "done",
+      "attempts": 2,
+      "startedAt": "2026-11-30T14:36:24Z",
+      "baseRef": "72eca1b6674088138338025395f9ffc580f043dd",
+      "baseDirty": true,
+      "notes": "Already dirty at start: .gitignore,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,scripts/trial-sample.sh,docs/roadmaps/agentic-dataops/horizons/horizon-25-soak-test-parallel-pipelines-under-faults-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-25-soak-test-parallel-pipelines-under-faults-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-25-soak-test-parallel-pipelines-under-faults-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-25-soak-test-parallel-pipelines-under-faults-roadmap.status.last_good.json,scripts/soak/ | CHANGED: scripts/soak/check_invariants.py (new: reads Warehouse, Dagster runs/run_tags/event_logs and alert JSONL; five Invariants; PASS/FAIL/NOT CHECKED lines; exit 0 pass, 1 Invariant broken, 2 setup error, 3 not checked; extra args --fault-ended, --invariants, --alert-grace, --save-samples writes cursor high-water marks to a file other than --state); scripts/soak/invariants.toml (3 raw + 5 analytics tables with PKs); UNPLANNED scripts/soak/plant_failures.sh (plants all five broken Invariants in scratch copies, asserts only that Invariant fails, cleans up; --make-failure causes a real not_null FailureAlert); discoveries.md 2 lines. REHEARSAL on local Mac stage Server (scratchpad copy of demo + soak overlay, schedules sped to */3 and */2, ports moved: Dagster page 3100, receiver 8799; torn down after): healthy 5 PASS exit 0 (32 runs / 32 Load Record sets matched, 2 failed scheduled runs each with 1 alert); planted dup PK, missing FailureAlert line, raised cursor sample, duplicated Load Record row, copied Dagster DB + --tick-timeout 1: each exit 1 naming only its Invariant; edge cases: TableStaleAlert does not count, doubled alert FAILs, re-recorded passed Step in attempt 2 FAILs (passed_earlier), untagged FAILURE run with no alert passes, active backfill window allows lower cursor, ended window below cursor_before FAILs; same output twice, --state unchanged; Warehouse stopped -> exit 2 'cannot reach the Warehouse (OperationalError)'; wrong Dagster password -> exit 2, password not printed; .env secrets in all outputs 0; DuckDB .lock held by another process -> 3 Warehouse Invariants NOT CHECKED, exit 3; plant_failures.sh exit 0 with all five ok twice; ruff + shellcheck clean. Fixes found in rehearsal: Step statuses are metadata_entries, CLI runs untagged, open backfill window swallowed Server-run sets (now Server run wins). | preHealRef (untracked files, sha1): scripts/soak/check_invariants.py=80a2b85411bd scripts/soak/invariants.toml=13c18d585824 scripts/soak/plant_failures.sh=fb47ea883241 | OPEN for add-fault-script: checker can falsely FAIL load-records-match on a parallel-Pipeline kill (other Pipeline run ended before --since is not read but its records are)",
+      "unplannedFiles": [
+        "scripts/soak/plant_failures.sh"
+      ],
+      "failures": [
+        {
+          "kind": "grade",
+          "at": "2026-11-30T15:22:31Z",
+          "dimensionIds": [
+            "rules-match-binding-decisions"
+          ],
+          "detail": "rules-match-binding-decisions 7 < minScore 9: runs filtered by start >= --since drop a run killed mid-Fault (missed alert passes); FAILURE run with no Load Records always passes; stray Load Record sets only noted; no UNCHANGED/DEFERRED plant"
+        }
+      ],
+      "completedAt": "2026-11-30T16:21:33Z",
+      "gradeResult": {
+        "phaseId": "add-invariant-checker",
+        "dimensionScores": [
+          {
+            "dimensionId": "rules-match-binding-decisions",
+            "score": 9,
+            "minScore": 9,
+            "passed": true,
+            "evidence": "killed runs kept (dagster_runs end_time>=since); FAILURE run with Steps ran but no records FAILs; stray sets FAIL; UNCHANGED row FAILs (unchanged plant)",
+            "gaps": "wider Load Record read can falsely FAIL a parallel-Pipeline kill (other Pipeline's run ended before --since); long-unfinished run hides stray sets of its job; non-final attempt not checked for UNCHANGED rows; alert-to-run match by nearest end"
+          },
+          {
+            "dimensionId": "planted-failure-per-invariant",
+            "score": 9,
+            "minScore": 9,
+            "passed": true,
+            "evidence": "plant_failures.sh: 7 plants ok, exit 0 (heal/plant-script-2.txt)",
+            "gaps": "unchanged plant also fails next-tick-succeeds; load-records plant duplicates a Step that ran"
+          },
+          {
+            "dimensionId": "healthy-pass-and-exit-contract",
+            "score": 9,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "heal/healthy.txt 5 PASS exit 0; wh-stopped/bad-dsn exit 2",
+            "gaps": "see parallel-kill false FAIL; no healthy DuckDB pass shown"
+          },
+          {
+            "dimensionId": "read-only-quiet-rerunnable",
+            "score": 10,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "10 over 9: every property shown by a captured output: twice-1/2 identical, secrets-grep 0, duck-locked exit 3, write grep reads only",
+            "gaps": ""
+          }
+        ],
+        "overallPass": true,
+        "summary": "Passed on second grade after one healer retry. Remaining risk: parallel-Pipeline kill false FAIL to fix in add-fault-script."
+      },
+      "gateRun": "g1 uv run ruff check: pass; ruff format --check scripts/soak: pass; shellcheck (trial-sample.sh, soak/setup.sh, soak/source_writer.sh, soak/plant_failures.sh): pass; g2 ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov: pass; g3 uv run pytest tests/e2e -m e2e: pass (18 tests, before and after heal)"
+    },
+    {
+      "phaseId": "add-fault-script",
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "startedAt": "2026-11-30T16:29:02Z",
+      "baseRef": "72eca1b6674088138338025395f9ffc580f043dd",
+      "baseDirty": true,
+      "notes": "Already dirty at start: .gitignore,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,scripts/trial-sample.sh,docs/roadmaps/agentic-dataops/horizons/horizon-25-soak-test-parallel-pipelines-under-faults-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-25-soak-test-parallel-pipelines-under-faults-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-25-soak-test-parallel-pipelines-under-faults-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-25-soak-test-parallel-pipelines-under-faults-roadmap.status.last_good.json,scripts/soak/ || CHANGE SUMMARY: new scripts/soak/faults.sh (~1110 lines, bash 3.2-safe, whole body in one { } group) with all 10 Faults + check/start-server/internal steps; exit 0/1/2/3/4; EXIT/INT/TERM/HUP trap runs a LIFO undo list with stdout restored; every Fault acts only on scheduled runs created after it started and waits for the Pipeline to be idle before holding a lock. Playbook section 'Soak a Server under Faults' added to docs/playbooks/run-a-trial-server-on-aws.md (file was already dirty at start; this phase added only that section). check_invariants.py (unplanned): records read before --since matched against runs from records_from; a later Load Record set in a waiting Server run's window goes to a backfill window or an unused adops-run window (fixed false attempt-2 FAILs). Amendments: kill-worker finds the worker by Dagster pid event + NSpid (client_port is the proxy's); source-stop holds the Pipeline Lock so the run meets a stopped Source. REHEARSED locally (soak-evidence/h25-rehearsal/, git-ignored): source-stop, backfill-overlap, overlap-old-release, overlap-queued-run, backup-under-load all exit 0 with 5 PASS; backfill-kill exits 1 on a real FINDING (killed CLI run left STARTED blocks the Schedule) then recovers; SIGTERM interrupts of source-stop and overlap-old-release leave shop running and no Fault lock; refusal exits 4; kill-worker on Mac exits 2; planted cursor failure exits 1; fill-disk normal/TERM/guard in a Linux container (1 MiB). NOT rehearsed: kill-worker, reboot-in-retry, disk-full end-to-end (need the Linux Trial Machine, phase 3); duckdb-deploy-while-running (needs DuckDB stage). bash -x leak test: 0 secret values; rubric's literal all-.env grep counts 604 hits of non-secret words (stage, dagster DB name). || preHealRef: untracked file, so checkpoint is scratchpad copy faults.preheal.sh, sha1 89fdce4afbb0d5790603750cb3a8a98e08749183.",
+      "amendments": [
+        {
+          "at": "2026-11-30T16:45:00Z",
+          "by": "execute",
+          "reason": "Planned kill-worker chain pg_stat_activity.client_port -> ss -tnp -> PID cannot work: Postgres sees the docker-proxy/OrbStack port, not the worker's socket.",
+          "grounding": "Probe on the local Server: client_port 51502 vs the client's real port 49406, owned by orbstack-agent; discoveries.md 2026-11-30 horizon 25 client_port line.",
+          "before": {
+            "changes": [
+              "kill-worker: wait until .adops/dlt/stage/adops_<pipeline>_<step>/ has a non-empty normalize or load folder (a pending dlt package). Find the run worker through pg_stat_activity (application_name 'adops-warehouse-lock') joined to pg_locks on the target Pipeline's lock key (pipeline_lock_key), so the right one of two parallel runs is picked -> client_port -> `sudo ss -tnp` -> PID, then `sudo kill -9` it. The script refuses to run the kill if no pending package exists."
+            ]
+          },
+          "after": {
+            "changes": [
+              "kill-worker: find the run worker from the run's Dagster event 'Started process for run (pid: N)', map that container pid to the host pid through `docker top` and /proc/<pid>/status NSpid, confirm with pg_locks + pg_stat_activity (application_name 'adops-warehouse-lock') that the target Pipeline's lock key (pipeline_lock_key) is held and with `sudo ss -tnp` that the host pid holds a Warehouse connection, then wait until .adops/dlt/stage/adops_<pipeline>_<step>/ has a pending package (normalize/extracted, load/new or load/normalized) and `sudo kill -9` it. The script refuses to kill if no pending package exists."
+            ]
+          }
+        },
+        {
+          "at": "2026-11-30T16:45:00Z",
+          "by": "execute",
+          "reason": "Stopping shop when a running scheduled Sync holds its lock misses: the Sync finishes in seconds, before the stop lands, so the run never reaches its retry wait.",
+          "grounding": "Rehearsal soak-evidence/h25-rehearsal/source-stop-attempt1-missed.txt: run ended SUCCESS 1 s after the stop, exit 4; discoveries.md 2026-11-30 horizon 25 Sync-of-a-few-seconds line.",
+          "before": {
+            "changes": [
+              "source-stop: wait until a scheduled Sync is running (Dagster run STARTED plus a lock row in pg_stat_activity), `docker stop` the shop container, wait for the run to enter the 300 s retry wait, then start shop again within the retry budget."
+            ]
+          },
+          "after": {
+            "changes": [
+              "source-stop: hold the target Pipeline's lock (pipeline_lock_key) in a named psql session until a scheduled run of it is STARTED and waiting, `docker compose stop` the shop container, release the lock, wait until the run is in the 300 s retry wait (latest STEP_ event is STEP_UP_FOR_RETRY), then start shop again within the retry budget. Refuse (exit 4) if the run ends before its retry wait."
+            ]
+          }
+        }
+      ],
+      "unplannedFiles": [
+        "scripts/soak/check_invariants.py",
+        "docs/roadmaps/agentic-dataops/discoveries.md"
+      ],
+      "gateRun": [
+        "uv run ruff check: pass",
+        "uv run ruff format --check scripts/soak: pass (repo-wide format check has pre-existing hits in unchanged files; CI runs ruff check only)",
+        "bash -n scripts/soak/*.sh: pass",
+        "shellcheck -S warning faults.sh setup.sh plant_failures.sh source_writer.sh: pass",
+        "g2 uv run pytest tests/unit --cov (ADOPS_TEST_POSTGRES_DSN set): pass, 2669 passed",
+        "g3 e2e: not applicable (paths tests/e2e/ untouched)",
+        "git diff 72eca1b -- src/adops tests: empty"
+      ],
+      "gradeResult": {
+        "phaseId": "add-fault-script",
+        "dimensionScores": [
+          {
+            "dimensionId": "cleanup-always-runs",
+            "score": 8,
+            "pass": false,
+            "evidence": "EXIT/INT/TERM/HUP trap + LIFO undo; SIGTERM interrupts clean; restore uses -p adops-soak-restore. Defect: machine-side Faults over `ssh host 'bash -s'` trap no PIPE; a dropped SSH link makes the next write kill bash by SIGPIPE before the EXIT trap, leaving the backgrounded psql (pg_sleep 86400) holding its lock. Minor: reboot-in-retry clears CLEANUP even when after-reboot failed."
+          },
+          {
+            "dimensionId": "reboot-rearms-credit-guard",
+            "score": 9,
+            "pass": true,
+            "evidence": "rearm_shutdown reads first-boot, deadline first+72h, refuses/shuts down when <=0, prints raw shutdown --show; FINDING line before start_server; systemctl is-active on 3 units. Not run (needs Linux machine)."
+          },
+          {
+            "dimensionId": "faults-hit-the-risky-moment",
+            "score": 8,
+            "pass": true,
+            "evidence": "Preconditions guarded, refusal exit 4; kill-worker checks pending package right before kill -9, PID via Dagster pid event/NSpid/adops-warehouse-lock/ss; checker code kept (|| status=$?); planted-check exit 1; overlap outputs show kept folder, fingerprints, next tick tag."
+          },
+          {
+            "dimensionId": "rehearsed-and-rerunnable",
+            "score": 8,
+            "pass": true,
+            "evidence": "bash -n 0; four required outputs end with 5 PASS + exit 0; 0 secret values in xtrace (literal all-values grep 604 from non-secret words); playbook section complete; g2 diff empty. faults.sh changed after the four required rehearsals."
+          }
+        ],
+        "overallPass": false
+      },
+      "failures": [
+        {
+          "at": "2026-11-30T18:58:00Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "grade",
+          "detail": "cleanup-always-runs 8 < minScore 9 (others pass: reboot-rearms-credit-guard 9/9, faults-hit-the-risky-moment 8/8, rehearsed-and-rerunnable 8/8)",
+          "dimensionIds": [
+            "cleanup-always-runs"
+          ]
+        }
+      ]
+    },
+    {
+      "phaseId": "run-postgres-soak-trial",
+      "status": "not-started",
+      "attempts": 0
+    },
+    {
+      "phaseId": "write-trial-record",
+      "status": "not-started",
+      "attempts": 0
+    }
+  ]
+}

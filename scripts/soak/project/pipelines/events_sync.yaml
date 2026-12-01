@@ -1,0 +1,15 @@
+schedule: "*/7 * * * *"
+name: events_sync
+steps:
+  - name: sync_events
+    source: shop
+    tables:
+      - name: events
+        mode: incremental
+        primary_key: id
+        cursor: updated_at
+        checks:
+          - {type: min_rows, count: 1}
+  - name: transform_events
+    type: transform
+    project: dbt

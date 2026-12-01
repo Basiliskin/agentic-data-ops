@@ -1,0 +1,35 @@
+# Warehouse tables the no-duplicate-primary-keys Invariant checks, each with its primary key.
+# Raw tables are what the two soak Pipelines' Syncs load; analytics tables are the dbt models
+# both Transform Steps build.
+
+[[table]]
+name = "raw_shop.customers"
+primary_key = ["id"]
+
+[[table]]
+name = "raw_shop.orders"
+primary_key = ["id"]
+
+[[table]]
+name = "raw_shop.events"
+primary_key = ["id"]
+
+[[table]]
+name = "analytics.customers"
+primary_key = ["id"]
+
+[[table]]
+name = "analytics.orders"
+primary_key = ["id"]
+
+[[table]]
+name = "analytics.customer_orders"
+primary_key = ["order_id"]
+
+[[table]]
+name = "analytics.customer_stats"
+primary_key = ["customer_id"]
+
+[[table]]
+name = "analytics.events"
+primary_key = ["id"]

@@ -184,3 +184,10 @@
 - 2026-11-30 | horizon 24 | adops validate refuses two Pipeline files with the same name: and two Pipelines syncing the same source+table — because the YAML name is the Pipeline Lock identity
 - 2026-11-30 | horizon 24 | adops backfill <pipeline> <table> --from <date> --env <env> is CLI only (no MCP tool), rewinds one Incremental table's cursor, merges by primary key, runs the whole Pipeline from Step 1 — user choice
 - 2026-11-30 | horizon 24 | backfill allows any Environment adops run accepts, waits on the Pipeline Lock (30 min) with no Server pause, reads a naive --from in the Project timezone, and writes Run Log/Load — see horizon-24 roadmap.md
+- 2026-11-30 | horizon 25 | The soak runs on the AWS Trial Machine (trial-ec2.sh): ~48 h Postgres Server, then a short DuckDB deploy-while-running session; the user runs up/down — user choice
+- 2026-11-30 | horizon 25 | Soak Faults: Source stop, kill -9 with pending dlt package, reboot in retry wait, disk full, backfill overlap/kill, both h17 overlaps forced, backup under load, DuckDB deploy-while-running — user choice
+- 2026-11-30 | horizon 25 | Disk-full fills the Trial Machine root disk with a removable file, late in the soak, after the backup-under-load Fault — user choice
+- 2026-11-30 | horizon 25 | Soak harness = scripts/soak Fault Script + Invariant Checker, rerunnable on later releases, not a CI job, outside the coverage source — user choice
+- 2026-11-30 | horizon 25 | Soak bugs: small ones fixed in this horizon with unit tests, big ones recorded for the next horizon (h19/h20 rule) — user choice
+- 2026-11-30 | horizon 25 | A scheduled run that ends FAILURE with no alert (e.g. kill -9 of the worker) is a bug, not a checker exemption — user-confirmed assumption
+- 2026-11-30 | horizon 25 | Raw soak evidence lives in git-ignored soak-evidence/; only hand-checked results go into docs/playbooks — because raw outputs may hold hostnames, IPs or .env values

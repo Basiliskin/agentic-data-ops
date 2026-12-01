@@ -49,3 +49,4 @@
 - 2026-11-30 | horizon 23 | completed | 5 phases | 1 amendment (restore puts .env back first) | retry resumes at the Failed Step, Incremental state survives losing .adops/ on Postgres, backup/restore playbook tried on the Mac
 - 2026-11-30 | horizon 24 | planned | 5 phases (Pipeline Lock per name, safe adops stores, dbt Lock, parallel Run Slots on Postgres + validate rules, adops backfill); gate passed after heal (0 blockers, 1 major fixed)
 - 2026-11-30 | horizon 24 | completed | 5 phases | 2 amendments (dbt Lock doc moved to phase 3; rewind without extract_state) | per-Pipeline locks + Run Slots on Postgres, dbt Lock, adops backfill; soak test is next
+- 2026-11-30 | horizon 25 | planned | 5 phases (soak setup + sampler, Invariant Checker, Fault Script, ~48 h Postgres Soak Trial on AWS, DuckDB session + Trial Record); gate passed after heal (0 blockers, 1 major fixed)
