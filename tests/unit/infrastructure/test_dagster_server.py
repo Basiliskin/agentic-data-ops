@@ -14,6 +14,7 @@ from dagster import (
     RunsFilter,
     ScheduleDefinition,
     SensorDefinition,
+    build_run_status_sensor_context,
     build_schedule_context,
     build_sensor_context,
     in_process_executor,
@@ -42,9 +43,11 @@ from adops.infrastructure.dagster_server import (
     RELEASE_TAG,
     SERIAL_TAG,
     STALE_RUN_FAILURE,
+    WORKER_LOST_SENSOR,
     ServedPipeline,
     build_server_definitions,
     clear_stale_runs,
+    worker_lost,
 )
 
 SECRET = "s3cr3t-server-sentinel"
@@ -779,3 +782,101 @@ def test_the_checker_runs_on_every_tick_not_at_load():
     sensor.evaluate_tick(build_sensor_context())
     sensor.evaluate_tick(build_sensor_context())
     assert calls == [1, 1]
+
+
+PROCESS_EXITED = "Run worker process exited unexpectedly."
+
+
+def run_failure(instance: DagsterInstance, run_id: str):
+    (failure,) = [
+        entry.dagster_event
+        for entry in instance.all_logs(run_id)
+        if entry.is_dagster_event and entry.dagster_event.event_type_value == "PIPELINE_FAILURE"
+    ]
+    return failure
+
+
+def lost_run(instance: DagsterInstance, message: str = PROCESS_EXITED) -> str:
+    add_run(instance, "orders", DagsterRunStatus.STARTED)
+    (run,) = instance.get_runs()
+    instance.report_run_failed(run, message=message)
+    return run.run_id
+
+
+def test_a_run_that_failed_with_no_failed_step_lost_its_worker(instance: DagsterInstance):
+    run_id = lost_run(instance)
+
+    assert worker_lost(instance, run_id, run_failure(instance, run_id).message)
+
+
+def test_a_run_the_sweep_marked_failed_did_not_lose_its_worker(instance: DagsterInstance):
+    add_run(instance, "orders", DagsterRunStatus.STARTED)
+    clear_stale_runs(instance, lambda pipeline: None)
+    (run,) = instance.get_runs()
+
+    assert run_failure(instance, run.run_id).message == STALE_RUN_FAILURE
+    assert not worker_lost(instance, run.run_id, STALE_RUN_FAILURE)
+
+
+def test_a_run_whose_step_failed_did_not_lose_its_worker():
+    server = Server(check_failed())
+    with DagsterInstance.ephemeral() as instance:
+        outcome = execute(server, instance)
+        message = run_failure(instance, outcome.run_id).message
+
+        assert not outcome.success
+        assert not worker_lost(instance, outcome.run_id, message)
+    assert len(server.alerts) == 1
+
+
+def worker_lost_definitions(notified: list[str]) -> Definitions:
+    return build_server_definitions(
+        [ServedPipeline("orders", "orders", Schedule.parse("daily at 02:00"))],
+        "Europe/Berlin",
+        run=Server(passed()).run,
+        on_failure=lambda _: None,
+        release=RELEASE,
+        warehouse_type="postgres",
+        on_worker_lost=notified.append,
+    )
+
+
+def evaluate_worker_lost(definitions: Definitions, instance: DagsterInstance, run_id: str) -> None:
+    sensor = definitions.get_repository_def().get_sensor_def(WORKER_LOST_SENSOR)
+    run = instance.get_run_by_id(run_id)
+    assert run is not None
+    context = build_run_status_sensor_context(
+        sensor_name=WORKER_LOST_SENSOR,
+        dagster_event=run_failure(instance, run_id),
+        dagster_instance=instance,
+        dagster_run=run,
+    ).for_run_failure()
+    sensor(context)
+
+
+def test_the_worker_lost_sensor_starts_running_by_itself():
+    definitions = worker_lost_definitions([])
+
+    Definitions.validate_loadable(definitions)
+    sensor = definitions.get_repository_def().get_sensor_def(WORKER_LOST_SENSOR)
+    assert sensor.default_status == DefaultSensorStatus.RUNNING
+
+
+def test_the_worker_lost_sensor_reports_a_run_whose_process_stopped(instance: DagsterInstance):
+    notified: list[str] = []
+    run_id = lost_run(instance)
+
+    evaluate_worker_lost(worker_lost_definitions(notified), instance, run_id)
+
+    assert notified == ["orders"]
+
+
+def test_the_worker_lost_sensor_skips_a_run_the_sweep_already_alerted_for(
+    instance: DagsterInstance,
+):
+    notified: list[str] = []
+    run_id = lost_run(instance, STALE_RUN_FAILURE)
+
+    evaluate_worker_lost(worker_lost_definitions(notified), instance, run_id)
+
+    assert notified == []

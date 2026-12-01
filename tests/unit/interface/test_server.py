@@ -13,8 +13,16 @@ from pathlib import Path
 import duckdb
 import pytest
 import yaml
-from dagster import DagsterInstance, Definitions, execute_job, instance_for_test
+from dagster import (
+    DagsterInstance,
+    DagsterRunStatus,
+    Definitions,
+    build_run_status_sensor_context,
+    execute_job,
+    instance_for_test,
+)
 from dagster._core.definitions.reconstruct import ReconstructableJob, ReconstructableRepository
+from dagster._core.test_utils import create_run_for_test
 from otel_support import InMemoryEndpoints, root_spans, secret_scan
 from typer.testing import CliRunner
 
@@ -35,6 +43,7 @@ from adops.domain.loader import load_project_settings
 from adops.infrastructure.dagster_server import (
     DEFAULT_FRESHNESS_INTERVAL_SECONDS,
     RELEASE_TAG,
+    WORKER_LOST_SENSOR,
     build_server_definitions,
 )
 from adops.infrastructure.dlt_sync import duckdb_file
@@ -427,6 +436,68 @@ def test_a_webhook_variable_emptied_after_load_sends_nothing(alerting, monkeypat
 
     assert not job.execute_in_process(raise_on_error=False).success
     assert webhook.requests == []
+
+
+def lose_the_worker(definitions: Definitions, tmp_path: Path) -> None:
+    """Fails a STARTED shop_sync run the way Dagster does when its process is killed."""
+    home = tmp_path / "dagster_home"
+    home.mkdir()
+    with DagsterInstance.local_temp(str(home)) as instance:
+        run = create_run_for_test(instance, job_name="shop_sync", status=DagsterRunStatus.STARTED)
+        instance.report_run_failed(run, message="Run worker process exited unexpectedly.")
+        failure = next(
+            entry.dagster_event
+            for entry in instance.all_logs(run.run_id)
+            if entry.is_dagster_event and entry.dagster_event.event_type_value == "PIPELINE_FAILURE"
+        )
+        stored = instance.get_run_by_id(run.run_id)
+        assert stored is not None
+        sensor = definitions.get_repository_def().get_sensor_def(WORKER_LOST_SENSOR)
+        sensor(
+            build_run_status_sensor_context(
+                sensor_name=WORKER_LOST_SENSOR,
+                dagster_event=failure,
+                dagster_instance=instance,
+                dagster_run=stored,
+            ).for_run_failure()
+        )
+
+
+def test_a_run_whose_process_stopped_posts_one_alert(alerting, monkeypatch, webhook, tmp_path):
+    definitions = load_definitions(environ(alerting))
+    monkeypatch.setenv(WEBHOOK_VARIABLE, webhook.url(TOKEN_PATH))
+
+    lose_the_worker(definitions, tmp_path)
+
+    [(path, _, body)] = webhook.requests
+    assert path == TOKEN_PATH
+    assert json.loads(body) == {
+        "text": "Pipeline shop_sync failed in Environment stage at Step unknown: "
+        "the run's process stopped before the run finished",
+        "pipeline": "shop_sync",
+        "environment": "stage",
+        "step": "unknown",
+        "message": "the run's process stopped before the run finished",
+    }
+
+
+def test_a_run_whose_process_stopped_sends_nothing_with_alerts_off(alerting, webhook, tmp_path):
+    lose_the_worker(load_definitions(environ(alerting)), tmp_path)
+
+    assert webhook.requests == []
+
+
+def test_a_failing_worker_lost_alert_prints_only_its_type(
+    alerting, capfd, monkeypatch, webhook, tmp_path
+):
+    webhook.status = 500
+    monkeypatch.setenv(WEBHOOK_VARIABLE, webhook.url(TOKEN_PATH))
+
+    lose_the_worker(load_definitions(environ(alerting)), tmp_path)
+
+    err = capfd.readouterr().err
+    assert "alert could not be sent (HTTPError)" in err
+    assert "SENTINEL_TOKEN" not in err
 
 
 ACCEPTED_RECORD = "pipeline: shop_sync\ntable: orders\nchanges: [customer_id dropped]\n"

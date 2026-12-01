@@ -12,6 +12,7 @@ from pathlib import PurePosixPath
 from typing import NamedTuple
 
 from dagster import (
+    DagsterEventType,
     DagsterInstance,
     DagsterRunStatus,
     DefaultScheduleStatus,
@@ -22,6 +23,7 @@ from dagster import (
     MetadataValue,
     OpExecutionContext,
     RetryRequested,
+    RunFailureSensorContext,
     RunRequest,
     RunsFilter,
     ScheduleDefinition,
@@ -32,6 +34,7 @@ from dagster import (
     in_process_executor,
     job,
     op,
+    run_failure_sensor,
 )
 from dagster._core.storage.dagster_run import NOT_FINISHED_STATUSES
 
@@ -53,6 +56,7 @@ PIPELINE_TAG = "adops/pipeline"
 SERIAL_TAG = "adops/serial"
 SERIAL_WAREHOUSE_TYPES = frozenset({"duckdb"})
 FRESHNESS_SENSOR = "adops_freshness_check"
+WORKER_LOST_SENSOR = "adops_worker_lost_alert"
 DEFAULT_FRESHNESS_INTERVAL_SECONDS = 60
 NOTHING_TO_REPORT = "freshness checked: nothing to report"
 
@@ -80,12 +84,15 @@ def build_server_definitions(
     check_freshness: Callable[[], str | None] | None = None,
     freshness_interval_seconds: int = DEFAULT_FRESHNESS_INTERVAL_SECONDS,
     resume_points: dict[str, str | None] | None = None,
+    on_worker_lost: Callable[[str], object] | None = None,
 ) -> Definitions:
     """`run` reads any secret itself, inside the run worker; none goes into run config or tags.
 
     `warehouse_type` is the served Environment's Warehouse type; on DuckDB every job is serial.
     `release` is the Project folder `run` reads; each run is tagged RELEASE_TAG with it.
     `check_freshness`, when given, runs on every tick of a sensor the daemon starts by itself.
+    `on_worker_lost`, when given, is called with the job name of each run that failed because its
+    process stopped, which no Step could report.
     `resume_points` holds, per Dagster run id, the Step a waiting retry starts at. It lives only
     in the worker process: a crash loses it, and max_resume_run_attempts 0 then fails the run.
     """
@@ -108,11 +115,11 @@ def build_server_definitions(
         for job_def, (_, _, schedule) in zip(jobs, pipelines, strict=True)
         if schedule is not None
     ]
-    sensors = (
-        []
-        if check_freshness is None
-        else [_freshness_sensor(check_freshness, freshness_interval_seconds)]
-    )
+    sensors: list[SensorDefinition] = []
+    if check_freshness is not None:
+        sensors.append(_freshness_sensor(check_freshness, freshness_interval_seconds))
+    if on_worker_lost is not None:
+        sensors.append(_worker_lost_sensor(on_worker_lost))
     return Definitions(jobs=jobs, schedules=schedules, sensors=sensors)
 
 
@@ -131,6 +138,19 @@ def clear_stale_runs(instance: DagsterInstance, notify: Callable[[str], object])
     for pipeline in pipelines:
         notify(pipeline)
     return pipelines
+
+
+def worker_lost(instance: DagsterInstance, run_id: str, failure_message: str | None) -> bool:
+    """A failed run whose process stopped: no Step failed, and no sweep marked it.
+
+    A failing Step already alerted from inside the run, and the sweep alerts for what it marks.
+    """
+    if failure_message == STALE_RUN_FAILURE:
+        return False
+    failed_steps = instance.get_records_for_run(
+        run_id, of_type=DagsterEventType.STEP_FAILURE, limit=1
+    )
+    return not failed_steps.records
 
 
 @dataclass(frozen=True)
@@ -216,6 +236,16 @@ def _schedule(job_def: JobDefinition, schedule: Schedule, time_zone: str) -> Sch
         default_status=DefaultScheduleStatus.RUNNING,
         execution_fn=evaluate,
     )
+
+
+def _worker_lost_sensor(notify: Callable[[str], object]) -> SensorDefinition:
+    @run_failure_sensor(name=WORKER_LOST_SENSOR, default_status=DefaultSensorStatus.RUNNING)
+    def alert(context: RunFailureSensorContext) -> None:
+        run = context.dagster_run
+        if worker_lost(context.instance, run.run_id, context.failure_event.message):
+            notify(run.job_name)
+
+    return alert
 
 
 def _freshness_sensor(check: Callable[[], str | None], interval: int) -> SensorDefinition:

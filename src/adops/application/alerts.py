@@ -16,6 +16,8 @@ class FailureAlert:
 
 
 STALE_RUN_MESSAGE = "a run left running by a Server crash was marked failed"
+WORKER_LOST_STEP = "unknown"
+WORKER_LOST_MESSAGE = "the run's process stopped before the run finished"
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,11 @@ def failure_alert(result: RunResult) -> FailureAlert:
 
 def notify_failure(result: RunResult, sender: AlertSender) -> str | None:
     return _notify(failure_alert(result), sender)
+
+
+def notify_worker_lost(pipeline: str, environment: str, sender: AlertSender) -> str | None:
+    alert = FailureAlert(pipeline, environment, WORKER_LOST_STEP, WORKER_LOST_MESSAGE)
+    return _notify(alert, sender)
 
 
 def notify_stale_run(pipeline: str, environment: str, sender: AlertSender) -> str | None:

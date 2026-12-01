@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 
-from adops.application.alerts import failure_alert, notify_failure
+from adops.application.alerts import failure_alert, notify_failure, notify_worker_lost
 from adops.application.freshness_check import check_freshness
 from adops.application.ports import (
     ResolvedDuckDb,
@@ -101,6 +101,7 @@ def load_definitions(environ: Mapping[str, str]) -> Definitions:
             settings.alert_webhook_env,
         ),
         freshness_interval_seconds=interval,
+        on_worker_lost=_worker_lost_notifier(project, environment, settings.alert_webhook_env),
     )
 
 
@@ -176,6 +177,20 @@ def _on_failure(project: Path, webhook: SecretReference | None) -> Callable[[Run
             print(problem, file=sys.stderr)
 
     return report_and_alert
+
+
+def _worker_lost_notifier(
+    project: Path, environment: str, webhook: SecretReference | None
+) -> Callable[[str], None]:
+    def notify(pipeline: str) -> None:
+        url = project_env(project).get(webhook.name) if webhook else None
+        if not url:
+            return
+        problem = notify_worker_lost(pipeline, environment, WebhookAlertSender(url))
+        if problem:
+            print(problem, file=sys.stderr)
+
+    return notify
 
 
 def _freshness_checker(
