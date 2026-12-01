@@ -213,6 +213,15 @@ first_scheduled_run_after() {
     WHERE r.create_timestamp >= '$2' ORDER BY r.create_timestamp LIMIT 1"
 }
 
+# A query that starts while dbt swaps in a rebuilt table can count it as empty, so live row
+# counts are taken only between runs.
+live_counts() {
+  wait_for "$MOMENT_TIMEOUT" no_server_run_started || refuse "a Server run was still going after ${MOMENT_TIMEOUT} s"
+  table_counts compose
+}
+no_server_run_started() {
+  ! any_server_run_started
+}
 any_server_run_started() {
   [[ "$(dagster_sql "SELECT count(*) FROM runs r JOIN run_tags t ON t.run_id = r.run_id
     AND t.key = 'adops/pipeline' WHERE r.status = 'STARTED'")" -gt 0 ]]
@@ -839,12 +848,12 @@ fault_backup_under_load() {
   free_gb=$(df -Pk "$SOAK_HOME" | awk 'NR == 2 { print int($4 / 1024 / 1024) }')
   ((free_gb >= BACKUP_MIN_FREE_GB)) ||
     refuse "free disk ${free_gb} GB is below ${BACKUP_MIN_FREE_GB} GB; nothing was dumped"
-  table_counts compose >"$WORK/live-before.txt"
+  live_counts >"$WORK/live-before.txt"
   wait_for "$MOMENT_TIMEOUT" any_server_run_started || refuse "no Server run in progress"
   say "Server runs in progress; dumping without stopping the Server"
   compose exec -T dagster_meta sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' >"$WORK/dagster.dump"
   compose exec -T warehouse pg_dump -Fc -U warehouse "$WAREHOUSE_DB" >"$WORK/warehouse.dump"
-  table_counts compose >"$WORK/live-after.txt"
+  live_counts >"$WORK/live-after.txt"
   say "dumped: $(du -h "$WORK/dagster.dump" "$WORK/warehouse.dump" | awk '{ print $2 " " $1 }' | xargs)"
 
   mkdir "$WORK/restore"
@@ -871,7 +880,7 @@ fault_backup_under_load() {
     test -s "$WORK/restored-loads.txt" -a -z "$(LC_ALL=C comm -23 "$WORK/restored-loads.txt" "$WORK/live-loads.txt")"
   remove_restore
   rm -rf "$WORK/restore"
-  table_counts compose >"$WORK/live-after-restore.txt"
+  live_counts >"$WORK/live-after-restore.txt"
   say "live row counts before the dump, then after the restore check:"
   LC_ALL=C join -a 1 -a 2 -e - -o 0,1.2,2.2 <(LC_ALL=C sort "$WORK/live-before.txt") \
     <(LC_ALL=C sort "$WORK/live-after-restore.txt") |
