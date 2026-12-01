@@ -809,11 +809,14 @@ remove_restore() {
   say "removed the restored copy (compose project $RESTORE_PROJECT and its volumes)"
 }
 
+# A run deletes the fingerprints of the Steps it is about to run and saves them again as each
+# passes, so this table may hold fewer rows mid-run; only its presence is compared.
+REWRITTEN_TABLE="adops._adops_step_fingerprints"
 no_restored_row_missing() {
   local name count live
   while read -r name count; do
     live=$(awk -v t="$name" '$1 == t { print $2 }' "$WORK/live-after.txt")
-    if [[ -z "$live" || "$live" -lt "$count" ]]; then
+    if [[ -z "$live" || ("$name" != "$REWRITTEN_TABLE" && "$live" -lt "$count") ]]; then
       echo "  $name: restored $count, live ${live:-missing}"
       return 1
     fi
@@ -824,7 +827,7 @@ live_rows_kept() {
   local name count after
   while read -r name count; do
     after=$(awk -v t="$name" '$1 == t { print $2 }' "$WORK/live-after-restore.txt")
-    [[ -n "$after" && "$after" -ge "$count" ]] || return 1
+    [[ -n "$after" && ("$name" == "$REWRITTEN_TABLE" || "$after" -ge "$count") ]] || return 1
   done <"$WORK/live-before.txt"
 }
 
