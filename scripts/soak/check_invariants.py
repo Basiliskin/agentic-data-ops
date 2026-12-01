@@ -21,7 +21,7 @@ import sys
 import time
 import tomllib
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime, timedelta
@@ -614,6 +614,15 @@ def _check_cursor(verdict: Verdict, cursor: CurrentCursor, state: SoakState, now
             )
 
 
+def wait_for_late_alerts(
+    runs: list[DagsterRun], grace: timedelta, sleep: Callable[[float], None] = time.sleep
+) -> None:
+    """An alert sent by the daemon's sensor may arrive after the run ended, within `grace`."""
+    ends = [r.end for r in runs if r.status == "FAILURE" and r.end is not None]
+    if ends:
+        sleep(max(0.0, (max(ends) + grace - datetime.now(UTC)).total_seconds()))
+
+
 def read_alerts(path: Path) -> list[ReceivedAlert]:
     # The receiver makes the file on the first alert; until then every failed run has 0 alerts.
     if not path.exists():
@@ -1021,10 +1030,12 @@ def check(args: argparse.Namespace) -> list[Verdict]:
     server = load_server(args.server_dir)
     state = read_state(args.state)
     tables = read_tables(args.invariants)
-    alerts = read_alerts(args.alerts)
+    grace = timedelta(seconds=args.alert_grace)
     conn = dagster_connection(server, args.dagster_dsn)
     with conn:
         runs = dagster_runs(conn, since)
+        wait_for_late_alerts(runs, grace)
+        alerts = read_alerts(args.alerts)
         records_from = records_since(runs, since)
         # Records are read from before --since, so every run that ended in that span is needed to
         # match them, including another Pipeline's run that ended before --since.
@@ -1045,7 +1056,7 @@ def check(args: argparse.Namespace) -> list[Verdict]:
                 )
         else:
             verdicts += [check_duplicates(facts), check_cursors(facts, state, now)]
-        verdicts.append(check_alerts(server, runs, alerts, timedelta(seconds=args.alert_grace)))
+        verdicts.append(check_alerts(server, runs, alerts, grace))
         if facts is None:
             verdicts.append(
                 Verdict(
