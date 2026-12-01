@@ -489,7 +489,9 @@ and sends one alert for it. `docker compose stop` still keeps a container stoppe
 
 `adops init` copies `docker-compose.yml` once, so a Server made with an older adops does not come
 back after a reboot. Add `restart: unless-stopped` under `dagster_meta:` and under
-`dagster_daemon: &server` (and under `shop:` and `warehouse:` in a demo Project), then:
+`dagster_daemon: &server` (and under `shop:` and `warehouse:` in a demo Project). Make the same
+edit in the Project repository and merge it, or the next deploy stops with `This commit changes
+the Server config: docker-compose.yml`. Then:
 
 ```sh
 cd <your-server-folder>
