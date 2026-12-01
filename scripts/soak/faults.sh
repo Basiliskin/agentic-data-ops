@@ -781,7 +781,15 @@ table_counts() {
     table_schema, table_name), false, true, '')))[1]::text
     FROM information_schema.tables
     WHERE table_schema IN ('raw_shop', 'analytics', 'adops') AND table_type = 'BASE TABLE'
+    AND table_name NOT LIKE '%\_\_dbt\_backup' AND table_name NOT LIKE '%\_\_dbt\_tmp'
     ORDER BY table_schema, table_name"
+  local try
+  # A dbt rebuild can still drop a table between listing and counting it, so try again.
+  for try in 1 2 3; do
+    "$@" exec -T warehouse psql -v ON_ERROR_STOP=1 -qtA -U warehouse -d "$WAREHOUSE_DB" \
+      -c "$query" 2>/dev/null && return 0
+    ((try == 3)) || pause 5
+  done
   "$@" exec -T warehouse psql -v ON_ERROR_STOP=1 -qtA -U warehouse -d "$WAREHOUSE_DB" -c "$query"
 }
 
