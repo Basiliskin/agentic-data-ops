@@ -869,6 +869,10 @@ fault_backup_under_load() {
   remove_restore
   rm -rf "$WORK/restore"
   table_counts compose >"$WORK/live-after-restore.txt"
+  say "live row counts before the dump, then after the restore check:"
+  LC_ALL=C join -a 1 -a 2 -e - -o 0,1.2,2.2 <(LC_ALL=C sort "$WORK/live-before.txt") \
+    <(LC_ALL=C sort "$WORK/live-after-restore.txt") |
+    sed 's/^/  | /'
   expect "live Warehouse lost no rows" live_rows_kept
   docker compose ls --all
   expect "only the live compose project is left" \
