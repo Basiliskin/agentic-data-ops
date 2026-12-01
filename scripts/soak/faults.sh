@@ -967,8 +967,13 @@ after_reboot() {
   fi
   rearm_shutdown
   start_server
+  expect "runs the reboot cut off were marked finished" wait_for "$MOMENT_TIMEOUT" no_run_left_from "$boot"
   expect "soak units active: ${SOAK_UNITS[*]}" systemctl is-active "${SOAK_UNITS[@]}"
   return "$FAULT_CHECKS_FAILED"
+}
+# The checker must not read the runs before server-recover has marked the cut-off ones failed.
+no_run_left_from() {
+  [[ "$(dagster_sql "SELECT count(*) FROM runs WHERE status IN ('STARTING', 'STARTED') AND create_timestamp < '$1'")" == 0 ]]
 }
 
 rearm_shutdown() {
