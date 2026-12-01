@@ -392,6 +392,7 @@ def test_compose_without_a_profile_starts_only_pinned_ready_checked_postgres(
     for service in default.values():
         assert service["image"] == "postgres:17-alpine"
         assert "pg_isready" in " ".join(service["healthcheck"]["test"])
+        assert service["restart"] == "unless-stopped"
 
 
 def test_server_services_run_from_the_bind_mounted_project(project):
@@ -410,6 +411,7 @@ def test_server_services_run_from_the_bind_mounted_project(project):
             "ADOPS_PROJECT": "/project/current",
         }
         assert service["depends_on"] == {"dagster_meta": {"condition": "service_healthy"}}
+        assert service["restart"] == "unless-stopped"
     assert services["dagster_daemon"]["command"] == [
         "sh",
         "-c",

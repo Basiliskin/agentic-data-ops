@@ -186,9 +186,9 @@ Options: `--pipeline <name>` (default `shop_sync`, or `events_sync` for `source-
   `docker compose ls` should list only `server`.
 - **Reboot.** The 72-hour shutdown is set at first boot only, so `reboot-in-retry` sets it again for
   the hours left since `/var/lib/adops-soak/first-boot`, never a fresh 72 hours. Its output shows
-  `shutdown --show`. If the 72 hours have already passed, it shuts the machine down. The Server's
-  containers have no restart policy, so the Fault waits one tick first and prints a `FINDING:` line
-  saying whether the Server came back by itself, before it starts it.
+  `shutdown --show`. If the 72 hours have already passed, it shuts the machine down. The Fault
+  waits one tick first and prints a `FINDING:` line saying whether the Server came back by itself
+  (a Server made with adops older than 0.4.1 has no restart policy), before it starts it.
 - **Disk full.** Run it late, after `backup-under-load`. Before filling the disk it opens a second
   SSH session and keeps it open, because a new SSH login can fail on a full disk; the fill file is
   deleted from that session. If everything fails, `sudo rm -f /var/tmp/adops-soak-fill` on the

@@ -481,6 +481,21 @@ cd <your-server-folder>
 sudo -u <runner-user> docker compose --profile server run --rm --no-deps dagster_daemon adops drop-branch <branch>
 ```
 
+## After a reboot: the Server starts by itself
+
+The Server's containers have `restart: unless-stopped`, so Docker starts them again after the
+machine reboots or a container crashes. The daemon then marks any run the reboot cut off as failed
+and sends one alert for it. `docker compose stop` still keeps a container stopped.
+
+`adops init` copies `docker-compose.yml` once, so a Server made with an older adops does not come
+back after a reboot. Add `restart: unless-stopped` under `dagster_meta:` and under
+`dagster_daemon: &server` (and under `shop:` and `warehouse:` in a demo Project), then:
+
+```sh
+cd <your-server-folder>
+docker compose --profile server up -d
+```
+
 ## Back up the Server
 
 A Server's state lives in `.env`, `.adops/`, `server/`, `releases/`, each Warehouse and the Dagster

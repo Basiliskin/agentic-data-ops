@@ -1,6 +1,7 @@
 services:
   dagster_meta:
     image: postgres:17-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${DAGSTER_PG_DB:?set DAGSTER_PG_DB in .env}
       POSTGRES_USER: ${DAGSTER_PG_USER:?set DAGSTER_PG_USER in .env}
@@ -18,6 +19,8 @@ services:
   # Started only by `docker compose --profile server up`.
   dagster_daemon: &server
     profiles: [server]
+    # Back after a reboot or crash; `docker compose stop` still keeps it stopped.
+    restart: unless-stopped
     build: .
     network_mode: host
     env_file: .env
