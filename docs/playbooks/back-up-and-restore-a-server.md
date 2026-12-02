@@ -198,3 +198,58 @@ value: set WAREHOUSE_PORT in .env`. Restore step 1 now puts `.env` back first.
 
 Not tried: a DuckDB Warehouse Server, a Warehouse on another machine, and restoring only part of the
 state (for example the Warehouse without the Dagster database).
+
+## Recorded trial 2026-12-01: backup while runs are in progress
+
+Tried on 2026-12-01 18:21–18:35 UTC during the horizon-25 soak, on an AWS `m7i-flex.large` machine
+(Ubuntu 24.04, 2 cores, 8 GB, 19 GB root disk, made by `scripts/trial-ec2.sh`). It ran a stage
+Server on a **Postgres Warehouse** with two Pipelines, `events_sync` every 7 minutes and
+`shop_sync` every 10 minutes, a writer adding Source rows every minute, and an image built from an
+adops `0.4.1.dev3` wheel (commit `b88c6ef`). The Fault Script ran it as
+`scripts/soak/faults.sh backup-under-load`.
+
+**Back up step 1, stopping the Server, was skipped on purpose.** The trial asks whether a backup
+taken while runs go on can still be restored, so the script waited until a Server run was in
+progress, then dumped with the same commands as step 2: `pg_dump -Fc` of the Dagster database
+(320 KB) and of `warehouse_stage` (32 MB). It did not take step 3's tar, because on a Postgres
+Warehouse dlt state comes back from the Warehouse. The two dumps are separate commands, so they
+are not one snapshot taken at a single moment.
+
+**How the restore was kept away from the live Server.** The dumps were restored into a temporary
+folder holding a copy of `docker-compose.yml` and a `.env` with `SHOP_PORT`, `WAREHOUSE_PORT` and
+`DAGSTER_PG_PORT` raised by 100. That folder was started as a separate compose project,
+`adops-soak-restore`, so it had its own containers and volumes. `pg_restore --clean --if-exists
+--no-owner` loaded each dump. After the counts were compared, `down -v` removed the copy, and
+`docker compose ls --all` listed only the live project, `server`. The check compares databases
+only: no Server was started from the restored copy.
+
+What was observed (the comparison of `soak-evidence/horizon-25/09-backup-under-load.rerun-1821.txt`):
+
+| Table | Live, before the dump | Restored copy | Live, after the check |
+|---|---|---|---|
+| `adops._adops_load_history` | 571 | 571 | 573 |
+| `adops._adops_step_fingerprints` | 5 | 4 | 5 |
+| `adops._adops_schema_snapshots` | 3 | 3 | 3 |
+| `adops._adops_deploy_state` | 1 | 1 | 1 |
+| `raw_shop.orders` | 907,625 | 907,625 | 907,625 |
+| `raw_shop.events` | 7,585 | 7,650 | 7,650 |
+| `raw_shop._dlt_pipeline_state` | 199 | 200 | 200 |
+| `raw_shop._dlt_loads` | 280 | 281 | 281 |
+| `analytics.customer_stats` | 20 | 20 | 20 |
+
+All 571 Load Records in the restored copy were also present live. No restored table had more rows
+than the live one read just after the dump; the rows the restored copy has over "before" were
+written by the run in progress while the dumps were taken. `_adops_step_fingerprints`
+is compared by presence only, because a run deletes the fingerprints of the Steps it is about to
+run and saves them again as each Step passes. The live Warehouse lost no rows, and the Invariant
+Checker passed all five Invariants afterwards. The next ticks succeeded: `shop_sync` at 18:30:14
+and `events_sync` at 18:35:09 UTC.
+
+Three earlier attempts failed in the soak harness, not in the backup: counting dbt's temporary
+`__dbt_backup` tables, comparing fingerprints by row count, and reading a table while dbt swapped
+in a rebuilt one (Postgres returned 0 rows). Each was fixed in `scripts/soak/faults.sh` (commits
+`8c9d22b`, `f68cad0`, `80fca30`), and the rerun above passed.
+
+Not tried: starting a Server from a backup taken under load, a DuckDB Warehouse backup under load
+(the tar of a DuckDB file during a run can be unreadable, which is why step 1 stays), and restoring
+over the live Server.

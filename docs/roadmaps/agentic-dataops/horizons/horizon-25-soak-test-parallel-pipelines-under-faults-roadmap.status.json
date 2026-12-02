@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-25-soak-test-parallel-pipelines-under-faults-roadmap.json",
   "roadmapTask": "soak test of the parallel-Pipelines build with injected faults",
   "createdAt": "2026-11-30T12:54:30Z",
-  "updatedAt": "2026-12-02T06:29:01Z",
+  "updatedAt": "2026-12-02T07:26:28Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -357,8 +357,58 @@
     },
     {
       "phaseId": "write-trial-record",
-      "status": "not-started",
-      "attempts": 0
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-02T06:38:52Z",
+      "baseRef": "4e00281d65d62dc1554c48c56cea6001d22464d4",
+      "baseDirty": false,
+      "notes": "Changed: docs/playbooks/promotion.md (dated Soak Trial row in Recorded trials; 'What the 2026-12-01 soak answered' with 12 answers + 3 big-bug briefs), docs/playbooks/back-up-and-restore-a-server.md (Recorded trial 2026-12-01 backup under load), docs/roadmaps/agentic-dataops/discoveries.md (3 lines). DuckDB session: switch 17-duckdb-switch.txt (big bug: Warehouse switch in place keeps dlt state; worked around by moving .adops/dlt/stage + duckdb file aside), Fault 18-duckdb-deploy-while-running.txt (waited 143 s, held run SUCCESS, next tick on ce398a9; checker 3 NOT CHECKED) + .recheck.txt (5 PASS). Identifier checks 19-record-identifier-check.txt. Teardown 20-teardown.txt + 20b-teardown-recheck.txt: no adops-trial resources left. Compensation not needed (machine stayed healthy; teardown clean). Graded first pass, all 5 dimensions pass (9,9,9,10,9); grader wording notes then fixed in promotion.md (switch deploy run failure, Project-release shas labelled, kill-worker checker rerun), greps rerun.",
+      "unplannedFiles": [
+        "docs/roadmaps/agentic-dataops/discoveries.md"
+      ],
+      "completedAt": "2026-12-02T07:26:28Z",
+      "gradeResult": {
+        "phaseId": "write-trial-record",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "duckdb-deploy-while-running-evidenced",
+            "score": 9,
+            "pass": true,
+            "evidence": "18-duckdb-deploy-while-running.txt: lock held by 25d9b7b4 from 06:50:06, deploy waited and exited 0 after 143 s, held run SUCCESS, next tick bc2d9d27 on ce398a9; first checker 3 NOT CHECKED, .recheck.txt 5 PASS and the record says so; Postgres warehouse stopped (17-duckdb-switch.txt)."
+          },
+          {
+            "dimensionId": "record-matches-evidence",
+            "score": 9,
+            "pass": true,
+            "evidence": "Fault verdicts, run counts (96.8%/95.1%), resource figures (peak 2650 MB, disk 18752 MB, quiet-window rates), TransformBusyError 0 / _dlt_ race 0 match 11/12/12b/13; 12 answers each cite evidence; all adops shas resolve. Grader gaps (switch deploy run failure, trial-repo release shas unlabelled, kill-worker intermediate checker fail) fixed in wording afterwards."
+          },
+          {
+            "dimensionId": "backup-recorded-trial-consistent",
+            "score": 9,
+            "pass": true,
+            "evidence": "New dated 'Recorded trial 2026-12-01' entry; stop step skipped on purpose; all 27 table cells equal 09-backup-under-load.rerun-1821.txt; isolation (adops-soak-restore, ports +100, down -v) matches faults.sh 812/862/866. Table shows 9 of 16 restored tables."
+          },
+          {
+            "dimensionId": "teardown-clean",
+            "score": 10,
+            "pass": true,
+            "evidence": "20-teardown.txt raw down output ends 'No adops-trial resources are left.'; record states it. Beyond 9: an independent second down run (20b-teardown-recheck.txt) is saved with the same empty report."
+          },
+          {
+            "dimensionId": "record-free-of-identifiers",
+            "score": 9,
+            "pass": true,
+            "evidence": "Hostname, dotted-quad, 12-digit and region greps empty; .env check on the machine: 0 secret matches, 2 'dagster' service-name hits (19-record-identifier-check.txt). Final small edits post-date the .env check; greps rerun after them."
+          }
+        ]
+      },
+      "gateRun": [
+        "uv run ruff check: pass",
+        "ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov --cov-fail-under=100: pass",
+        "e2e (g3): not run, no tests/e2e or src change",
+        "identifier greps on both docs: empty (19-record-identifier-check.txt)"
+      ]
     }
   ]
 }

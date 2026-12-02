@@ -450,3 +450,6 @@
 - 2026-12-01 | horizon 25 | A Postgres query that starts while dbt swaps in a rebuilt table can read it as empty (snapshot predates the commit); the soak backup check counts live rows only between runs.
 - 2026-12-02 | horizon 25 | Server containers used json-file logs with no max-size, so logs grew forever (+0.2-0.3 MB/h each on the soak). c63b367 rotates them (3 x 10 MB) via an x-logging anchor in both compose templates.
 - 2026-12-02 | horizon 25 | Dagster never expires run event logs, compute logs or schedule ticks (skipped sensor ticks purge after 7 days): ~5-6 GB/yr metadata at soak rates. Needs an adops retention feature; written up, not fixed.
+- 2026-12-02 | horizon 25 | Switching an Environment's Warehouse postgres->duckdb in place keeps .adops/dlt/<env>; dlt then skipped creating raw_shop.orders and stored the schema hash, so shop_sync kept failing. Big, written up.
+- 2026-12-02 | horizon 25 | On a DuckDB Server the soak checker often reports NOT CHECKED right after a Fault (ticks hold the file lock); rerun it between ticks to get a verdict.
+- 2026-12-02 | horizon 25 | ssh host 'bash -s' <<EOF with docker compose run -T inside eats the rest of the script from stdin; wrap the script in { } or give each run </dev/null.
