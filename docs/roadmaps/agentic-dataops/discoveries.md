@@ -178,3 +178,4 @@
 - 2026-12-02 | horizon 26 | guard g4: templates ship in the wheel | Only existing template files would change (.env.example in demo and plain). templates/server/dagster.yaml must NOT change per the success — see horizon-26 roadmap.md
 - 2026-12-02 | horizon 26 | guard (missing from file): no secret or driver text in output, alerts or Dagster storage | This is an enforced convention, not a CI gate. Every adapter maps driver errors to type-only — see horizon-26 roadmap.md
 - 2026-12-02 | horizon 26 | guard (missing from file): domain glossary for new terms | GLOSSARY.md at the repo root defines bolded domain terms such as Warehouse lock (155) and Stale Alert (182). It has no entry — see horizon-26 roadmap.md
+- 2026-12-02 | horizon 26 | e2e: to keep a run STARTED on either Warehouse, lock the shop source table (ACCESS EXCLUSIVE) and pause the Schedule first; Dagster stores RUN_FAILURE events as PIPELINE_FAILURE in event_logs

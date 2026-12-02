@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-26-run-liveness-dagster-retention-warehouse-switch-roadmap.json",
   "roadmapTask": "Fix the three big bugs the horizon-25 soak found: a killed adops backfill/run left STARTED (needs a run liveness signal + alert), no retention for Dagster run history and run logs, and switching an Environment's Warehouse in place keeping stale dlt state",
   "createdAt": "2026-12-02T07:50:51Z",
-  "updatedAt": "2026-12-02T08:47:36Z",
+  "updatedAt": "2026-12-02T09:36:47Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -135,13 +135,61 @@
     },
     {
       "phaseId": "kill-cli-run-e2e",
-      "status": "awaiting-verification",
+      "status": "done",
       "attempts": 1,
       "startedAt": "2026-12-02T08:40:37Z",
       "baseRef": "904439a210feca9a9cc001afb5df853c96d3239c",
       "baseDirty": true,
       "notes": "already dirty at start: GLOSSARY.md docs/playbooks/run-stage-and-prod-on-a-mac.md docs/roadmaps/agentic-dataops/archive/next-horizon-brief-horizon-25.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md src/adops/application/alerts.py src/adops/infrastructure/dagster_orchestrator.py src/adops/infrastructure/dagster_server.py src/adops/interface/recover_command.py src/adops/interface/server.py tests/unit/application/test_alerts.py tests/unit/infrastructure/test_dagster_orchestrator.py tests/unit/infrastructure/test_dagster_server.py tests/unit/infrastructure/test_webhook_alerts.py tests/unit/interface/test_recover_command.py tests/unit/interface/test_server.py docs/roadmaps/agentic-dataops/archive/discoveries-through-horizon-21.md docs/roadmaps/agentic-dataops/horizons/horizon-26-run-liveness-dagster-retention-warehouse-switch-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-26-run-liveness-dagster-retention-warehouse-switch-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-26-run-liveness-dagster-retention-warehouse-switch-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-26-run-liveness-dagster-retention-warehouse-switch-roadmap.status.last_good.json src/adops/infrastructure/run_liveness.py tests/unit/infrastructure/test_run_liveness.py  | changed: tests/e2e/test_server.py. Adds test_killed_cli_backfill_fails_alerts_once_and_frees_the_schedule (both Server kinds): fast_dead_run_check fixture sets ADOPS_DEAD_RUN_CHECK_SECONDS=10; stops the schedule (existing set_schedule) and waits for the Pipeline to go idle, so no scheduled run grabs the Pipeline Lock first; holds ACCESS EXCLUSIVE on the shop source orders table (works on DuckDB too, instead of the dbt Lock) so the backfill stays STARTED; starts the schedule again, asserts the run is STARTED with adops/liveness and its container running, docker kills it, then asserts FAILURE with the DEAD_RUN_FAILURE event (sensor, not sweep), an unchanged daemon StartedAt, exactly one secret-free alert after 2 more sensor intervals, and a scheduled SUCCESS created after the kill with no liveness tag. Local: postgres 47s, duckdb 46s case time; ~96s per kind incl. fixture. First local run failed only on its own event-type query (RUN_FAILURE is stored as PIPELINE_FAILURE), fixed.",
-      "unplannedFiles": []
+      "unplannedFiles": [],
+      "gateRun": [
+        "uv run ruff check: pass",
+        "uv run pytest tests/unit --cov (ADOPS_TEST_POSTGRES_DSN): pass, 100%",
+        "local e2e -k \"test_demo_sync or (test_server and duckdb)\": pass, 800s",
+        "local e2e -k \"test_server and postgres\": pass, 782s",
+        "CI run 46850020595 (draft PR #1): unit success; e2e Server on Postgres success 13m48s; e2e sync and Server on DuckDB success 14m44s"
+      ],
+      "failures": [
+        {
+          "kind": "gate",
+          "at": "2026-12-02",
+          "gate": "uv run pytest tests/e2e -m e2e -k \"killed and postgres\"",
+          "detail": "assert marked_dead_by_sensor(env, run_id) -> False",
+          "resolvedBy": "gate-fix",
+          "resolution": "event_logs stores RUN_FAILURE as PIPELINE_FAILURE; query uses DagsterEventType.RUN_FAILURE.value"
+        }
+      ],
+      "completedAt": "2026-12-02T09:36:47Z",
+      "gradeResult": {
+        "phaseId": "kill-cli-run-e2e",
+        "dimensionScores": [
+          {
+            "dimensionId": "real-kill-of-a-live-locked-run",
+            "score": 9,
+            "pass": true,
+            "evidence": "All criteria met; run_id from liveness-tagged STARTED poll; STARTED+Running asserted before kill; daemon StartedAt unchanged; same run_id FAILURE; DEAD_RUN_FAILURE event ties it to the sensor; no restart. Not 10: liveness tag checked in the poll, not again at the kill."
+          },
+          {
+            "dimensionId": "single-alert-and-fresh-scheduled-success",
+            "score": 8,
+            "pass": true,
+            "evidence": "Waits 2x interval + poll then [body] unpack; pipeline/environment asserted; no 127.0.0.1/Traceback/passwords; next SUCCESS ignores pre-kill scheduled runs, created after kill, no liveness tag. took Ns not visible in CI log (no -s)."
+          },
+          {
+            "dimensionId": "isolation-and-cleanup",
+            "score": 9,
+            "pass": true,
+            "evidence": "uuid container name; docker rm -f in finally; source lock in ExitStack released on failure; function-scoped server fixture. Empty docker ps reported locally only."
+          },
+          {
+            "dimensionId": "both-jobs-within-budget",
+            "score": 9,
+            "pass": true,
+            "evidence": "CI run 46850020595 at HEAD: Postgres 13m48s, DuckDB 14m44s, both success under 18 min; test runs in both selects. Not 10: case duration not in CI log."
+          }
+        ],
+        "overallPass": true
+      }
     },
     {
       "phaseId": "history-purge",
