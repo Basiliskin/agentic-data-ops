@@ -150,6 +150,35 @@ If you want separate run history per Environment, give each Environment its own 
 create a second database in the `dagster_meta` container and change `DAGSTER_PG_DB` in `.env` when
 you switch. adops does not set this up for you.
 
+## Move a Server to another Warehouse
+
+To point stage or prod at another Warehouse (another Postgres host or database, or Postgres to
+DuckDB), edit that Environment's `warehouse:` block in `adops.yaml` and deploy it as usual. Changing
+only `user:` or `password_env:` is not a move.
+
+On the next run of that Environment, adops sees that its dlt State Folder `.adops/dlt/<env>`
+belongs to the old Warehouse. It renames the folder to `.adops/dlt/<env>.moved-<UTC time>`, prints
+one line, and starts dlt state afresh:
+
+```text
+Warehouse changed for stage: old dlt state kept at .adops/dlt/stage.moved-20261202T103000123456Z; starting fresh
+```
+
+Without this, dlt would keep the old Warehouse's Incremental cursors and the new Warehouse would
+miss rows and tables. A Branch's folder (`.adops/dlt/br_<branch>`) follows stage's Warehouse the
+same way.
+
+Expect the first runs after the move to do more work:
+
+- Every Incremental table loads again from the start, because its cursor starts afresh.
+- The next deploy run reruns every Step, because the change to `adops.yaml` changes the Settings
+  Marker.
+
+adops never deletes the moved-aside folder. It holds the old Warehouse's dlt state, so you can move
+back by stopping the Server, renaming `.adops/dlt/<env>.moved-<UTC time>` back to `.adops/dlt/<env>`
+and restoring the old `warehouse:` block. Once you are sure you will not go back, delete the
+`.moved-` folder by hand.
+
 ## Back up and restore
 
 To keep this Server's run history, Load Records, Step Fingerprints and Incremental state through a
@@ -209,6 +238,35 @@ Things to know:
   (`adops._adops_freshness_state`), so stage and prod never share it.
 - Each stage and prod run also writes Load Records (start and finish time, outcome and rows loaded
   per Step and table) to `adops._adops_load_history` in that Environment's Warehouse.
+
+## Dead run alerts
+
+A run you start by hand (`docker compose run --rm adops run ...` or `adops backfill`) holds a Run
+Liveness Lock in the Server's Dagster database while its process lives. If that process is killed,
+the Server's `adops_dead_run_check` sensor marks the run failed, so the Pipeline's Schedule runs
+again, and the alert webhook gets one message:
+
+```text
+Pipeline shop_sync in Environment stage: a run whose process stopped was marked failed
+```
+
+The Environment is the one the run was started for. The sensor checks every 60 seconds; to change
+that, set `ADOPS_DEAD_RUN_CHECK_SECONDS` in `.env` (a whole number of seconds, 1 or more) and
+restart the Server. `adops server-recover` also leaves such a run alone while its process still
+holds the lock.
+
+## Run history retention
+
+The Server keeps 30 days of Dagster run history. Every hour its `adops_history_purge` sensor
+deletes runs that finished more than 30 days ago, with their event logs and their Step output in
+`.adops/dagster/compute_logs`, and the Schedule ticks older than that. A run is as old as its end,
+so a backfill that started 40 days ago and finished yesterday is kept. A run still queued or
+running is never deleted. Each hour deletes at most 200 runs, so a first purge of a long history
+spreads over several hours. The purge starts no Dagster run.
+
+To keep more or less, set `ADOPS_RUN_HISTORY_DAYS` in `.env` (a whole number of days, 1 or more)
+and restart the Server. Deleted runs come back only from a Server backup. The Warehouse is not
+touched: Load Records, Step Fingerprints and Incremental state stay.
 
 ## Telemetry (OpenTelemetry and Grafana)
 

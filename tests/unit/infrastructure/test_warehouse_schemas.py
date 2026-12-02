@@ -4,6 +4,7 @@ from multiprocessing.queues import Queue
 from multiprocessing.synchronize import Barrier
 from pathlib import Path
 
+import dlt
 import duckdb
 import pytest
 
@@ -24,6 +25,7 @@ from adops.infrastructure import (
     load_history_store,
     schema_snapshot_store,
     step_fingerprint_store,
+    warehouse_schemas,
 )
 from adops.infrastructure.deploy_state_store import DEPLOY_STATE_TABLE, WarehouseDeployStateStore
 from adops.infrastructure.dlt_sync import warehouse_destination
@@ -51,6 +53,7 @@ from adops.infrastructure.warehouse_schemas import (
 )
 
 SENTINEL_PASSWORD = "s3cr3t-drop-branch-sentinel"
+STAGE_IDENTITY = "a" * 64
 
 STAGE_SCHEMAS = {"raw_shop", "raw_shop_staging", "analytics", "adops"}
 NEIGHBOURS = {
@@ -98,7 +101,7 @@ class Warehouses:
         return self.warehouse.connection
 
     def admin(self) -> WarehouseSchemaAdmin:
-        return WarehouseSchemaAdmin(self.project, self.kind)
+        return WarehouseSchemaAdmin(self.project, self.kind, STAGE_IDENTITY)
 
     def create(self, schemas: set[str]) -> None:
         statements = []
@@ -217,7 +220,7 @@ def test_the_admin_leaves_the_branchs_state_folder_alone(warehouses):
 def test_the_duckdb_file_is_released_after_a_drop(tmp_path):
     warehouse = DuckDbWarehouse(tmp_path)
     warehouse.execute("CREATE SCHEMA br_feat__analytics")
-    admin = WarehouseSchemaAdmin(tmp_path, "duckdb")
+    admin = WarehouseSchemaAdmin(tmp_path, "duckdb", STAGE_IDENTITY)
 
     admin.list_schemas(warehouse.connection)
     admin.drop(warehouse.connection, "br_feat__analytics")
@@ -247,7 +250,7 @@ def call(admin: WarehouseSchemaAdmin, method: str, warehouse) -> None:
 @pytest.mark.parametrize("method", ["list", "drop"])
 def test_an_unreachable_postgres_raises_warehouse_unreachable_without_driver_text(tmp_path, method):
     with pytest.raises(WarehouseUnreachable) as raised:
-        call(WarehouseSchemaAdmin(tmp_path, "postgres"), method, UNREACHABLE)
+        call(WarehouseSchemaAdmin(tmp_path, "postgres", STAGE_IDENTITY), method, UNREACHABLE)
 
     assert_holds_no_driver_text(raised.value)
 
@@ -263,7 +266,7 @@ def test_a_duckdb_file_locked_by_another_process_is_unreachable(
         duckdb_held_by_another_process(warehouse.path),
         pytest.raises(WarehouseUnreachable) as raised,
     ):
-        call(WarehouseSchemaAdmin(tmp_path, "duckdb"), method, warehouse.connection)
+        call(WarehouseSchemaAdmin(tmp_path, "duckdb", STAGE_IDENTITY), method, warehouse.connection)
 
     assert_holds_no_driver_text(raised.value)
     assert "br_feat__analytics" in warehouse.schemas()
@@ -281,7 +284,8 @@ def test_a_failing_statement_raises_warehouse_unreachable_without_driver_text(
     monkeypatch.setattr("adops.infrastructure.warehouse_schemas._drop_schema", failing_statement)
 
     with pytest.raises(WarehouseUnreachable) as raised:
-        WarehouseSchemaAdmin(tmp_path, "duckdb").drop(warehouse.connection, "analytics")
+        admin = WarehouseSchemaAdmin(tmp_path, "duckdb", STAGE_IDENTITY)
+        admin.drop(warehouse.connection, "analytics")
 
     assert_holds_no_driver_text(raised.value)
 
@@ -327,7 +331,7 @@ def test_a_name_that_is_not_a_branch_environment_deletes_nothing(tmp_path, name)
 
 
 def test_the_adapters_satisfy_the_ports(tmp_path):
-    assert isinstance(WarehouseSchemaAdmin(tmp_path, "duckdb"), WarehouseSchemas)
+    assert isinstance(WarehouseSchemaAdmin(tmp_path, "duckdb", STAGE_IDENTITY), WarehouseSchemas)
     assert isinstance(LocalBranchState(tmp_path), BranchState)
 
 
@@ -508,3 +512,34 @@ def duckdb_client(project: Path):
 def postgres_client(warehouse):
     destination = warehouse_destination("postgres", warehouse.connection, Path("."))
     return scratch_client("adops_test", destination, "adops", environment="stage")
+
+
+def test_the_schemas_pipeline_checks_stages_identity_before_dlt_builds_it(tmp_path, monkeypatch):
+    events: list[tuple] = []
+    monkeypatch.setattr(
+        warehouse_schemas,
+        "ensure_warehouse_identity",
+        lambda state_dir, identity: events.append(("check", state_dir, identity)),
+    )
+    real_pipeline = dlt.pipeline
+
+    def recording_pipeline(*args, **kwargs):
+        events.append(("pipeline", kwargs["pipelines_dir"]))
+        return real_pipeline(*args, **kwargs)
+
+    monkeypatch.setattr(warehouse_schemas.dlt, "pipeline", recording_pipeline)
+    warehouse = DuckDbWarehouse(tmp_path)
+
+    WarehouseSchemaAdmin(tmp_path, "duckdb", STAGE_IDENTITY).list_schemas(warehouse.connection)
+
+    state = tmp_path / ".adops" / "dlt" / "stage"
+    assert events == [("check", state, STAGE_IDENTITY), ("pipeline", str(state))]
+
+
+def test_the_schemas_pipeline_moves_a_stage_folder_of_another_warehouse_aside(tmp_path):
+    warehouse = DuckDbWarehouse(tmp_path)
+    WarehouseSchemaAdmin(tmp_path, "duckdb", "1" * 64).list_schemas(warehouse.connection)
+
+    WarehouseSchemaAdmin(tmp_path, "duckdb", STAGE_IDENTITY).list_schemas(warehouse.connection)
+
+    assert len(list((tmp_path / ".adops" / "dlt").glob("stage.moved-*"))) == 1

@@ -1,6 +1,7 @@
 import ast
 import os
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -34,6 +35,13 @@ from adops.infrastructure.dagster_orchestrator import (
     compile_job,
 )
 from adops.infrastructure.dagster_server import RELEASE_TAG
+from adops.infrastructure.run_liveness import (
+    ENVIRONMENT_TAG,
+    LIVENESS_HELD,
+    LIVENESS_TAG,
+    hold_liveness_lock,
+    probe_dead,
+)
 
 SOURCE_PASSWORD = "s3cr3t-dagster-source-sentinel"
 WAREHOUSE_PASSWORD = "s3cr3t-dagster-warehouse-sentinel"
@@ -633,3 +641,129 @@ def test_load_records_are_timed_the_same_under_dagster_and_in_order():
         ("orders", "orders"),
         ("orders", "order_items"),
     ]
+
+
+LIVENESS_SECRET = "s3cr3t-liveness-orchestrator-sentinel"
+UNREACHABLE_HOST = "liveness-host.invalid"
+UNREACHABLE_DSN = f"postgresql://liveness_user:{LIVENESS_SECRET}@{UNREACHABLE_HOST}:1/liveness_db"
+
+
+@pytest.fixture
+def postgres_dagster(postgres_warehouse, dagster_home: Path) -> str:
+    """Dagster run storage in the test Postgres, as on a Server."""
+    db = postgres_warehouse.connection
+    (dagster_home / "dagster.yaml").write_text(
+        "storage:\n  postgres:\n    postgres_db:\n"
+        f"      username: {db.user}\n      password: {db.password}\n"
+        f"      hostname: {db.host}\n      port: {db.port}\n      db_name: {db.database}\n"
+    )
+    return postgres_warehouse.dsn
+
+
+@pytest.fixture
+def run_ids(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    made: list[str] = []
+    real = dagster_orchestrator.make_new_run_id
+
+    def spy() -> str:
+        made.append(real())
+        return made[-1]
+
+    monkeypatch.setattr(dagster_orchestrator, "make_new_run_id", spy)
+    return made
+
+
+@dataclass(frozen=True)
+class ProbingTask:
+    """A Step that, while the run is going, asks whether the run reads as dead."""
+
+    dsn: str
+    run_ids: list[str]
+    seen: list[bool] = field(default_factory=list)
+    name: str = "probe"
+
+    def __call__(self, sync: object) -> StepOutcome:
+        with probe_dead(self.dsn, self.run_ids[-1]) as dead:
+            self.seen.append(dead)
+        return StepOutcome((), {})
+
+
+def stored_run(run_id: str):
+    with DagsterInstance.get() as instance:
+        stored = instance.get_run_by_id(run_id)
+    assert stored is not None
+    return stored
+
+
+def test_a_run_holds_its_liveness_lock_from_start_until_it_is_finished(
+    postgres_dagster: str, run_ids: list[str]
+):
+    task = ProbingTask(postgres_dagster, run_ids)
+    statuses_at_release: list[DagsterRunStatus] = []
+
+    @contextmanager
+    def lock_then_report(dsn: str, run_id: str) -> Iterator[None]:
+        with hold_liveness_lock(dsn, run_id):
+            yield
+            statuses_at_release.append(stored_run(run_id).status)
+
+    result = DagsterOrchestrator(RELEASE, lock_then_report).execute(
+        RunPlan("shop", "stage", (task,)), RecordingSync()
+    )
+
+    (run_id,) = run_ids
+    assert result.succeeded
+    assert task.seen == [False]
+    assert statuses_at_release == [DagsterRunStatus.SUCCESS]
+    with probe_dead(postgres_dagster, run_id) as dead:
+        assert dead is True
+    stored = stored_run(run_id)
+    assert stored.run_id == run_id
+    assert stored.tags[LIVENESS_TAG] == LIVENESS_HELD
+    assert stored.tags[ENVIRONMENT_TAG] == "stage"
+    assert stored.tags[RELEASE_TAG] == str(RELEASE)
+
+
+def test_the_environment_tag_is_the_runs_environment_not_the_servers(
+    postgres_dagster: str, run_ids: list[str], monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("ADOPS_ENVIRONMENT", "prod")
+
+    run(RecordingSync())
+
+    stored = stored_run(run_ids[-1])
+    assert stored.tags[ENVIRONMENT_TAG] == "dev"
+    assert stored.tags[LIVENESS_TAG] == LIVENESS_HELD
+
+
+def test_without_postgres_run_storage_the_run_takes_no_liveness_lock():
+    opened: list[str] = []
+
+    def never(dsn: str, run_id: str):
+        opened.append(run_id)
+        raise AssertionError("a liveness lock was opened")
+
+    result = run(RecordingSync(), DagsterOrchestrator(RELEASE, never))
+
+    stored = stored_run(only_run_id())
+    assert result.succeeded
+    assert opened == []
+    assert LIVENESS_TAG not in stored.tags
+    assert stored.tags[ENVIRONMENT_TAG] == "dev"
+
+
+def test_an_unreachable_liveness_database_runs_untagged_and_prints_nothing_secret(
+    postgres_dagster: str, run_ids: list[str], capfd: pytest.CaptureFixture[str]
+):
+    def unreachable(dsn: str, run_id: str):
+        return hold_liveness_lock(UNREACHABLE_DSN, run_id)
+
+    result = run(RecordingSync(), DagsterOrchestrator(RELEASE, unreachable))
+
+    stored = stored_run(run_ids[-1])
+    assert result.succeeded
+    assert LIVENESS_TAG not in stored.tags
+    output = "".join(capfd.readouterr())
+    for detail in (LIVENESS_SECRET, UNREACHABLE_HOST, "postgresql://"):
+        assert detail not in output
+        assert detail not in str(stored.tags)

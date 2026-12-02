@@ -192,3 +192,12 @@
 - 2026-11-30 | horizon 25 | A scheduled run that ends FAILURE with no alert (e.g. kill -9 of the worker) is a bug, not a checker exemption — user-confirmed assumption
 - 2026-11-30 | horizon 25 | Raw soak evidence lives in git-ignored soak-evidence/; only hand-checked results go into docs/playbooks — because raw outputs may hold hostnames, IPs or .env values
 - 2026-12-01 | horizon 25 | User chose a ~24 h Postgres soak (wrap-up ~2026-12-02 05:00 UTC) over ~48 h, to keep Trial Machine time for the DuckDB session; phase 4 amended, duration dimension to be overridden if it fails.
+- 2026-12-02 | horizon 26 | Horizon 26 fixes all three h25 soak bugs in 6 phases (2 per bug), over the 5-phase soft target — user choice
+- 2026-12-02 | horizon 26 | A CLI run on a Postgres-backed Dagster instance holds a Run Liveness Lock (session advisory lock in the Dagster metadata Postgres, keyed by its pre-generated run id) for the whole run — see horizon-26 roadmap.md
+- 2026-12-02 | horizon 26 | A Dead Run Sensor marks a STARTED adops/liveness-tagged run whose lock is free FAILURE and sends one name-only alert with its own wording; ADOPS_DEAD_RUN_CHECK_SECONDS (default 60, .env) — user choice
+- 2026-12-02 | horizon 26 | server-recover skips adops/liveness-tagged runs whose Run Liveness Lock is still held; untagged STARTED runs are still failed as in h12
+- 2026-12-02 | horizon 26 | Dagster run history retention = ADOPS_RUN_HISTORY_DAYS in .env (default 30), outside adops.yaml and the Settings Marker — user choice
+- 2026-12-02 | horizon 26 | History Purge is an hourly Server sensor (no Dagster run, max 200 runs per tick) deleting finished runs by end_time with their event logs, compute logs and schedule ticks; server/dagster.yaml unchanged
+- 2026-12-02 | horizon 26 | On a Warehouse Switch adops moves .adops/dlt/<env> aside to <env>.moved-<UTC ts> (kept, never auto-deleted), prints one line and starts dlt state fresh; an unstamped folder is adopted — user choice
+- 2026-12-02 | horizon 26 | Warehouse Identity = sha256 of the Warehouse block without user/password_env; DuckDB paths hashed as written (not resolved), so a new release does not change it
+- 2026-12-02 | horizon 26 | Proof for h26 is unit tests plus two e2e cases, no new AWS soak; if the DuckDB e2e job lacks time, unit tests + the Postgres kill e2e suffice for DuckDB — user-confirmed assumption

@@ -4,6 +4,7 @@ import socket
 import pytest
 
 from adops.application.alerts import (
+    DEAD_RUN_MESSAGE,
     Alert,
     FailureAlert,
     StaleRunAlert,
@@ -109,6 +110,21 @@ def test_a_stale_run_alert_posts_names_and_the_fixed_message_only(webhook):
         "message": "a run left running by a Server crash was marked failed",
     }
     assert all("http" not in value and "SENTINEL" not in value for value in sent.values())
+
+
+def test_a_dead_run_alert_posts_names_and_its_own_fixed_message_only(webhook):
+    WebhookAlertSender(webhook.url(TOKEN_PATH)).send(
+        StaleRunAlert("shop_sync", "stage", DEAD_RUN_MESSAGE)
+    )
+
+    [(_, _, body)] = webhook.requests
+    assert json.loads(body) == {
+        "text": "Pipeline shop_sync in Environment stage: "
+        "a run whose process stopped was marked failed",
+        "pipeline": "shop_sync",
+        "environment": "stage",
+        "message": "a run whose process stopped was marked failed",
+    }
 
 
 def test_an_unreachable_webhook_for_a_stale_run_is_reported_without_the_url():

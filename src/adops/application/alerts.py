@@ -16,6 +16,7 @@ class FailureAlert:
 
 
 STALE_RUN_MESSAGE = "a run left running by a Server crash was marked failed"
+DEAD_RUN_MESSAGE = "a run whose process stopped was marked failed"
 WORKER_LOST_STEP = "unknown"
 WORKER_LOST_MESSAGE = "the run's process stopped before the run finished"
 
@@ -79,6 +80,10 @@ def notify_worker_lost(pipeline: str, environment: str, sender: AlertSender) -> 
 
 def notify_stale_run(pipeline: str, environment: str, sender: AlertSender) -> str | None:
     return _notify(StaleRunAlert(pipeline, environment), sender)
+
+
+def notify_dead_run(pipeline: str, environment: str, sender: AlertSender) -> str | None:
+    return _notify(StaleRunAlert(pipeline, environment, DEAD_RUN_MESSAGE), sender)
 
 
 def notify_table_stale(

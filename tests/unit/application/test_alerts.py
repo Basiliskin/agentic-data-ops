@@ -4,6 +4,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 
 from adops.application.alerts import (
+    DEAD_RUN_MESSAGE,
     STALE_RUN_MESSAGE,
     TABLE_RECOVERED_MESSAGE,
     TABLE_STALE_MESSAGE,
@@ -13,6 +14,7 @@ from adops.application.alerts import (
     TableRecoveredNotice,
     TableStaleAlert,
     failure_alert,
+    notify_dead_run,
     notify_failure,
     notify_stale_run,
     notify_table_recovered,
@@ -95,6 +97,21 @@ def test_notify_stale_run_sends_one_name_only_alert_and_reports_nothing():
     assert notify_stale_run("shop_sync", "prod", sender) is None
     assert sender.sent == [StaleRunAlert("shop_sync", "prod", STALE_RUN_MESSAGE)]
     assert STALE_RUN_MESSAGE == "a run left running by a Server crash was marked failed"
+
+
+def test_notify_dead_run_says_the_process_stopped_not_that_the_server_crashed():
+    sender = RecordingSender()
+
+    assert notify_dead_run("shop_sync", "stage", sender) is None
+    assert sender.sent == [StaleRunAlert("shop_sync", "stage", DEAD_RUN_MESSAGE)]
+    assert DEAD_RUN_MESSAGE == "a run whose process stopped was marked failed"
+    assert "crash" not in DEAD_RUN_MESSAGE
+
+
+def test_a_failing_dead_run_sender_becomes_a_line_with_only_the_error_type():
+    assert notify_dead_run("shop_sync", "stage", BrokenSender()) == (
+        "alert could not be sent (ConnectionRefusedError)"
+    )
 
 
 def test_a_failing_stale_run_sender_becomes_a_line_with_only_the_error_type():

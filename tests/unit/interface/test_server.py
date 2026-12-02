@@ -4,7 +4,7 @@ import re
 import shutil
 import socket
 from collections.abc import Callable, Collection, Iterator, Mapping
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -18,6 +18,7 @@ from dagster import (
     DagsterRunStatus,
     Definitions,
     build_run_status_sensor_context,
+    build_sensor_context,
     execute_job,
     instance_for_test,
 )
@@ -40,19 +41,29 @@ from adops.application.run_pipeline import InOrderOrchestrator
 from adops.domain.deploy_rerun import settings_marker
 from adops.domain.freshness import AlertedState
 from adops.domain.loader import load_project_settings
+from adops.infrastructure import dagster_server
 from adops.infrastructure.dagster_server import (
+    DEAD_RUN_SENSOR,
+    DEFAULT_DEAD_RUN_INTERVAL_SECONDS,
     DEFAULT_FRESHNESS_INTERVAL_SECONDS,
+    DEFAULT_RUN_HISTORY_DAYS,
+    HISTORY_PURGE_SENSOR,
     RELEASE_TAG,
     WORKER_LOST_SENSOR,
     build_server_definitions,
 )
 from adops.infrastructure.dlt_sync import duckdb_file
 from adops.infrastructure.otel_export import OtlpRunTelemetry
+from adops.infrastructure.run_liveness import ENVIRONMENT_TAG, LIVENESS_HELD, LIVENESS_TAG
 from adops.infrastructure.warehouse_lock import warehouse_lock
 from adops.interface import cli, run_command, server
 from adops.interface.server import (
+    BAD_DEAD_RUN_INTERVAL,
     BAD_FRESHNESS_INTERVAL,
+    BAD_RUN_HISTORY_DAYS,
+    DEAD_RUN_INTERVAL_VARIABLE,
     FRESHNESS_INTERVAL_VARIABLE,
+    RUN_HISTORY_DAYS_VARIABLE,
     WAREHOUSE_BUSY,
     ServerConfigError,
     load_definitions,
@@ -500,6 +511,82 @@ def test_a_failing_worker_lost_alert_prints_only_its_type(
     assert "SENTINEL_TOKEN" not in err
 
 
+def kill_a_cli_run(definitions: Definitions, tmp_path: Path, environment: str) -> str | None:
+    """Ticks the Dead Run Sensor over a STARTED CLI run on SQLite, where no lock can be held."""
+    home = tmp_path / "dagster_home"
+    home.mkdir()
+    with DagsterInstance.local_temp(str(home)) as instance:
+        tags = {LIVENESS_TAG: LIVENESS_HELD, ENVIRONMENT_TAG: environment}
+        create_run_for_test(
+            instance, job_name="shop_sync", status=DagsterRunStatus.STARTED, tags=tags
+        )
+        sensor = definitions.get_repository_def().get_sensor_def(DEAD_RUN_SENSOR)
+        return sensor.evaluate_tick(build_sensor_context(instance=instance)).skip_message
+
+
+@pytest.fixture
+def dead_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    @contextmanager
+    def probe(instance: DagsterInstance, run_id: str) -> Iterator[bool]:
+        yield True
+
+    monkeypatch.setattr(dagster_server, "probe_run", probe)
+
+
+@pytest.mark.usefixtures("dead_probe")
+def test_a_dead_cli_run_posts_one_alert_naming_its_own_environment(
+    alerting, monkeypatch, webhook, tmp_path
+):
+    definitions = load_definitions(environ(alerting, "stage"))
+    monkeypatch.setenv(WEBHOOK_VARIABLE, webhook.url(TOKEN_PATH))
+
+    kill_a_cli_run(definitions, tmp_path, "prod")
+
+    [(path, _, body)] = webhook.requests
+    assert path == TOKEN_PATH
+    assert json.loads(body) == {
+        "text": "Pipeline shop_sync in Environment prod: "
+        "a run whose process stopped was marked failed",
+        "pipeline": "shop_sync",
+        "environment": "prod",
+        "message": "a run whose process stopped was marked failed",
+    }
+
+
+@pytest.mark.usefixtures("dead_probe")
+def test_a_dead_cli_run_sends_nothing_with_alerts_off(alerting, webhook, tmp_path):
+    message = kill_a_cli_run(load_definitions(environ(alerting)), tmp_path, "stage")
+
+    assert webhook.requests == []
+    assert message == "Pipeline shop_sync: a run whose process stopped was marked failed"
+
+
+@pytest.mark.usefixtures("dead_probe")
+def test_a_failing_dead_run_alert_prints_only_its_type(
+    alerting, capfd, monkeypatch, webhook, tmp_path
+):
+    webhook.status = 500
+    monkeypatch.setenv(WEBHOOK_VARIABLE, webhook.url(TOKEN_PATH))
+
+    kill_a_cli_run(load_definitions(environ(alerting)), tmp_path, "stage")
+
+    err = capfd.readouterr().err
+    assert "alert could not be sent (HTTPError)" in err
+    assert "SENTINEL_TOKEN" not in err
+    assert "127.0.0.1" not in err
+
+
+def test_without_a_webhook_setting_a_dead_cli_run_sends_nothing(project, webhook, tmp_path):
+    settings = project / "adops.yaml"
+    settings.write_text(
+        settings.read_text().replace(f"alert_webhook_env: {WEBHOOK_VARIABLE}\n", "")
+    )
+
+    kill_a_cli_run(load_definitions(environ(project)), tmp_path, "stage")
+
+    assert webhook.requests == []
+
+
 ACCEPTED_RECORD = "pipeline: shop_sync\ntable: orders\nchanges: [customer_id dropped]\n"
 RELEASE_MARKER = re.compile(r"^# release (\w+)$", re.MULTILINE)
 
@@ -784,6 +871,91 @@ def test_the_freshness_interval_leaves_the_settings_marker_unchanged(project, mo
     monkeypatch.setenv(FRESHNESS_INTERVAL_VARIABLE, "10")
 
     assert settings_marker(settings, "stage") == without
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [(None, DEFAULT_DEAD_RUN_INTERVAL_SECONDS), ("10", 10)]
+)
+def test_the_dead_run_interval_comes_from_its_variable(project, captured, value, expected):
+    values = environ(project)
+    if value is not None:
+        values[DEAD_RUN_INTERVAL_VARIABLE] = value
+
+    load_definitions(values)
+
+    assert captured["dead_run_interval_seconds"] == expected
+    assert DEFAULT_DEAD_RUN_INTERVAL_SECONDS == 60
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "abc", "", "1.5"])
+def test_a_bad_dead_run_interval_is_refused_with_a_plain_message(project, value):
+    values = {**environ(project), DEAD_RUN_INTERVAL_VARIABLE: value}
+
+    with pytest.raises(ServerConfigError) as raised:
+        load_definitions(values)
+
+    assert str(raised.value) == BAD_DEAD_RUN_INTERVAL
+    assert "Traceback" not in str(raised.value)
+
+
+def test_the_dead_run_interval_leaves_the_settings_marker_unchanged(project, monkeypatch):
+    settings = load_project_settings((project / "adops.yaml").read_text())
+    monkeypatch.delenv(DEAD_RUN_INTERVAL_VARIABLE, raising=False)
+    without = settings_marker(settings, "stage")
+    monkeypatch.setenv(DEAD_RUN_INTERVAL_VARIABLE, "10")
+
+    assert settings_marker(settings, "stage") == without
+
+
+@pytest.mark.parametrize(("value", "expected"), [(None, DEFAULT_RUN_HISTORY_DAYS), ("7", 7)])
+def test_the_retention_period_comes_from_its_variable(project, captured, value, expected):
+    values = environ(project)
+    if value is not None:
+        values[RUN_HISTORY_DAYS_VARIABLE] = value
+
+    load_definitions(values)
+
+    assert captured["run_history_days"] == expected
+    assert DEFAULT_RUN_HISTORY_DAYS == 30
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "3.5", "x", ""])
+def test_a_bad_retention_period_is_refused_with_a_plain_message(project, value):
+    values = {**environ(project), RUN_HISTORY_DAYS_VARIABLE: value}
+
+    with pytest.raises(ServerConfigError) as raised:
+        load_definitions(values)
+
+    assert str(raised.value) == BAD_RUN_HISTORY_DAYS
+    assert "Traceback" not in str(raised.value)
+
+
+def test_the_retention_period_leaves_the_settings_marker_unchanged(project, monkeypatch):
+    settings = load_project_settings((project / "adops.yaml").read_text())
+    monkeypatch.delenv(RUN_HISTORY_DAYS_VARIABLE, raising=False)
+    without = settings_marker(settings, "stage")
+    monkeypatch.setenv(RUN_HISTORY_DAYS_VARIABLE, "7")
+
+    assert settings_marker(settings, "stage") == without
+
+
+def test_a_served_environment_gets_the_history_purge_sensor(project):
+    definitions = load_definitions({**environ(project), RUN_HISTORY_DAYS_VARIABLE: "7"})
+
+    sensor = definitions.get_repository_def().get_sensor_def(HISTORY_PURGE_SENSOR)
+    assert sensor.minimum_interval_seconds == 3600
+
+
+@pytest.mark.parametrize("environment", ["stage", "prod"])
+def test_stage_and_prod_servers_get_a_dead_run_sensor(project, environment, monkeypatch):
+    monkeypatch.setenv(DEAD_RUN_INTERVAL_VARIABLE, "10")
+    definitions = load_definitions(
+        {**environ(project, environment), DEAD_RUN_INTERVAL_VARIABLE: "10"}
+    )
+
+    sensor = definitions.get_repository_def().get_sensor_def(DEAD_RUN_SENSOR)
+    assert sensor.minimum_interval_seconds == 10
+    Definitions.validate_loadable(definitions)
 
 
 @pytest.mark.parametrize("environment", ["stage", "prod"])

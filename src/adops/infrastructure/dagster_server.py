@@ -7,7 +7,9 @@ limits the whole Server to one run.
 """
 
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
@@ -24,6 +26,7 @@ from dagster import (
     OpExecutionContext,
     RetryRequested,
     RunFailureSensorContext,
+    RunRecord,
     RunRequest,
     RunsFilter,
     ScheduleDefinition,
@@ -36,10 +39,19 @@ from dagster import (
     op,
     run_failure_sensor,
 )
-from dagster._core.storage.dagster_run import NOT_FINISHED_STATUSES
+from dagster._core.scheduler.instigation import InstigatorType
+from dagster._core.storage.dagster_run import FINISHED_STATUSES, NOT_FINISHED_STATUSES, DagsterRun
 
+from adops.application.alerts import DEAD_RUN_MESSAGE
 from adops.application.ports import SUCCEEDED, RunResult
 from adops.domain.schedule import Schedule
+from adops.infrastructure.run_liveness import (
+    ENVIRONMENT_TAG,
+    LIVENESS_HELD,
+    LIVENESS_TAG,
+    LivenessUnavailable,
+    probe_dead,
+)
 
 MAX_RETRIES = 3
 RETRY_DELAY_SECONDS = 300
@@ -51,17 +63,32 @@ IN_PROGRESS = [
 ]
 STALE = [DagsterRunStatus.STARTING, DagsterRunStatus.STARTED]
 STALE_RUN_FAILURE = "Marked failed when the Server started: the run was left running by a crash."
+DEAD_RUN_FAILURE = "Marked failed by the Server: the process running it had stopped."
 RELEASE_TAG = "adops/release"
 PIPELINE_TAG = "adops/pipeline"
 SERIAL_TAG = "adops/serial"
 SERIAL_WAREHOUSE_TYPES = frozenset({"duckdb"})
 FRESHNESS_SENSOR = "adops_freshness_check"
 WORKER_LOST_SENSOR = "adops_worker_lost_alert"
+DEAD_RUN_SENSOR = "adops_dead_run_check"
+HISTORY_PURGE_SENSOR = "adops_history_purge"
 DEFAULT_FRESHNESS_INTERVAL_SECONDS = 60
+DEFAULT_DEAD_RUN_INTERVAL_SECONDS = 60
+DEFAULT_RUN_HISTORY_DAYS = 30
+HISTORY_PURGE_INTERVAL_SECONDS = 3600
+PURGE_BATCH_LIMIT = 200
 NOTHING_TO_REPORT = "freshness checked: nothing to report"
+NO_DEAD_RUNS = "dead runs checked: none found"
+UNKNOWN_ENVIRONMENT = "unknown"
 
 Runner = Callable[[str, str | None], RunResult]
 """Runs a Pipeline by name, starting at the given Step, or at the first Step for None."""
+
+LivenessProbe = Callable[[DagsterInstance, str], AbstractContextManager[bool]]
+"""Probes a run's Run Liveness Lock: yields True when no process holds it, keeping it meanwhile."""
+
+DeadRunNotifier = Callable[[str, str], object]
+"""Called with the Pipeline name and the Environment of each dead run marked failed."""
 
 
 class ServedPipeline(NamedTuple):
@@ -85,6 +112,10 @@ def build_server_definitions(
     freshness_interval_seconds: int = DEFAULT_FRESHNESS_INTERVAL_SECONDS,
     resume_points: dict[str, str | None] | None = None,
     on_worker_lost: Callable[[str], object] | None = None,
+    on_dead_run: DeadRunNotifier | None = None,
+    dead_run_interval_seconds: int = DEFAULT_DEAD_RUN_INTERVAL_SECONDS,
+    probe: LivenessProbe | None = None,
+    run_history_days: int = DEFAULT_RUN_HISTORY_DAYS,
 ) -> Definitions:
     """`run` reads any secret itself, inside the run worker; none goes into run config or tags.
 
@@ -93,6 +124,10 @@ def build_server_definitions(
     `check_freshness`, when given, runs on every tick of a sensor the daemon starts by itself.
     `on_worker_lost`, when given, is called with the job name of each run that failed because its
     process stopped, which no Step could report.
+    `on_dead_run`, when given, adds a sensor that marks a CLI run holding no Run Liveness Lock
+    FAILURE and calls `on_dead_run` once for it.
+    `run_history_days` is the Retention Period: an hourly sensor deletes runs that finished
+    longer ago, with their logs, and older schedule ticks.
     `resume_points` holds, per Dagster run id, the Step a waiting retry starts at. It lives only
     in the worker process: a crash loses it, and max_resume_run_attempts 0 then fails the run.
     """
@@ -115,37 +150,81 @@ def build_server_definitions(
         for job_def, (_, _, schedule) in zip(jobs, pipelines, strict=True)
         if schedule is not None
     ]
-    sensors: list[SensorDefinition] = []
+    sensors = [_history_purge_sensor(run_history_days)]
     if check_freshness is not None:
         sensors.append(_freshness_sensor(check_freshness, freshness_interval_seconds))
     if on_worker_lost is not None:
         sensors.append(_worker_lost_sensor(on_worker_lost))
+    if on_dead_run is not None:
+        sensors.append(_dead_run_sensor(on_dead_run, probe or probe_run, dead_run_interval_seconds))
     return Definitions(jobs=jobs, schedules=schedules, sensors=sensors)
 
 
-def clear_stale_runs(instance: DagsterInstance, notify: Callable[[str], object]) -> list[str]:
-    """Marks every STARTING/STARTED run of this instance FAILURE, then calls `notify` per run.
+def clear_stale_runs(
+    instance: DagsterInstance,
+    notify: Callable[[str], object],
+    probe: LivenessProbe | None = None,
+) -> list[str]:
+    """Marks every dead STARTING/STARTED run of this instance FAILURE, then calls `notify` per run.
 
-    Safe only before the daemon starts: runs execute only inside the daemon container
-    (QueuedRunCoordinator with DefaultRunLauncher), so any such run at that moment is dead.
+    Safe only before the daemon starts: daemon runs execute only inside the daemon container
+    (QueuedRunCoordinator with DefaultRunLauncher), so any such run at that moment is dead. A CLI
+    run tagged LIVENESS_TAG runs in a process of its own, so it is marked only when its Run
+    Liveness Lock is free; one whose lock cannot be probed is left for the Dead Run Sensor.
     QUEUED and NOT_STARTED runs are left for the coordinator to launch. Every run is marked
     before any alert is sent, so a failing `notify` never leaves a run STARTED.
     """
-    stale = instance.get_runs(filters=RunsFilter(statuses=STALE))
-    for run in stale:
-        instance.report_run_failed(run, message=STALE_RUN_FAILURE)
-    pipelines = [run.job_name for run in stale]
+    probe_lock = probe or probe_run
+    pipelines: list[str] = []
+    for run in instance.get_runs(filters=RunsFilter(statuses=STALE)):
+        if LIVENESS_TAG not in run.tags:
+            instance.report_run_failed(run, message=STALE_RUN_FAILURE)
+            pipelines.append(run.job_name)
+            continue
+        try:
+            marked = fail_if_dead(instance, run.run_id, probe_lock, STALE_RUN_FAILURE)
+        except LivenessUnavailable:
+            marked = None
+        if marked is not None:
+            pipelines.append(marked.job_name)
     for pipeline in pipelines:
         notify(pipeline)
     return pipelines
 
 
-def worker_lost(instance: DagsterInstance, run_id: str, failure_message: str | None) -> bool:
-    """A failed run whose process stopped: no Step failed, and no sweep marked it.
+def probe_run(instance: DagsterInstance, run_id: str) -> AbstractContextManager[bool]:
+    """Probes on the instance's own run-storage Postgres, where CLI runs take their lock."""
+    dsn = getattr(instance.run_storage, "postgres_url", None)
+    if not isinstance(dsn, str):
+        raise LivenessUnavailable()
+    return probe_dead(dsn, run_id)
 
-    A failing Step already alerted from inside the run, and the sweep alerts for what it marks.
+
+def fail_if_dead(
+    instance: DagsterInstance, run_id: str, probe: LivenessProbe, message: str
+) -> DagsterRun | None:
+    """Marks the run FAILURE when its lock is free and it is still unfinished; returns it if so.
+
+    The run is read again while the probe holds the lock: a run that finished between being
+    listed and being probed has freed its lock too, and must stay as it finished.
     """
-    if failure_message == STALE_RUN_FAILURE:
+    with probe(instance, run_id) as dead:
+        if not dead:
+            return None
+        run = instance.get_run_by_id(run_id)
+        if run is None or run.is_finished:
+            return None
+        instance.report_run_failed(run, message=message)
+        return run
+
+
+def worker_lost(instance: DagsterInstance, run_id: str, failure_message: str | None) -> bool:
+    """A failed run whose process stopped: no Step failed, and no sweep or sensor marked it.
+
+    A failing Step already alerted from inside the run, and the sweep and the Dead Run Sensor
+    alert for what they mark.
+    """
+    if failure_message in (STALE_RUN_FAILURE, DEAD_RUN_FAILURE):
         return False
     failed_steps = instance.get_records_for_run(
         run_id, of_type=DagsterEventType.STEP_FAILURE, limit=1
@@ -175,6 +254,55 @@ def in_use_release_folders(instance: DagsterInstance, releases: PurePosixPath) -
         elif PurePosixPath(tag).parent == releases:
             names.add(PurePosixPath(tag).name)
     return ReleasesInUse(frozenset(names), untagged)
+
+
+
+@dataclass(frozen=True)
+class PurgedHistory:
+    runs: int
+    schedules: int
+    """Schedules whose ticks older than the cutoff were deleted."""
+
+
+def purge_history(instance: DagsterInstance, cutoff: datetime, batch_limit: int) -> PurgedHistory:
+    """Deletes at most `batch_limit` runs that finished before `cutoff`, then old schedule ticks.
+
+    Dagster itself keeps runs, their event logs and compute logs forever. A run is old by when it
+    ended, not when it started: a long backfill that ended yesterday is kept. Unfinished runs are
+    never touched.
+    """
+    runs = _purge_runs(instance, cutoff, batch_limit)
+    schedules = instance.all_instigator_state(instigator_type=InstigatorType.SCHEDULE)
+    for state in schedules:
+        instance.purge_ticks(state.instigator_origin_id, state.selector_id, cutoff.timestamp())
+    return PurgedHistory(runs=runs, schedules=len(schedules))
+
+
+def _purge_runs(instance: DagsterInstance, cutoff: datetime, batch_limit: int) -> int:
+    # A run updated before the cutoff may still have ended after it, or have no end time.
+    # Paging past the last such kept run means a batch full of them never stalls the purge.
+    finished_before = RunsFilter(statuses=FINISHED_STATUSES, updated_before=cutoff)
+    deleted = 0
+    after: str | None = None
+    while deleted < batch_limit:
+        page = instance.get_run_records(
+            finished_before, limit=batch_limit - deleted, ascending=True, cursor=after
+        )
+        if not page:
+            break
+        for record in page:
+            if _ended_before(record, cutoff):
+                run_id = record.dagster_run.run_id
+                instance.compute_log_manager.delete_logs(prefix=[run_id])
+                instance.delete_run(run_id)
+                deleted += 1
+            else:
+                after = record.dagster_run.run_id
+    return deleted
+
+
+def _ended_before(record: RunRecord, cutoff: datetime) -> bool:
+    return record.end_time is not None and record.end_time < cutoff.timestamp()
 
 
 def _job_tags(pipeline: str, serial: bool) -> dict[str, str]:
@@ -261,5 +389,57 @@ def _freshness_sensor(check: Callable[[], str | None], interval: int) -> SensorD
         name=FRESHNESS_SENSOR,
         evaluation_fn=evaluate,
         minimum_interval_seconds=interval,
+        default_status=DefaultSensorStatus.RUNNING,
+    )
+
+
+def _dead_run_sensor(
+    notify: DeadRunNotifier, probe: LivenessProbe, interval: int
+) -> SensorDefinition:
+    def evaluate(context: SensorEvaluationContext) -> SkipReason:
+        running = context.instance.get_runs(
+            filters=RunsFilter(
+                statuses=[DagsterRunStatus.STARTED], tags={LIVENESS_TAG: LIVENESS_HELD}
+            )
+        )
+        lines: list[str] = []
+        for run in running:
+            try:
+                marked = fail_if_dead(context.instance, run.run_id, probe, DEAD_RUN_FAILURE)
+                if marked is not None:
+                    notify(marked.job_name, marked.tags.get(ENVIRONMENT_TAG, UNKNOWN_ENVIRONMENT))
+                    lines.append(f"Pipeline {marked.job_name}: {DEAD_RUN_MESSAGE}")
+            except Exception as error:
+                # Only the type: a probe error may hold the metadata DSN.
+                lines.append(type(error).__name__)
+        return SkipReason("\n".join(lines) or NO_DEAD_RUNS)
+
+    return SensorDefinition(
+        name=DEAD_RUN_SENSOR,
+        evaluation_fn=evaluate,
+        minimum_interval_seconds=interval,
+        default_status=DefaultSensorStatus.RUNNING,
+    )
+
+
+def _history_purge_sensor(days: int) -> SensorDefinition:
+    """Purges inside the sensor tick, so the purge itself takes no Run Slot and leaves no run."""
+
+    def evaluate(context: SensorEvaluationContext) -> SkipReason:
+        cutoff = datetime.now(UTC) - timedelta(days=days)
+        try:
+            purged = purge_history(context.instance, cutoff, PURGE_BATCH_LIMIT)
+        except Exception as error:
+            # Only the type: a storage error may hold the metadata DSN.
+            return SkipReason(type(error).__name__)
+        return SkipReason(
+            f"history purged: {purged.runs} runs older than {days} days, "
+            f"ticks of {purged.schedules} schedules"
+        )
+
+    return SensorDefinition(
+        name=HISTORY_PURGE_SENSOR,
+        evaluation_fn=evaluate,
+        minimum_interval_seconds=HISTORY_PURGE_INTERVAL_SECONDS,
         default_status=DefaultSensorStatus.RUNNING,
     )

@@ -8,7 +8,16 @@ from pathlib import Path
 
 import psycopg
 import pytest
-from demo_project import ADOPS, connect, dagster_meta, shop, warehouse
+import yaml
+from demo_project import (
+    ADOPS,
+    Demo,
+    connect,
+    dagster_meta,
+    shop,
+    use_shipped_duckdb_warehouse,
+    warehouse,
+)
 
 pytestmark = pytest.mark.e2e
 
@@ -658,3 +667,33 @@ def test_backfill_reloads_one_tables_window_by_merge(demo):
 
     assert code == 0, output
     assert "step sync_shop: passed — customers 20 rows, orders 0 rows" in output.splitlines()
+
+
+@pytest.mark.parametrize("demo", ["postgres"], indirect=True)
+def test_a_warehouse_switch_moves_dlt_state_aside_and_loads_duckdb_in_full(demo):
+    project = demo.project
+    state_dir = project / ".adops" / "dlt" / "dev"
+    code, output = adops_run(project, *RUN, "--env", "dev")
+    assert code == 0, output
+    assert "old dlt state kept at" not in output
+    assert (state_dir / "adops-warehouse-identity.json").is_file()
+    # Past the saved cursor, so the new Warehouse must get the old rows and this one.
+    shop(demo.env, "INSERT INTO orders VALUES (101, 1, 12.34, '2026-03-01 00:00:00+00')")
+
+    use_shipped_duckdb_warehouse(project / "adops.yaml")
+    code, output = adops_run(project, *RUN, "--env", "dev")
+
+    assert code == 0, output
+    moved_lines = [line for line in output.splitlines() if "old dlt state kept at" in line]
+    assert len(moved_lines) == 1, output
+    kept = re.search(r"old dlt state kept at (\S+);", moved_lines[0]).group(1)
+    assert kept.startswith(".adops/dlt/dev.moved-")
+    assert (project / kept / "adops-warehouse-identity.json").is_file()
+    switched = Demo(project, demo.env, "duckdb")
+    settings = yaml.safe_load((project / "adops.yaml").read_text())
+    assert settings["environments"]["dev"]["warehouse"] == {
+        "type": "duckdb",
+        "path": ".adops/warehouse.duckdb",
+    }
+    assert (project / ".adops" / "warehouse.duckdb").is_file()
+    assert counts(switched) == {"customers": 20, "orders": 101}

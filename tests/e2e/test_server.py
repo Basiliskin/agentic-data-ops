@@ -18,6 +18,7 @@ from urllib.request import Request, urlopen
 import psycopg
 import pytest
 import yaml
+from dagster import DagsterEventType
 from demo_project import (
     ADOPS,
     WAREHOUSE_DATABASES,
@@ -30,11 +31,16 @@ from demo_project import (
 from dotenv import dotenv_values
 
 import adops
-from adops.application.alerts import TABLE_RECOVERED_MESSAGE, TABLE_STALE_MESSAGE
+from adops.application.alerts import (
+    DEAD_RUN_MESSAGE,
+    TABLE_RECOVERED_MESSAGE,
+    TABLE_STALE_MESSAGE,
+)
 from adops.application.run_pipeline import current_fingerprints
 from adops.domain.loader import load_pipeline
-from adops.infrastructure.dagster_server import PIPELINE_TAG, RELEASE_TAG
+from adops.infrastructure.dagster_server import DEAD_RUN_FAILURE, PIPELINE_TAG, RELEASE_TAG
 from adops.infrastructure.release_folders import KEEP_NEWEST
+from adops.infrastructure.run_liveness import LIVENESS_HELD, LIVENESS_TAG
 from adops.infrastructure.step_fingerprint_store import FINGERPRINT_TABLE, ProjectTree
 from adops.infrastructure.warehouse_lock import pipeline_lock_key
 
@@ -386,6 +392,139 @@ def test_server_recovers_from_crash_and_next_tick_succeeds(
     finally:
         took = time.monotonic() - began
         print(f"\nrecovery case [{server.demo.warehouse_kind}] took {took:.0f}s")
+
+
+DEAD_RUN_CHECK_SECONDS = 10
+DEAD_RUN_DEADLINE_SECONDS = 90
+IN_PROGRESS = ("QUEUED", "NOT_STARTED", "STARTING", "STARTED")
+BACKFILLED_TABLE = "orders"
+
+
+@pytest.fixture
+def fast_dead_run_check(server_demo):
+    set_env(server_demo.project, ADOPS_DEAD_RUN_CHECK_SECONDS=DEAD_RUN_CHECK_SECONDS)
+
+
+def wait_until_pipeline_idle(server):
+    sql = "SELECT count(*) FROM runs WHERE pipeline_name = %s AND status = ANY(%s)"
+    deadline = time.monotonic() + SCHEDULED_RUN_DEADLINE_SECONDS
+    while dagster_meta(server.demo.env, sql, PIPELINE, list(IN_PROGRESS))[0][0]:
+        if time.monotonic() > deadline:
+            pytest.fail(f"a {PIPELINE} run was still going after {SCHEDULED_RUN_DEADLINE_SECONDS}s")
+        time.sleep(POLL_SECONDS)
+
+
+@contextmanager
+def held_source_table(env):
+    """Every read of the table waits, so a run that reaches its Sync stays STARTED."""
+    with connect(env, "SHOP", "shop", "shop") as conn, conn.transaction():
+        conn.execute(f"LOCK TABLE {BACKFILLED_TABLE} IN ACCESS EXCLUSIVE MODE")
+        yield
+
+
+def start_backfill(server, name, log):
+    command = [
+        *server.compose, "run", "--rm", "--no-deps", "-T", "--name", name, SERVER_SERVICES[0],
+        "adops", "backfill", PIPELINE, BACKFILLED_TABLE, "--from", "2000-01-01",
+        "--env", "stage", "--project", "/project/current",
+    ]  # fmt: skip
+    return subprocess.Popen(command, cwd=server.demo.project, stdout=log, stderr=subprocess.STDOUT)
+
+
+def liveness_runs(env):
+    sql = (
+        "SELECT r.run_id, r.status FROM runs r JOIN run_tags t ON t.run_id = r.run_id"
+        " WHERE r.pipeline_name = %s AND t.key = %s AND t.value = %s"
+    )
+    return dagster_meta(env, sql, PIPELINE, LIVENESS_TAG, LIVENESS_HELD)
+
+
+def wait_for_live_backfill_run(server, backfill, log_path):
+    deadline = time.monotonic() + SCHEDULED_RUN_DEADLINE_SECONDS
+    while True:
+        started = [run for run, status in liveness_runs(server.demo.env) if status == "STARTED"]
+        if started:
+            [run_id] = started
+            return run_id
+        if backfill.poll() is not None or time.monotonic() > deadline:
+            pytest.fail(f"the backfill's run never reached STARTED:\n{log_path.read_text()}")
+        time.sleep(1)
+
+
+def container_state(container, field):
+    inspect = ["docker", "inspect", "-f", f"{{{{.State.{field}}}}}", container]
+    return subprocess.run(inspect, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def daemon_container(server):
+    ps = [*server.compose, "ps", "-q", SERVER_SERVICES[0]]
+    result = subprocess.run(ps, cwd=server.demo.project, capture_output=True, text=True, check=True)
+    return result.stdout.strip()
+
+
+def wait_for_run_status(env, run_id, wanted):
+    deadline = time.monotonic() + DEAD_RUN_DEADLINE_SECONDS
+    while (status := run_status_and_created(env, run_id)[0]) != wanted:
+        if time.monotonic() > deadline:
+            pytest.fail(f"run {run_id} is {status}, not {wanted}, {DEAD_RUN_DEADLINE_SECONDS}s on")
+        time.sleep(1)
+
+
+def marked_dead_by_sensor(env, run_id):
+    sql = (
+        "SELECT count(*) FROM event_logs WHERE run_id = %s"
+        " AND dagster_event_type = %s AND event LIKE %s"
+    )
+    failure = DagsterEventType.RUN_FAILURE.value
+    return dagster_meta(env, sql, run_id, failure, f"%{DEAD_RUN_FAILURE}%")[0][0] == 1
+
+
+def test_killed_cli_backfill_fails_alerts_once_and_frees_the_schedule(
+    fast_dead_run_check, alert_receiver, server, tmp_path
+):
+    began = time.monotonic()
+    env = server.demo.env
+    name = f"adops-e2e-backfill-{uuid.uuid4().hex[:8]}"
+    log_path = tmp_path / f"{name}.log"
+    try:
+        # Paused so no scheduled run takes the Pipeline Lock and waits at the held table first.
+        set_schedule(server, "stop")
+        wait_until_pipeline_idle(server)
+        with ExitStack() as source_lock, log_path.open("w") as log:
+            source_lock.enter_context(held_source_table(env))
+            backfill = start_backfill(server, name, log)
+            run_id = wait_for_live_backfill_run(server, backfill, log_path)
+            set_schedule(server, "start")
+            daemon = daemon_container(server)
+            daemon_started = container_state(daemon, "StartedAt")
+            before_kill = {run for run, _, _ in scheduled_runs(env)}
+
+            assert run_status_and_created(env, run_id)[0] == "STARTED"
+            assert container_state(name, "Running") == "true"
+            killed_at = datetime.now(UTC)
+            subprocess.run(["docker", "kill", name], capture_output=True, check=True)
+            source_lock.close()
+            backfill.wait(timeout=60)
+
+        wait_for_run_status(env, run_id, "FAILURE")
+        assert marked_dead_by_sensor(env, run_id)
+        assert container_state(daemon, "StartedAt") == daemon_started
+        wait_for_alert(server, alert_receiver, DEAD_RUN_MESSAGE, DEAD_RUN_DEADLINE_SECONDS)
+        time.sleep(2 * DEAD_RUN_CHECK_SECONDS + POLL_SECONDS)
+        [body] = alert_receiver.bodies
+        alert = json.loads(body)
+        assert (alert["pipeline"], alert["environment"]) == (PIPELINE, "stage")
+        for leaked in ("127.0.0.1", "Traceback", *(env[k] for k in env if k.endswith("_PASSWORD"))):
+            assert leaked not in body.decode()
+
+        next_run = wait_for_scheduled_success(server, ignoring=before_kill)
+        assert run_status_and_created(env, next_run)[1] > killed_at
+        assert run_tag(env, next_run, LIVENESS_TAG) is None
+        assert run_status_and_created(env, run_id)[0] == "FAILURE"
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+        took = time.monotonic() - began
+        print(f"\nkilled backfill case [{server.demo.warehouse_kind}] took {took:.0f}s")
 
 
 DEPLOYED = "commit-b"
