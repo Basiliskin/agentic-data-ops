@@ -33,11 +33,20 @@ _TYPE_ALIASES = {
 }
 
 _PARAMETERS = re.compile(r"\(([^)]*)\)")
+_COLLATION_OR_CHARSET = re.compile(r" (?:collate|character set|charset) \S+")
+# tinyint is left out on purpose: MySQL spells boolean as tinyint(1), so its width is the type.
+_INTEGER_DISPLAY_WIDTH = re.compile(r"^(int|integer|bigint|smallint|mediumint) ?\( ?\d+ ?\)")
 
 
 def normalize_column_type(raw: str) -> str:
-    """One spelling per Postgres type, keeping parameters so a precision change still differs."""
+    """One spelling per type, keeping parameters so a precision change still differs.
+
+    Postgres aliases map to one name; MySQL collation, character set and integer display
+    width are dropped, because they change with server version, not with the column.
+    """
     text = " ".join(raw.lower().split())
+    text = _COLLATION_OR_CHARSET.sub("", text)
+    text = _INTEGER_DISPLAY_WIDTH.sub(r"\1", text)
     array_depth = 0
     while text.endswith("[]"):
         text = text[:-2].rstrip()

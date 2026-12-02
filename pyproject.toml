@@ -1,14 +1,14 @@
 [project]
 name = "adops"
 dynamic = ["version"]
-description = "Open-source, self-hosted ELT/ETL pipelines: sync Postgres into a Postgres or DuckDB warehouse, transform with dbt, run data quality checks and reverse ETL, with an AI assistant over MCP."
+description = "Open-source, self-hosted ELT/ETL pipelines: sync Postgres, MySQL/MariaDB or SQL Server into a Postgres or DuckDB warehouse, transform with dbt, run data quality checks and reverse ETL, with an AI assistant over MCP."
 readme = "README.md"
 requires-python = ">=3.12"
 authors = [{ name = "Dimitry Katz" }]
 keywords = [
     "etl", "elt", "reverse-etl", "data-engineering", "data-pipeline", "data-pipelines", "dataops",
-    "data-quality", "data-warehouse", "schema-drift", "dbt", "dagster", "dlt", "postgres", "duckdb",
-    "mcp", "ai-agent", "claude-code",
+    "data-quality", "data-warehouse", "schema-drift", "dbt", "dagster", "dlt", "postgres", "mysql",
+    "mariadb", "sql-server", "duckdb", "mcp", "ai-agent", "claude-code",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -30,6 +30,8 @@ dependencies = [
     "dagster-postgres>=0.29.30,<0.30",
     "dagster-webserver>=1.13.30,<1.14",
     "psycopg[binary]>=3.3,<4",
+    "pymysql>=1.1,<2",
+    "pymssql>=2.3,<3",
     "typer>=0.29,<0.30",
     "pydantic>=2.14,<3",
     "pyyaml>=6.0,<7",
@@ -72,7 +74,7 @@ include = ["src/adops", "tests", "README.md", "LICENSE", "GLOSSARY.md", "pyproje
 packages = ["src/adops"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests/unit", "tests/e2e"]
 addopts = "--strict-markers"
 markers = ["e2e: runs the demo Project against real Postgres containers (needs Docker)"]
 

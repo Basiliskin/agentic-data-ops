@@ -3,11 +3,17 @@ import pytest
 from adops.application.secrets import (
     MissingSecretError,
     redact_secret_values,
+    resolve_connection,
     resolve_secret_references,
     secret_reference_status,
     secret_references,
 )
-from adops.domain.environment import DuckDbConnection, PostgresConnection
+from adops.domain.environment import (
+    DuckDbConnection,
+    MsSqlConnection,
+    MySqlConnection,
+    PostgresConnection,
+)
 from adops.domain.secret_reference import SecretReference
 
 
@@ -57,10 +63,10 @@ def test_no_references_resolves_to_nothing():
     assert resolve_secret_references({"A": "1"}, []) == {}
 
 
-def postgres(password_env: str) -> PostgresConnection:
-    return PostgresConnection.model_validate(
+def sql_connection(model, kind: str, password_env: str):
+    return model.model_validate(
         {
-            "type": "postgres",
+            "type": kind,
             "host": "h",
             "port": 5432,
             "database": "d",
@@ -68,6 +74,45 @@ def postgres(password_env: str) -> PostgresConnection:
             "password_env": password_env,
         }
     )
+
+
+def postgres(password_env: str) -> PostgresConnection:
+    return sql_connection(PostgresConnection, "postgres", password_env)
+
+
+@pytest.mark.parametrize(
+    ("model", "kind"),
+    [(PostgresConnection, "postgres"), (MySqlConnection, "mysql"), (MsSqlConnection, "mssql")],
+)
+def test_a_resolved_connection_carries_its_source_type(model, kind):
+    connection = sql_connection(model, kind, "SRC_PASSWORD")
+
+    resolved = resolve_connection(connection, {"SRC_PASSWORD": "pw"})
+
+    assert resolved.kind == kind
+    assert (resolved.host, resolved.port, resolved.database, resolved.user) == ("h", 5432, "d", "u")
+    assert resolved.password == "pw"
+
+
+def test_a_resolved_connection_repr_names_its_kind_and_masks_the_password():
+    connection = sql_connection(MsSqlConnection, "mssql", "SRC_PASSWORD")
+
+    resolved = resolve_connection(connection, {"SRC_PASSWORD": "mssql-secret-sentinel"})
+
+    assert "kind='mssql'" in repr(resolved)
+    assert "mssql-secret-sentinel" not in repr(resolved)
+
+
+def test_mysql_and_mssql_source_passwords_are_secret_references():
+    found = secret_references(
+        postgres("WH_PASSWORD"),
+        [
+            sql_connection(MySqlConnection, "mysql", "MYSQL_PASSWORD"),
+            sql_connection(MsSqlConnection, "mssql", "MSSQL_PASSWORD"),
+        ],
+    )
+
+    assert [ref.name for ref in found] == ["WH_PASSWORD", "MYSQL_PASSWORD", "MSSQL_PASSWORD"]
 
 
 def test_target_passwords_are_secret_references_beside_the_warehouse_and_sources():

@@ -1,7 +1,12 @@
 import pytest
 from pydantic import ValidationError
 
-from adops.domain.environment import DuckDbConnection, PostgresConnection
+from adops.domain.environment import (
+    DuckDbConnection,
+    MsSqlConnection,
+    MySqlConnection,
+    PostgresConnection,
+)
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_project_settings
 from adops.domain.secret_reference import SecretReference
@@ -141,12 +146,71 @@ def test_a_malformed_duckdb_warehouse_is_rejected(warehouse, problem):
     assert problems_of(duckdb_settings(warehouse)) == (problem,)
 
 
-def test_sources_stay_postgres_only():
-    text = settings().replace(
-        CONNECTION % "password_env: SHOP_DB_PASSWORD", "{type: duckdb, path: x}"
+def source_settings(source):
+    return settings().replace(CONNECTION % "password_env: SHOP_DB_PASSWORD", source)
+
+
+def sql_source(kind, extra="password_env: SHOP_DB_PASSWORD"):
+    return f"{{type: {kind}, host: db.internal, port: 3306, database: shop, user: adops, {extra}}}"
+
+
+def test_mysql_and_mssql_sources_load_next_to_a_postgres_source():
+    text = settings() + f"      legacy: {sql_source('mysql')}\n      erp: {sql_source('mssql')}\n"
+
+    sources = load_project_settings(text).environments["dev"].sources
+
+    assert isinstance(sources["shop"], PostgresConnection)
+    assert isinstance(sources["legacy"], MySqlConnection)
+    assert isinstance(sources["erp"], MsSqlConnection)
+    assert [sources[name].type for name in ("shop", "legacy", "erp")] == [
+        "postgres",
+        "mysql",
+        "mssql",
+    ]
+    assert (sources["erp"].host, sources["erp"].port, sources["erp"].database) == (
+        "db.internal",
+        3306,
+        "shop",
+    )
+    assert sources["legacy"].password_env.name == "SHOP_DB_PASSWORD"
+
+
+@pytest.mark.parametrize("kind", ["postgres", "mysql", "mssql"])
+def test_a_literal_password_is_rejected_the_same_way_for_every_source_type(kind):
+    text = source_settings(sql_source(kind, "password: hunter2, password_env: SHOP_DB_PASSWORD"))
+
+    (problem,) = problems_of(text)
+
+    assert problem == (
+        "environments.dev.sources.shop.password: literal passwords are not allowed; set "
+        "password_env to the name of the environment variable that holds it"
+    )
+    assert "hunter2" not in problem
+
+
+@pytest.mark.parametrize("kind", ["mysql", "mssql"])
+def test_an_unknown_key_on_a_new_source_type_is_rejected(kind):
+    text = source_settings(sql_source(kind, "password_env: SHOP_DB_PASSWORD, sslmode: require"))
+
+    assert problems_of(text) == (
+        "environments.dev.sources.shop.sslmode: Extra inputs are not permitted",
     )
 
-    assert "environments.dev.sources.shop.type: Input should be 'postgres'" in problems_of(text)
+
+def test_a_mysql_source_cannot_be_changed_after_loading():
+    environment = load_project_settings(source_settings(sql_source("mysql"))).environments["dev"]
+
+    with pytest.raises(ValidationError):
+        environment.sources["shop"].host = "elsewhere"
+
+
+@pytest.mark.parametrize(
+    "source", ["{type: oracle, host: h}", "{type: duckdb, path: x}", "{host: h, port: 1}"]
+)
+def test_an_unknown_source_type_names_the_supported_kinds(source):
+    assert problems_of(source_settings(source)) == (
+        "environments.dev.sources.shop: type must be one of: postgres, mysql, mssql",
+    )
 
 
 TARGETS = f"""
@@ -182,6 +246,22 @@ def test_a_target_cannot_be_a_duckdb_file():
     text = settings() + "    targets:\n      crm: {type: duckdb, path: x}\n"
 
     assert "environments.dev.targets.crm.type: Input should be 'postgres'" in problems_of(text)
+
+
+@pytest.mark.parametrize("kind", ["mysql", "mssql"])
+def test_a_target_stays_postgres_only(kind):
+    text = settings() + f"    targets:\n      crm: {sql_source(kind)}\n"
+
+    assert "environments.dev.targets.crm.type: Input should be 'postgres'" in problems_of(text)
+
+
+@pytest.mark.parametrize("kind", ["mysql", "mssql"])
+def test_a_warehouse_cannot_be_a_new_source_type(kind):
+    text = settings().replace(CONNECTION % "password_env: WAREHOUSE_DB_PASSWORD", sql_source(kind))
+
+    assert problems_of(text) == (
+        "environments.dev.warehouse: type must be one of: postgres, duckdb",
+    )
 
 
 @pytest.mark.parametrize("name", ["../x", "..", "a/b", "Stage", "PROD", "1st", "dev-2"])

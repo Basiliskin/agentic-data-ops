@@ -135,3 +135,106 @@ def test_table_shape_is_immutable_and_compares_by_columns():
         shape.columns["id"] = "text"  # type: ignore[index]
     with pytest.raises(AttributeError):
         shape.columns = {}  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    "noisy",
+    [
+        "VARCHAR(255) COLLATE utf8mb4_unicode_ci",
+        "VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci",
+        "varchar(255) charset latin1",
+    ],
+)
+def test_mysql_collation_and_charset_are_dropped(noisy):
+    assert normalize_column_type(noisy) == normalize_column_type("varchar(255)")
+
+
+def test_mysql_charset_is_dropped_from_text():
+    assert normalize_column_type("TEXT CHARSET latin1") == normalize_column_type("text")
+
+
+@pytest.mark.parametrize(
+    ("with_width", "bare"),
+    [
+        ("int(11)", "int"),
+        ("integer(11)", "integer"),
+        ("bigint(20)", "bigint"),
+        ("smallint(6)", "smallint"),
+        ("mediumint(9)", "mediumint"),
+        ("INT(10) UNSIGNED", "int unsigned"),
+    ],
+)
+def test_mysql_integer_display_width_is_dropped(with_width, bare):
+    assert normalize_column_type(with_width) == normalize_column_type(bare)
+
+
+def test_integer_widths_keep_the_integer_kind():
+    assert normalize_column_type("int(11)") == "integer"
+    assert normalize_column_type("bigint(20)") == "bigint"
+    assert normalize_column_type("int(10) unsigned") == "int unsigned"
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("int unsigned", "int"),
+        ("tinyint(1)", "tinyint(4)"),
+        ("tinyint(1)", "tinyint"),
+        ("decimal(10,2)", "decimal(12,2)"),
+        ("varchar(255)", "varchar(100)"),
+        ("bigint(20)", "int(11)"),
+    ],
+)
+def test_real_mysql_type_differences_survive(first, second):
+    assert normalize_column_type(first) != normalize_column_type(second)
+
+
+def test_table_shape_applies_mysql_rules_on_load():
+    assert TableShape({"a": "int(11)"}) == TableShape({"a": "int"})
+    assert TableShape({"a": "varchar(9) COLLATE utf8mb4_bin"}) == TableShape({"a": "varchar(9)"})
+
+
+def test_mysql_retype_is_still_reported():
+    previous = TableShape({"id": "int(11)", "name": "varchar(50) collate utf8mb4_bin"})
+    current = TableShape({"id": "varchar(20)", "name": "varchar(50)"})
+
+    assert find_breaking_changes(previous, current) == (
+        BreakingChange("id", RETYPED, "integer", "varchar(20)"),
+    )
+
+
+def test_mysql_noise_alone_is_not_a_breaking_change():
+    previous = TableShape(
+        {"id": "INT(11)", "name": "VARCHAR(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"}
+    )
+    current = TableShape({"id": "int", "name": "varchar(50)"})
+
+    assert find_breaking_changes(previous, current) == ()
+
+
+@pytest.mark.parametrize(
+    ("raw", "normalized"),
+    [
+        ("NVARCHAR(max)", "nvarchar(max)"),
+        ("DATETIME2", "datetime2"),
+        ("BIT", "bit"),
+        ("MONEY", "money"),
+        ("NVARCHAR(50) COLLATE SQL_Latin1_General_CP1_CI_AS", "nvarchar(50)"),
+    ],
+)
+def test_sql_server_types_pass_through_lowercased(raw, normalized):
+    assert normalize_column_type(raw) == normalized
+
+
+@pytest.mark.parametrize(
+    ("raw", "normalized"),
+    [
+        ("character varying(20)[]", "varchar(20)[]"),
+        ("timestamp with time zone", "timestamptz"),
+        ("bit(8)", "bit(8)"),
+        ("numeric(10)", "numeric(10)"),
+        ("character(3)", "char(3)"),
+    ],
+)
+def test_postgres_output_is_unchanged_by_mysql_rules(raw, normalized):
+    assert normalize_column_type(raw) == normalized

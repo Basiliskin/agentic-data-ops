@@ -3,7 +3,12 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ValidationError
 
-from adops.domain.environment import WAREHOUSE_TYPES, Environment, ProjectSettings
+from adops.domain.environment import (
+    SOURCE_TYPES,
+    WAREHOUSE_TYPES,
+    Environment,
+    ProjectSettings,
+)
 from adops.domain.errors import Location, PipelineValidationError, RuleViolation
 from adops.domain.pipeline import DECLARED_CHECK_TYPES, STEP_TYPES, Pipeline, SyncStep
 from adops.domain.reverse_sync import ReverseSyncStep
@@ -98,8 +103,8 @@ _UNION_TAGS = {"steps": STEP_TYPES, "checks": DECLARED_CHECK_TYPES}
 
 
 def _without_union_tags(location: Location) -> Location:
-    # pydantic inserts the matched tag after `steps[i]`, `checks[k]` and an Environment's
-    # `warehouse`; it is not a YAML key.
+    # pydantic inserts the matched tag after `steps[i]`, `checks[k]`, an Environment's
+    # `warehouse` and each of its `sources.<name>`; it is not a YAML key.
     return tuple(
         part for index, part in enumerate(location) if not _is_union_tag(location[:index], part)
     )
@@ -108,6 +113,8 @@ def _without_union_tags(location: Location) -> Location:
 def _is_union_tag(before: Location, part: str | int) -> bool:
     if len(before) == 3 and before[0] == "environments" and before[2] == "warehouse":
         return part in WAREHOUSE_TYPES
+    if len(before) == 4 and before[0] == "environments" and before[2] == "sources":
+        return part in SOURCE_TYPES
     return (
         len(before) >= 2
         and isinstance(before[-1], int)

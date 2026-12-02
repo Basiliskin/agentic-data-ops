@@ -18,18 +18,20 @@ MASK = "***"
 
 @dataclass(frozen=True)
 class ResolvedConnection:
-    """A Postgres connection with its Secret Reference resolved; the password never prints."""
+    """A SQL database connection with its Secret Reference resolved; the password never prints."""
 
     host: str
     port: int
     database: str
     user: str
     password: str = field(repr=False)
+    kind: str = "postgres"
 
     def __repr__(self) -> str:
         return (
             f"ResolvedConnection(host={self.host!r}, port={self.port!r}, "
-            f"database={self.database!r}, user={self.user!r}, password={MASK!r})"
+            f"database={self.database!r}, user={self.user!r}, password={MASK!r}, "
+            f"kind={self.kind!r})"
         )
 
 

@@ -42,6 +42,14 @@ _Avoid_: input, connector (a connector is the code, the Source is the configured
 A kind of Source covered by the tool's full end-to-end test suite in CI.
 _Avoid_: supported, official, certified
 
+**Connector Test Suite**:
+One shared set of tests (`tests/connectors`) that every Source type other than Postgres runs against a real database: Full Refresh, Incremental Sync, built-in Checks, Breaking Changes, an unreachable Source and test-connection. A test is written once and runs for each Source type.
+_Avoid_: integration tests, driver tests
+
+**Connector Job**:
+A CI job that runs the Connector Test Suite for one Source type against a real database service. It does not run Docker, Dagster or dbt, and it is separate from the Docker e2e jobs.
+_Avoid_: e2e job, matrix entry
+
 **Community Source**:
 A kind of Source that can be used through PyAirbyte but is not covered by the tool's tests.
 _Avoid_: unsupported, experimental, beta

@@ -36,6 +36,7 @@ from adops.domain.pipeline import (
 from adops.domain.schema_snapshot import DLT_COLUMN_PREFIX, normalize_column_type
 
 NAMING = NamingConvention()
+SOURCE_CONNECT_TIMEOUT_SECONDS = 10
 DEFAULT_LAYOUT = SchemaLayout.default()
 
 
@@ -68,7 +69,36 @@ def _postgres_engine(connection: ResolvedConnection) -> sa.Engine:
             host=connection.host,
             port=connection.port,
             database=connection.database,
-        )
+        ),
+        connect_args={"connect_timeout": SOURCE_CONNECT_TIMEOUT_SECONDS},
+    )
+
+
+def _mysql_engine(connection: ResolvedConnection) -> sa.Engine:
+    return sa.create_engine(
+        sa.URL.create(
+            "mysql+pymysql",
+            username=connection.user,
+            password=connection.password,
+            host=connection.host,
+            port=connection.port,
+            database=connection.database,
+        ),
+        connect_args={"connect_timeout": SOURCE_CONNECT_TIMEOUT_SECONDS},
+    )
+
+
+def _mssql_engine(connection: ResolvedConnection) -> sa.Engine:
+    return sa.create_engine(
+        sa.URL.create(
+            "mssql+pymssql",
+            username=connection.user,
+            password=connection.password,
+            host=connection.host,
+            port=connection.port,
+            database=connection.database,
+        ),
+        connect_args={"login_timeout": SOURCE_CONNECT_TIMEOUT_SECONDS},
     )
 
 
@@ -111,6 +141,8 @@ def _duckdb_destination(
 
 SOURCE_ENGINES: dict[str, Callable[[ResolvedConnection], sa.Engine]] = {
     "postgres": _postgres_engine,
+    "mysql": _mysql_engine,
+    "mssql": _mssql_engine,
     "sqlite": _sqlite_engine,
 }
 
@@ -160,7 +192,7 @@ class DltSync:
         *,
         environment: str,
         warehouse_kind: str,
-        source_kind: str = "postgres",
+        source_kind: str | None = None,
         layout: SchemaLayout = DEFAULT_LAYOUT,
         rewind: CursorRewind | None = None,
     ) -> None:
@@ -173,7 +205,7 @@ class DltSync:
         self._warehouse_kind = warehouse_kind
 
     def preflight(self, step: SyncStep, source: ResolvedConnection) -> Mapping[str, SourceFacts]:
-        engine = source_engine(self._source_kind, source)
+        engine = source_engine(self._source_kind or source.kind, source)
         facts: dict[str, SourceFacts] = {}
         try:
             for table in step.tables:
@@ -187,7 +219,7 @@ class DltSync:
     def sync(
         self, step: SyncStep, source: ResolvedConnection, warehouse: ResolvedWarehouse
     ) -> SyncResult:
-        engine = source_engine(self._source_kind, source)
+        engine = source_engine(self._source_kind or source.kind, source)
         pipeline = self._warehouse_pipeline(step, warehouse)
         rows_loaded: dict[str, int] = {}
         load_facts: dict[str, LoadFacts] = {}

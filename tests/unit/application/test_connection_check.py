@@ -1,5 +1,7 @@
 from dataclasses import dataclass, field
 
+import pytest
+
 from adops.application.connection_check import (
     WAREHOUSE_UNREACHABLE,
     ConnectionKind,
@@ -15,9 +17,9 @@ from adops.domain.environment import Environment
 PASSWORD = "s3cr3t-pa55"
 
 
-def postgres(host: str, password_env: str) -> dict:
+def postgres(host: str, password_env: str, kind: str = "postgres") -> dict:
     return {
-        "type": "postgres",
+        "type": kind,
         "host": host,
         "port": 5432,
         "database": "db",
@@ -56,10 +58,15 @@ class FakeProbe:
     unreachable_hosts: set[str] = field(default_factory=set)
     duckdb_ok: bool = True
     postgres_calls: list[ResolvedConnection] = field(default_factory=list)
+    source_calls: list[ResolvedConnection] = field(default_factory=list)
     duckdb_calls: list[str] = field(default_factory=list)
 
     def postgres(self, connection: ResolvedConnection) -> bool:
         self.postgres_calls.append(connection)
+        return connection.host not in self.unreachable_hosts
+
+    def source(self, connection: ResolvedConnection) -> bool:
+        self.source_calls.append(connection)
         return connection.host not in self.unreachable_hosts
 
     def duckdb(self, path: str) -> bool:
@@ -85,12 +92,14 @@ def test_every_connection_reachable_in_order_with_sources_sorted():
     ]
     assert [c.host for c in probe.postgres_calls] == [
         "warehouse.internal",
-        "crm.internal",
-        "shop.internal",
         "hubspot.internal",
         "ads.internal",
     ]
-    assert {c.password for c in probe.postgres_calls} == {PASSWORD}
+    assert [(c.host, c.kind) for c in probe.source_calls] == [
+        ("crm.internal", "postgres"),
+        ("shop.internal", "postgres"),
+    ]
+    assert {c.password for c in [*probe.postgres_calls, *probe.source_calls]} == {PASSWORD}
 
 
 def test_an_unreachable_warehouse_still_checks_every_source_and_target():
@@ -133,7 +142,7 @@ def test_a_missing_secret_fails_only_that_source_with_the_existing_text():
     assert results[2] == ConnectionResult(
         ConnectionKind.SOURCE, "shop", False, str(MissingSecretError(["SHOP_PASSWORD"]))
     )
-    assert "shop.internal" not in [c.host for c in probe.postgres_calls]
+    assert "shop.internal" not in [c.host for c in probe.source_calls]
 
 
 def test_a_missing_secret_on_the_warehouse_or_a_target_fails_only_that_entry():
@@ -177,6 +186,7 @@ def test_a_duckdb_warehouse_is_probed_by_path_and_zero_targets_report_nothing_mo
         ok(ConnectionKind.SOURCE, "shop"),
     ]
     assert probe.duckdb_calls == ["warehouse.duckdb"]
+    assert probe.postgres_calls == []
 
 
 def test_no_message_carries_a_password_host_or_dsn():
@@ -191,3 +201,84 @@ def test_no_message_carries_a_password_host_or_dsn():
         assert PASSWORD not in message
         assert "postgresql://" not in message
         assert ".internal" not in message
+
+
+MIXED = Environment.model_validate(
+    {
+        "warehouse": postgres("warehouse.internal", "WAREHOUSE_PASSWORD"),
+        "sources": {
+            "app": postgres("app.internal", "APP_PASSWORD"),
+            "erp": postgres("erp.internal", "ERP_PASSWORD", "mssql"),
+            "shopdb": postgres("shopdb.internal", "SHOPDB_PASSWORD", "mysql"),
+        },
+        "targets": {"hubspot": postgres("hubspot.internal", "HUBSPOT_PASSWORD")},
+    }
+)
+MIXED_VALUES = {
+    name: PASSWORD
+    for name in (
+        "WAREHOUSE_PASSWORD",
+        "APP_PASSWORD",
+        "ERP_PASSWORD",
+        "SHOPDB_PASSWORD",
+        "HUBSPOT_PASSWORD",
+    )
+}
+
+
+def test_postgres_mysql_and_mssql_sources_each_go_through_the_source_probe():
+    probe = FakeProbe()
+
+    results = check_connections(MIXED, ["shopdb", "erp", "app"], MIXED_VALUES, probe)
+
+    assert results == [
+        ok(ConnectionKind.WAREHOUSE, "warehouse"),
+        ok(ConnectionKind.SOURCE, "app"),
+        ok(ConnectionKind.SOURCE, "erp"),
+        ok(ConnectionKind.SOURCE, "shopdb"),
+        ok(ConnectionKind.TARGET, "hubspot"),
+    ]
+    assert [(c.host, c.kind) for c in probe.source_calls] == [
+        ("app.internal", "postgres"),
+        ("erp.internal", "mssql"),
+        ("shopdb.internal", "mysql"),
+    ]
+    assert [c.host for c in probe.postgres_calls] == ["warehouse.internal", "hubspot.internal"]
+
+
+@pytest.mark.parametrize(("name", "kind"), [("shopdb", "mysql"), ("erp", "mssql")])
+def test_a_mysql_or_mssql_source_follows_the_source_probe_answer(name, kind):
+    for reachable in (True, False):
+        unreachable = set() if reachable else {f"{name}.internal"}
+        probe = FakeProbe(unreachable_hosts=unreachable)
+
+        [result] = check_connections(MIXED, [name], MIXED_VALUES, probe)[1:2]
+
+        expected_message = None if reachable else source_unreachable(name)
+        assert result == ConnectionResult(ConnectionKind.SOURCE, name, reachable, expected_message)
+        assert [(c.host, c.kind) for c in probe.source_calls] == [(f"{name}.internal", kind)]
+        assert all(c.host != f"{name}.internal" for c in probe.postgres_calls)
+
+
+@pytest.mark.parametrize(
+    ("name", "variable"), [("shopdb", "SHOPDB_PASSWORD"), ("erp", "ERP_PASSWORD")]
+)
+def test_a_mysql_or_mssql_source_without_its_password_is_reported_and_not_dialed(name, variable):
+    env_values = {k: v for k, v in MIXED_VALUES.items() if k != variable}
+    alone = FakeProbe()
+
+    [source_result] = check_connections(MIXED, [name], env_values, alone)[1:2]
+
+    missing = ConnectionResult(
+        ConnectionKind.SOURCE, name, False, str(MissingSecretError([variable]))
+    )
+    assert source_result == missing
+    assert alone.source_calls == []
+
+    beside = FakeProbe()
+    results = check_connections(MIXED, ["app", name], env_values, beside)
+
+    assert results[1:3] == [ok(ConnectionKind.SOURCE, "app"), missing]
+    assert [c.host for c in beside.source_calls] == ["app.internal"]
+    for result in results:
+        assert PASSWORD not in (result.message or "")

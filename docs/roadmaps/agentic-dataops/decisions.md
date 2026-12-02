@@ -201,3 +201,9 @@
 - 2026-12-02 | horizon 26 | On a Warehouse Switch adops moves .adops/dlt/<env> aside to <env>.moved-<UTC ts> (kept, never auto-deleted), prints one line and starts dlt state fresh; an unstamped folder is adopted — user choice
 - 2026-12-02 | horizon 26 | Warehouse Identity = sha256 of the Warehouse block without user/password_env; DuckDB paths hashed as written (not resolved), so a new release does not change it
 - 2026-12-02 | horizon 26 | Proof for h26 is unit tests plus two e2e cases, no new AWS soak; if the DuckDB e2e job lacks time, unit tests + the Postgres kill e2e suffice for DuckDB — user-confirmed assumption
+- 2026-12-02 | horizon 27 | New Source types: mysql (MySQL and MariaDB, via PyMySQL) and mssql (SQL Server, via pymssql); always-installed runtime deps, no extras, no ODBC driver, Server Dockerfile unchanged — user choice
+- 2026-12-02 | horizon 27 | Oracle is not part of the SQL Source family horizon; it can reuse the connector harness later — user choice
+- 2026-12-02 | horizon 27 | MySQL/SQL Server are Sources only: Reverse Sync targets stay Postgres, Warehouses stay postgres|duckdb — user choice
+- 2026-12-02 | horizon 27 | Each new Source is proven by one shared Connector Test Suite (tests/connectors) in its own CI job with a real database service; no Dagster Server, dbt or demo e2e there; e2e matrix untouched — user choice
+- 2026-12-02 | horizon 27 | The MySQL connector job also runs against MariaDB 11.4, so MariaDB support is tested, not just claimed — user choice
+- 2026-12-02 | horizon 27 | Horizon 27 phase 5 may push a feature branch and open a draft PR to prove the connector jobs on GitHub; nothing is merged — user choice

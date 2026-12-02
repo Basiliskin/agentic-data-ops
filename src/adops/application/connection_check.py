@@ -9,7 +9,12 @@ from adops.application.secrets import (
     resolve_connection,
     resolve_secret_references,
 )
-from adops.domain.environment import DuckDbConnection, Environment, PostgresConnection
+from adops.domain.environment import (
+    DuckDbConnection,
+    Environment,
+    PostgresConnection,
+    SourceConnection,
+)
 
 WAREHOUSE = "warehouse"
 WAREHOUSE_UNREACHABLE = "Warehouse is unreachable"
@@ -42,6 +47,8 @@ class ConnectionProbe(Protocol):
 
     def postgres(self, connection: ResolvedConnection) -> bool: ...
 
+    def source(self, connection: ResolvedConnection) -> bool: ...
+
     def duckdb(self, path: str) -> bool: ...
 
 
@@ -59,9 +66,7 @@ def check_connections(
         if source is None:
             results.append(ConnectionResult(ConnectionKind.SOURCE, name, False, unreachable))
         else:
-            results.append(
-                _check_postgres(ConnectionKind.SOURCE, name, source, unreachable, env_values, probe)
-            )
+            results.append(_check_source(name, source, unreachable, env_values, probe))
     for name, target in environment.targets.items():
         results.append(
             _check_postgres(
@@ -82,6 +87,21 @@ def _check_warehouse(
     return _check_postgres(
         ConnectionKind.WAREHOUSE, WAREHOUSE, warehouse, WAREHOUSE_UNREACHABLE, env_values, probe
     )
+
+
+def _check_source(
+    name: str,
+    connection: SourceConnection,
+    unreachable: str,
+    env_values: Mapping[str, str],
+    probe: ConnectionProbe,
+) -> ConnectionResult:
+    try:
+        secrets = resolve_secret_references(env_values, [connection.password_env])
+    except MissingSecretError as missing:
+        return ConnectionResult(ConnectionKind.SOURCE, name, False, str(missing))
+    ok = probe.source(resolve_connection(connection, secrets))
+    return _result(ConnectionKind.SOURCE, name, ok, unreachable)
 
 
 def _check_postgres(
