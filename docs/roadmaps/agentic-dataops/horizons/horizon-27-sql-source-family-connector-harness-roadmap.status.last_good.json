@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-27-sql-source-family-connector-harness-roadmap.json",
   "roadmapTask": "MAP #24: SQL Source family — MySQL/MariaDB and SQL Server Sources with the same Checks and Breaking Change detection, each proven in its own CI job (connector test harness)",
   "createdAt": "2026-12-02T13:56:27Z",
-  "updatedAt": "2026-12-02T15:33:22Z",
+  "updatedAt": "2026-12-02T16:03:05Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -204,8 +204,13 @@
     },
     {
       "phaseId": "connector-test-suite-and-jobs",
-      "status": "not-started",
-      "attempts": 0
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "startedAt": "2026-12-02T15:35:27Z",
+      "baseRef": "066f70f7fa145cf14137fb85ebf29b62f10a67b6",
+      "baseDirty": true,
+      "notes": "Already dirty at start: README.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,pyproject.toml,src/adops/application/connection_check.py,src/adops/application/ports.py,src/adops/application/secrets.py,src/adops/domain/environment.py,src/adops/domain/loader.py,src/adops/domain/schema_snapshot.py,src/adops/infrastructure/connection_probe.py,src/adops/infrastructure/dlt_sync.py,tests/unit/application/test_connection_check.py,tests/unit/application/test_run_pipeline.py,tests/unit/application/test_secrets.py,tests/unit/domain/test_environment.py,tests/unit/domain/test_loader.py,tests/unit/domain/test_schema_snapshot.py,tests/unit/infrastructure/test_connection_probe.py,tests/unit/infrastructure/test_dlt_sync.py,tests/unit/interface/test_mcp_server.py,tests/unit/interface/test_run_command.py,uv.lock,docs/roadmaps/agentic-dataops/horizons/horizon-27-sql-source-family-connector-harness-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-27-sql-source-family-connector-harness-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-27-sql-source-family-connector-harness-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-27-sql-source-family-connector-harness-roadmap.status.last_good.json | Changed: tests/connectors/{conftest.py,test_sync.py,test_checks_and_breaking_changes.py,test_unreachable_and_test_connection.py,dialects/mysql.py,dialects/mssql.py}, pyproject.toml (testpaths only), .github/workflows/ci.yml (connector-mysql 2-entry matrix + connector-mssql added), GLOSSARY.md, docs/adr/0020-mysql-and-sql-server-sources-through-pip-only-drivers.md. Shared 11-test suite parameterized by source_kind (fails, never skips, without DSN). Branch h27-sql-sources commit b19cb29 (all h27 work), draft PR #2; CI run 46919088994 all 6 jobs green (mysql 44s, mariadb 49s, mssql 52s). No src/adops change (no dialect quirk found).",
+      "unplannedFiles": []
     }
   ]
 }
