@@ -10,7 +10,12 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 
-from adops.application.alerts import failure_alert, notify_failure, notify_worker_lost
+from adops.application.alerts import (
+    failure_alert,
+    notify_dead_run,
+    notify_failure,
+    notify_worker_lost,
+)
 from adops.application.freshness_check import check_freshness
 from adops.application.ports import (
     ResolvedDuckDb,
@@ -27,6 +32,7 @@ from adops.domain.pipeline import Pipeline
 from adops.domain.schedule import runs_on_schedule
 from adops.domain.secret_reference import SecretReference
 from adops.infrastructure.dagster_server import (
+    DEFAULT_DEAD_RUN_INTERVAL_SECONDS,
     DEFAULT_FRESHNESS_INTERVAL_SECONDS,
     Definitions,
     Runner,
@@ -60,6 +66,8 @@ FRESHNESS_INTERVAL_VARIABLE = "ADOPS_FRESHNESS_CHECK_SECONDS"
 BAD_FRESHNESS_INTERVAL = (
     f"{FRESHNESS_INTERVAL_VARIABLE} must be a whole number of seconds, 1 or more"
 )
+DEAD_RUN_INTERVAL_VARIABLE = "ADOPS_DEAD_RUN_CHECK_SECONDS"
+BAD_DEAD_RUN_INTERVAL = f"{DEAD_RUN_INTERVAL_VARIABLE} must be a whole number of seconds, 1 or more"
 WAREHOUSE_BUSY = "skipped: a run holds the Warehouse lock"
 
 
@@ -80,7 +88,16 @@ def load_definitions(environ: Mapping[str, str]) -> Definitions:
         raise ServerConfigError(
             f"{ENVIRONMENT_VARIABLE}: Environment {environment} is not in adops.yaml"
         )
-    interval = _freshness_interval(environ)
+    interval = _seconds(
+        environ.get(FRESHNESS_INTERVAL_VARIABLE) or None,
+        DEFAULT_FRESHNESS_INTERVAL_SECONDS,
+        BAD_FRESHNESS_INTERVAL,
+    )
+    dead_run_interval = _seconds(
+        environ.get(DEAD_RUN_INTERVAL_VARIABLE),
+        DEFAULT_DEAD_RUN_INTERVAL_SECONDS,
+        BAD_DEAD_RUN_INTERVAL,
+    )
     pipelines = _pipelines(project)
     first_steps = {name: pipeline.steps[0].name for name, pipeline in pipelines.items()}
     return build_server_definitions(
@@ -102,13 +119,16 @@ def load_definitions(environ: Mapping[str, str]) -> Definitions:
         ),
         freshness_interval_seconds=interval,
         on_worker_lost=_worker_lost_notifier(project, environment, settings.alert_webhook_env),
+        on_dead_run=_dead_run_notifier(project, settings.alert_webhook_env),
+        dead_run_interval_seconds=dead_run_interval,
     )
 
 
-def _freshness_interval(environ: Mapping[str, str]) -> int:
-    value = environ.get(FRESHNESS_INTERVAL_VARIABLE) or str(DEFAULT_FRESHNESS_INTERVAL_SECONDS)
+def _seconds(value: str | None, default: int, problem: str) -> int:
+    if value is None:
+        return default
     if not value.isdigit() or int(value) < 1:
-        raise ServerConfigError(BAD_FRESHNESS_INTERVAL)
+        raise ServerConfigError(problem)
     return int(value)
 
 
@@ -187,6 +207,22 @@ def _worker_lost_notifier(
         if not url:
             return
         problem = notify_worker_lost(pipeline, environment, WebhookAlertSender(url))
+        if problem:
+            print(problem, file=sys.stderr)
+
+    return notify
+
+
+def _dead_run_notifier(
+    project: Path, webhook: SecretReference | None
+) -> Callable[[str, str], None]:
+    """The Environment comes from the run's tag: stage and prod Servers may share one database."""
+
+    def notify(pipeline: str, environment: str) -> None:
+        url = project_env(project).get(webhook.name) if webhook else None
+        if not url:
+            return
+        problem = notify_dead_run(pipeline, environment, WebhookAlertSender(url))
         if problem:
             print(problem, file=sys.stderr)
 

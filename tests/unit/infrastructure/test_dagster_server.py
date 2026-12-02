@@ -1,6 +1,10 @@
 import inspect
+import logging
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 import yaml
@@ -21,6 +25,7 @@ from dagster import (
 )
 from dagster._core.definitions.sensor_definition import SensorExecutionData
 from dagster._core.errors import DagsterInvalidConfigError
+from dagster._core.events import DagsterEvent, DagsterEventType
 from dagster._core.remote_origin import (
     InProcessCodeLocationOrigin,
     RemoteJobOrigin,
@@ -32,12 +37,22 @@ from dagster._core.types.loadable_target_origin import LoadableTargetOrigin
 from dagster._utils.schedules import is_valid_cron_string
 from pydantic import ValidationError
 
-from adops.application.alerts import notify_stale_run
-from adops.application.ports import SUCCEEDED, RunResult, StepReport, StepStatus
+from adops.application.alerts import DEAD_RUN_MESSAGE, notify_stale_run
+from adops.application.ports import (
+    SUCCEEDED,
+    RunResult,
+    StepReport,
+    StepStatus,
+    WarehouseLocked,
+)
 from adops.domain.schedule import WEEKDAYS, Schedule
 from adops.infrastructure.dagster_server import (
+    DEAD_RUN_FAILURE,
+    DEAD_RUN_SENSOR,
+    DEFAULT_DEAD_RUN_INTERVAL_SECONDS,
     DEFAULT_FRESHNESS_INTERVAL_SECONDS,
     FRESHNESS_SENSOR,
+    NO_DEAD_RUNS,
     NOTHING_TO_REPORT,
     PIPELINE_TAG,
     RELEASE_TAG,
@@ -47,8 +62,18 @@ from adops.infrastructure.dagster_server import (
     ServedPipeline,
     build_server_definitions,
     clear_stale_runs,
+    probe_run,
     worker_lost,
 )
+from adops.infrastructure.run_liveness import (
+    ENVIRONMENT_TAG,
+    LIVENESS_HELD,
+    LIVENESS_TAG,
+    LivenessUnavailable,
+    hold_liveness_lock,
+    probe_dead,
+)
+from adops.infrastructure.warehouse_lock import dbt_lock
 
 SECRET = "s3cr3t-server-sentinel"
 UNREACHABLE = "Step extract: the Source shop is unreachable"
@@ -880,3 +905,393 @@ def test_the_worker_lost_sensor_skips_a_run_the_sweep_already_alerted_for(
     evaluate_worker_lost(worker_lost_definitions(notified), instance, run_id)
 
     assert notified == []
+
+
+def add_cli_run(
+    instance: DagsterInstance, job_name: str = "orders", environment: str | None = "stage"
+) -> str:
+    """A STARTED run as `adops run` stores it once it holds its Run Liveness Lock."""
+    tags = {LIVENESS_TAG: LIVENESS_HELD}
+    if environment is not None:
+        tags[ENVIRONMENT_TAG] = environment
+    run = create_run_for_test(
+        instance, job_name=job_name, status=DagsterRunStatus.STARTED, tags=tags
+    )
+    return run.run_id
+
+
+class FakeProbe:
+    """Answers dead for every run but those in `alive`; `during` runs while the lock is held."""
+
+    def __init__(
+        self,
+        alive: frozenset[str] = frozenset(),
+        during: Callable[[DagsterInstance, str], object] | None = None,
+    ) -> None:
+        self.alive = alive
+        self.during = during
+        self.calls: list[str] = []
+
+    @contextmanager
+    def __call__(self, instance: DagsterInstance, run_id: str) -> Iterator[bool]:
+        self.calls.append(run_id)
+        if self.during is not None:
+            self.during(instance, run_id)
+        yield run_id not in self.alive
+
+
+def dead_run_definitions(
+    notified: list[tuple[str, str]], probe: Callable, **interval: int
+) -> Definitions:
+    return build_server_definitions(
+        [ServedPipeline("orders", "orders", Schedule.parse("daily at 02:00"))],
+        "Europe/Berlin",
+        run=Server(passed()).run,
+        on_failure=lambda _: None,
+        release=RELEASE,
+        warehouse_type="postgres",
+        on_dead_run=lambda pipeline, environment: notified.append((pipeline, environment)),
+        probe=probe,
+        **interval,
+    )
+
+
+def dead_run_tick(definitions: Definitions, instance: DagsterInstance) -> SensorExecutionData:
+    sensor = definitions.get_repository_def().get_sensor_def(DEAD_RUN_SENSOR)
+    return sensor.evaluate_tick(build_sensor_context(instance=instance))
+
+
+def status_by_id(instance: DagsterInstance, run_id: str) -> DagsterRunStatus:
+    run = instance.get_run_by_id(run_id)
+    assert run is not None
+    return run.status
+
+
+def test_the_dead_run_sensor_starts_running_by_itself_at_its_interval():
+    for interval, expected in (({}, 60), ({"dead_run_interval_seconds": 10}, 10)):
+        definitions = dead_run_definitions([], FakeProbe(), **interval)
+
+        Definitions.validate_loadable(definitions)
+        sensor = definitions.get_repository_def().get_sensor_def(DEAD_RUN_SENSOR)
+        assert sensor.default_status == DefaultSensorStatus.RUNNING
+        assert sensor.minimum_interval_seconds == expected
+        assert sensor.targets == []
+    assert DEFAULT_DEAD_RUN_INTERVAL_SECONDS == 60
+
+
+def test_a_dead_cli_run_is_marked_failed_and_alerted_once_over_three_ticks(
+    instance: DagsterInstance,
+):
+    run_id = add_cli_run(instance)
+    notified: list[tuple[str, str]] = []
+    definitions = dead_run_definitions(notified, FakeProbe())
+
+    messages = [dead_run_tick(definitions, instance).skip_message for _ in range(3)]
+
+    assert notified == [("orders", "stage")]
+    assert messages == [f"Pipeline orders: {DEAD_RUN_MESSAGE}", NO_DEAD_RUNS, NO_DEAD_RUNS]
+    assert status_by_id(instance, run_id) == DagsterRunStatus.FAILURE
+    assert run_failure(instance, run_id).message == DEAD_RUN_FAILURE
+
+
+def test_the_alert_names_the_environment_from_the_runs_own_tag(instance: DagsterInstance):
+    add_cli_run(instance, "orders", "prod")
+    add_cli_run(instance, "customers", None)
+    notified: list[tuple[str, str]] = []
+
+    dead_run_tick(dead_run_definitions(notified, FakeProbe()), instance)
+
+    assert sorted(notified) == [("customers", "unknown"), ("orders", "prod")]
+
+
+def test_untagged_daemon_and_dev_runs_are_never_probed(instance: DagsterInstance):
+    add_run(instance, "orders", DagsterRunStatus.STARTED)
+    dev = create_run_for_test(instance, job_name="dev", status=DagsterRunStatus.STARTED)
+    probe = FakeProbe()
+    notified: list[tuple[str, str]] = []
+
+    data = dead_run_tick(dead_run_definitions(notified, probe), instance)
+
+    assert probe.calls == []
+    assert notified == []
+    assert data.skip_message == NO_DEAD_RUNS
+    assert status_of(instance, "orders") == DagsterRunStatus.STARTED
+    assert status_by_id(instance, dev.run_id) == DagsterRunStatus.STARTED
+
+
+def test_only_started_tagged_runs_are_listed(instance: DagsterInstance):
+    for status in DagsterRunStatus:
+        if status not in (DagsterRunStatus.STARTED, DagsterRunStatus.QUEUED):
+            create_run_for_test(
+                instance,
+                job_name=status.value.lower(),
+                status=status,
+                tags={LIVENESS_TAG: LIVENESS_HELD},
+            )
+    started = add_cli_run(instance)
+    probe = FakeProbe()
+
+    dead_run_tick(dead_run_definitions([], probe), instance)
+
+    assert probe.calls == [started]
+
+
+def finish(instance: DagsterInstance, run_id: str) -> None:
+    run = instance.get_run_by_id(run_id)
+    assert run is not None
+    instance.report_dagster_event(
+        DagsterEvent(DagsterEventType.RUN_SUCCESS.value, job_name=run.job_name), run_id
+    )
+
+
+def test_a_run_that_finished_before_the_probe_answered_stays_as_it_finished(
+    instance: DagsterInstance,
+):
+    run_id = add_cli_run(instance)
+    notified: list[tuple[str, str]] = []
+
+    data = dead_run_tick(dead_run_definitions(notified, FakeProbe(during=finish)), instance)
+
+    assert status_by_id(instance, run_id) == DagsterRunStatus.SUCCESS
+    assert notified == []
+    assert data.skip_message == NO_DEAD_RUNS
+
+
+def test_a_run_deleted_before_the_probe_answered_is_skipped(instance: DagsterInstance):
+    add_cli_run(instance)
+    notified: list[tuple[str, str]] = []
+
+    def delete(instance: DagsterInstance, run_id: str) -> None:
+        instance.delete_run(run_id)
+
+    dead_run_tick(dead_run_definitions(notified, FakeProbe(during=delete)), instance)
+
+    assert notified == []
+
+
+def lock_probe(dsn: str) -> Callable:
+    return lambda _instance, run_id: probe_dead(dsn, run_id)
+
+
+def test_a_live_run_waiting_on_the_dbt_lock_is_never_marked(
+    instance: DagsterInstance, postgres_warehouse
+):
+    run_id = add_cli_run(instance)
+    notified: list[tuple[str, str]] = []
+    definitions = dead_run_definitions(notified, lock_probe(postgres_warehouse.dsn))
+    waits: list[str | None] = []
+    clock = iter(range(100))
+
+    def tick_while_waiting(_seconds: float) -> None:
+        waits.append(dead_run_tick(definitions, instance).skip_message)
+
+    with (
+        dbt_lock(postgres_warehouse.connection, timeout=1, environment="stage"),
+        hold_liveness_lock(postgres_warehouse.dsn, run_id),
+        pytest.raises(WarehouseLocked),
+        dbt_lock(
+            postgres_warehouse.connection,
+            timeout=4,
+            sleep=tick_while_waiting,
+            monotonic=lambda: next(clock),
+            environment="stage",
+        ),
+    ):
+        pass
+
+    assert waits == [NO_DEAD_RUNS] * 3
+    assert status_by_id(instance, run_id) == DagsterRunStatus.STARTED
+    assert notified == []
+
+
+def test_a_live_run_in_a_long_sync_is_never_marked(instance: DagsterInstance, postgres_warehouse):
+    run_id = add_cli_run(instance)
+    notified: list[tuple[str, str]] = []
+    definitions = dead_run_definitions(notified, lock_probe(postgres_warehouse.dsn))
+
+    with hold_liveness_lock(postgres_warehouse.dsn, run_id):
+        for _ in range(3):
+            postgres_warehouse.rows("SELECT pg_sleep(0.05)")
+            assert dead_run_tick(definitions, instance).skip_message == NO_DEAD_RUNS
+
+    assert status_by_id(instance, run_id) == DagsterRunStatus.STARTED
+    assert notified == []
+
+
+def test_a_cli_run_whose_lock_holder_exited_is_marked_on_the_next_tick(
+    instance: DagsterInstance, postgres_warehouse
+):
+    run_id = add_cli_run(instance)
+    notified: list[tuple[str, str]] = []
+    definitions = dead_run_definitions(notified, lock_probe(postgres_warehouse.dsn))
+    with hold_liveness_lock(postgres_warehouse.dsn, run_id):
+        dead_run_tick(definitions, instance)
+
+    dead_run_tick(definitions, instance)
+
+    assert status_by_id(instance, run_id) == DagsterRunStatus.FAILURE
+    assert notified == [("orders", "stage")]
+
+
+def test_the_schedule_runs_again_once_the_dead_run_is_marked(instance: DagsterInstance):
+    add_cli_run(instance)
+    definitions = dead_run_definitions([], FakeProbe())
+
+    assert isinstance(tick(instance, definitions).skip_message, str)
+    assert tick(instance, definitions).run_requests == []
+
+    dead_run_tick(definitions, instance)
+
+    assert len(tick(instance, definitions).run_requests or []) == 1
+
+
+def test_the_worker_lost_sensor_sends_nothing_for_a_run_the_dead_run_sensor_failed(
+    instance: DagsterInstance,
+):
+    run_id = add_cli_run(instance)
+    dead_run_tick(dead_run_definitions([], FakeProbe()), instance)
+    lost: list[str] = []
+
+    evaluate_worker_lost(worker_lost_definitions(lost), instance, run_id)
+
+    assert run_failure(instance, run_id).message == DEAD_RUN_FAILURE
+    assert not worker_lost(instance, run_id, DEAD_RUN_FAILURE)
+    assert lost == []
+
+
+def test_the_sensor_then_the_sweep_alert_exactly_once_in_total(instance: DagsterInstance):
+    run_id = add_cli_run(instance)
+    by_sensor: list[tuple[str, str]] = []
+    by_sweep: list[str] = []
+
+    dead_run_tick(dead_run_definitions(by_sensor, FakeProbe()), instance)
+    clear_stale_runs(instance, by_sweep.append, FakeProbe())
+
+    assert len(by_sensor) + len(by_sweep) == 1
+    assert status_by_id(instance, run_id) == DagsterRunStatus.FAILURE
+
+
+def test_the_sweep_leaves_a_cli_run_whose_lock_is_held(instance: DagsterInstance):
+    run_id = add_cli_run(instance)
+    probe = FakeProbe(alive=frozenset({run_id}))
+    notified: list[str] = []
+
+    assert clear_stale_runs(instance, notified.append, probe) == []
+    assert notified == []
+    assert probe.calls == [run_id]
+    assert status_by_id(instance, run_id) == DagsterRunStatus.STARTED
+
+
+def test_the_sweep_fails_a_dead_cli_run_and_probes_no_daemon_run(instance: DagsterInstance):
+    cli = add_cli_run(instance, "customers")
+    add_run(instance, "orders", DagsterRunStatus.STARTED)
+    probe = FakeProbe()
+    notified: list[str] = []
+
+    cleared = clear_stale_runs(instance, notified.append, probe)
+
+    assert sorted(cleared) == ["customers", "orders"]
+    assert sorted(notified) == ["customers", "orders"]
+    assert probe.calls == [cli]
+    assert run_failure(instance, cli).message == STALE_RUN_FAILURE
+
+
+def test_the_sweep_leaves_a_cli_run_it_cannot_probe(instance: DagsterInstance):
+    run_id = add_cli_run(instance)
+    notified: list[str] = []
+
+    assert clear_stale_runs(instance, notified.append) == []
+    assert notified == []
+    assert status_by_id(instance, run_id) == DagsterRunStatus.STARTED
+
+
+def test_probe_run_needs_postgres_run_storage(instance: DagsterInstance):
+    with pytest.raises(LivenessUnavailable):
+        probe_run(instance, "any")
+
+
+def test_probe_run_probes_the_run_storage_postgres(postgres_warehouse):
+    storage = SimpleNamespace(run_storage=SimpleNamespace(postgres_url=postgres_warehouse.dsn))
+    on_postgres = cast(DagsterInstance, storage)
+    run_id = "6a1f3c2e-0b7d-4e59-8c14-3d2e9f7a5b60"
+
+    with probe_run(on_postgres, run_id) as dead:
+        assert dead is True
+    with hold_liveness_lock(postgres_warehouse.dsn, run_id), probe_run(on_postgres, run_id) as dead:
+        assert dead is False
+
+
+DSN_SECRET = "postgresql://liveness_user:s3cr3t-dead-run@liveness-host.invalid/dagster"
+
+
+def test_a_raising_probe_becomes_its_type_name_and_other_runs_still_run(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    home = tmp_path / "dagster_home"
+    home.mkdir()
+    notified: list[tuple[str, str]] = []
+    with DagsterInstance.local_temp(str(home)) as instance:
+        broken = add_cli_run(instance, "orders")
+        healthy = add_cli_run(instance, "customers")
+
+        @contextmanager
+        def probe(_instance: DagsterInstance, run_id: str) -> Iterator[bool]:
+            if run_id == broken:
+                raise ConnectionRefusedError(DSN_SECRET)
+            yield True
+
+        with caplog.at_level(logging.DEBUG):
+            data = dead_run_tick(dead_run_definitions(notified, probe), instance)
+        assert status_by_id(instance, broken) == DagsterRunStatus.STARTED
+        assert status_by_id(instance, healthy) == DagsterRunStatus.FAILURE
+        texts = [
+            f"{run.tags} {entry.message}"
+            for run in instance.get_runs()
+            for entry in instance.all_logs(run.run_id)
+        ]
+
+    assert notified == [("customers", "stage")]
+    assert sorted((data.skip_message or "").splitlines()) == sorted(
+        ["ConnectionRefusedError", f"Pipeline customers: {DEAD_RUN_MESSAGE}"]
+    )
+    files = [path.read_bytes() for path in home.rglob("*") if path.is_file()]
+    assert files
+    for secret in ("s3cr3t", "liveness-host", "liveness_user"):
+        assert all(secret.encode() not in content for content in files)
+        assert all(secret not in text for text in texts)
+        assert secret not in caplog.text
+
+
+def test_a_lone_raising_probe_skips_with_exactly_its_type_name(instance: DagsterInstance):
+    add_cli_run(instance)
+
+    @contextmanager
+    def probe(_instance: DagsterInstance, _run_id: str) -> Iterator[bool]:
+        raise LivenessUnavailable()
+        yield True
+
+    data = dead_run_tick(dead_run_definitions([], probe), instance)
+
+    assert data.skip_message == "LivenessUnavailable"
+
+
+def test_a_raising_notifier_still_leaves_the_run_failed(instance: DagsterInstance):
+    run_id = add_cli_run(instance)
+
+    def notify(pipeline: str, environment: str) -> None:
+        raise ConnectionRefusedError("https://hooks.example/token")
+
+    definitions = build_server_definitions(
+        [ServedPipeline("orders", "orders", None)],
+        "Europe/Berlin",
+        run=Server(passed()).run,
+        on_failure=lambda _: None,
+        release=RELEASE,
+        warehouse_type="postgres",
+        on_dead_run=notify,
+        probe=FakeProbe(),
+    )
+    data = dead_run_tick(definitions, instance)
+
+    assert data.skip_message == "ConnectionRefusedError"
+    assert status_by_id(instance, run_id) == DagsterRunStatus.FAILURE

@@ -1,5 +1,6 @@
 import os
-from collections.abc import Iterable, MutableMapping
+from collections.abc import Callable, Iterable, MutableMapping
+from contextlib import AbstractContextManager, ExitStack
 from pathlib import Path
 
 from dagster import (
@@ -17,16 +18,26 @@ from dagster import (
     Out,
     op,
 )
+from dagster._core.utils import make_new_run_id
 
 from adops.application.ports import RunPlan, RunResult, StepReport, StepStatus, StepTask, Sync
 from adops.application.run_pipeline import run_step
 from adops.domain.checks import CheckResult
 from adops.infrastructure.dagster_server import RELEASE_TAG
+from adops.infrastructure.run_liveness import (
+    ENVIRONMENT_TAG,
+    LIVENESS_HELD,
+    LIVENESS_TAG,
+    LivenessUnavailable,
+    hold_liveness_lock,
+)
 
 AFTER = "after"
 # The CLI prints its own summary from the StepReports, so Dagster's console logger stays silent
 # (a failed Step would otherwise print a full stack trace); the run's events are still stored.
 QUIET_CONSOLE = {"loggers": {"console": {"config": {"log_level": "CRITICAL"}}}}
+
+type LivenessLock = Callable[[str, str], AbstractContextManager[None]]
 
 
 class JobCompileError(Exception):
@@ -59,26 +70,45 @@ def compile_job(
 class DagsterOrchestrator:
     """Runs a RunPlan as a Dagster job, recorded in the instance DAGSTER_HOME points to.
 
-    Each run is tagged RELEASE_TAG with `release`, the Project folder the run reads.
+    Each run is tagged RELEASE_TAG with `release`, the Project folder the run reads, and
+    ENVIRONMENT_TAG with the plan's Environment. On Postgres run storage the run holds its Run
+    Liveness Lock from before it starts until it is finished, and is tagged LIVENESS_TAG; when
+    the lock cannot be taken the run goes ahead untagged.
     """
 
-    def __init__(self, release: Path) -> None:
+    def __init__(self, release: Path, liveness_lock: LivenessLock = hold_liveness_lock) -> None:
         self.release = release
+        self.liveness_lock = liveness_lock
 
     def execute(self, plan: RunPlan, sync: Sync) -> RunResult:
         reports: dict[str, StepReport] = {}
         job = compile_job(plan, sync, reports=reports)
-        with _instance() as instance:
+        run_id = make_new_run_id()
+        tags = {RELEASE_TAG: str(self.release), ENVIRONMENT_TAG: plan.environment}
+        with _instance() as instance, ExitStack() as liveness:
+            if self._hold_liveness(liveness, instance, run_id):
+                tags[LIVENESS_TAG] = LIVENESS_HELD
             job.execute_in_process(
                 instance=instance,
                 raise_on_error=False,
                 run_config=QUIET_CONSOLE,
-                tags={RELEASE_TAG: str(self.release)},
+                run_id=run_id,
+                tags=tags,
             )
         steps = tuple(
             reports.get(task.name, StepReport(task.name, StepStatus.SKIPPED)) for task in plan.steps
         )
         return RunResult(plan.pipeline, plan.environment, steps)
+
+    def _hold_liveness(self, stack: ExitStack, instance: DagsterInstance, run_id: str) -> bool:
+        dsn = getattr(instance.run_storage, "postgres_url", None)
+        if not isinstance(dsn, str):
+            return False
+        try:
+            stack.enter_context(self.liveness_lock(dsn, run_id))
+        except LivenessUnavailable:
+            return False
+        return True
 
 
 def _instance() -> DagsterInstance:

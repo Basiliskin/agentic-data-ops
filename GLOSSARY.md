@@ -156,6 +156,14 @@ _Avoid_: external PR, untrusted PR
 The lock every Warehouse-writing run takes on one Warehouse, per Pipeline, so two runs never write to it at once. A run waits up to 30 minutes for it, then fails without retry. Branch runs and Drop use stage's lock.
 _Avoid_: mutex, run lock, concurrency limit
 
+**Run Liveness Lock**:
+A lock an `adops run` or `adops backfill` holds in the Server's Dagster database for as long as its process lives, so the Server can tell a live run from one whose process was killed. Only runs on a Postgres-backed Dagster database take it; those runs are tagged `adops/liveness`.
+_Avoid_: heartbeat, run lock (that is the Warehouse lock)
+
+**Dead Run Sensor**:
+The `adops_dead_run_check` sensor on the stage and prod Server. Every `ADOPS_DEAD_RUN_CHECK_SECONDS` (default 60) it looks at each `adops/liveness` run still shown as running; when no process holds its Run Liveness Lock, it marks the run failed and sends one alert (`a run whose process stopped was marked failed`). It never touches a run the Server itself started.
+_Avoid_: watchdog, reaper, zombie check
+
 **Secret Reference**:
 The name of a secret (e.g. `APP_DB_PASSWORD`) used in configuration in place of its value.
 _Avoid_: credential, secret (when meaning the name)

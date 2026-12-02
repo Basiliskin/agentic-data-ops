@@ -1,12 +1,20 @@
+import os
 import socket
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from dagster import DagsterInstance, DagsterRunStatus
+from dagster import DagsterInstance, DagsterRunStatus, build_sensor_context
 from dagster._core.test_utils import create_run_for_test
 from typer.testing import CliRunner
 
+from adops.infrastructure.dagster_server import (
+    DEAD_RUN_SENSOR,
+    ServedPipeline,
+    build_server_definitions,
+)
+from adops.infrastructure.run_liveness import ENVIRONMENT_TAG, LIVENESS_HELD, LIVENESS_TAG
 from adops.interface import cli, recover_command
 from adops.interface.server import ALERTS_OFF
 
@@ -123,7 +131,7 @@ def test_the_webhook_url_is_read_again_when_each_alert_is_sent(server_env, webho
 
 
 def test_an_unexpected_sweep_error_prints_only_its_type_and_exits_0(server_env, monkeypatch):
-    def broken(instance, notify):
+    def broken(instance, notify, probe):
         raise ConnectionError(f"postgresql://dagster:{SECRET}@dagster_meta/dagster")
 
     monkeypatch.setattr(recover_command, "clear_stale_runs", broken)
@@ -146,3 +154,79 @@ def test_a_project_without_a_webhook_setting_turns_alerts_off(server_env, projec
     assert code == 0
     assert out.splitlines()[0] == ALERTS_OFF
     assert err == ""
+
+
+def add_cli_run() -> str:
+    with DagsterInstance.get() as instance:
+        tags = {LIVENESS_TAG: LIVENESS_HELD, ENVIRONMENT_TAG: "stage"}
+        return create_run_for_test(
+            instance, job_name="shop_sync", status=DagsterRunStatus.STARTED, tags=tags
+        ).run_id
+
+
+def answering(dead: bool):
+    calls: list[str] = []
+
+    @contextmanager
+    def probe(instance: DagsterInstance, run_id: str) -> Iterator[bool]:
+        calls.append(run_id)
+        yield dead
+
+    return probe, calls
+
+
+def test_recover_leaves_a_cli_run_whose_lock_is_held(server_env):
+    run_id = add_cli_run()
+    daemon_run = add_run("shop_sync", DagsterRunStatus.STARTED)
+    probe, calls = answering(dead=False)
+
+    cleared = recover_command.recover(os.environ, probe)
+
+    assert cleared == ["shop_sync"]
+    assert calls == [run_id]
+    assert status_of(run_id) == DagsterRunStatus.STARTED
+    assert status_of(daemon_run) == DagsterRunStatus.FAILURE
+
+
+def test_recover_fails_a_cli_run_whose_lock_is_free(server_env):
+    run_id = add_cli_run()
+    probe, calls = answering(dead=True)
+
+    assert recover_command.recover(os.environ, probe) == ["shop_sync"]
+    assert calls == [run_id]
+    assert status_of(run_id) == DagsterRunStatus.FAILURE
+
+
+def test_the_dead_run_sensor_then_recover_send_one_alert_in_total(server_env, webhook, monkeypatch):
+    monkeypatch.setenv("ALERT_WEBHOOK_URL", webhook.url(TOKEN_PATH))
+    run_id = add_cli_run()
+    probe, _ = answering(dead=True)
+    sensor_alerts: list[tuple[str, str]] = []
+    definitions = build_server_definitions(
+        [ServedPipeline("shop_sync", "shop_sync", None)],
+        "UTC",
+        run=lambda pipeline, step: None,
+        on_failure=lambda result: None,
+        release="/srv/adops/releases/1",
+        warehouse_type="postgres",
+        on_dead_run=lambda pipeline, environment: sensor_alerts.append((pipeline, environment)),
+        probe=probe,
+    )
+    with DagsterInstance.get() as instance:
+        sensor = definitions.get_repository_def().get_sensor_def(DEAD_RUN_SENSOR)
+        sensor.evaluate_tick(build_sensor_context(instance=instance))
+
+    assert recover_command.recover(os.environ, probe) == []
+    assert len(sensor_alerts) + len(webhook.requests) == 1
+    assert status_of(run_id) == DagsterRunStatus.FAILURE
+
+
+def test_server_recover_leaves_a_cli_run_it_cannot_probe(server_env):
+    run_id = add_cli_run()
+
+    code, out, err = recover()
+
+    assert code == 0
+    assert out.splitlines() == [ALERTS_OFF]
+    assert err == ""
+    assert status_of(run_id) == DagsterRunStatus.STARTED

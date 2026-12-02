@@ -210,6 +210,22 @@ Things to know:
 - Each stage and prod run also writes Load Records (start and finish time, outcome and rows loaded
   per Step and table) to `adops._adops_load_history` in that Environment's Warehouse.
 
+## Dead run alerts
+
+A run you start by hand (`docker compose run --rm adops run ...` or `adops backfill`) holds a Run
+Liveness Lock in the Server's Dagster database while its process lives. If that process is killed,
+the Server's `adops_dead_run_check` sensor marks the run failed, so the Pipeline's Schedule runs
+again, and the alert webhook gets one message:
+
+```text
+Pipeline shop_sync in Environment stage: a run whose process stopped was marked failed
+```
+
+The Environment is the one the run was started for. The sensor checks every 60 seconds; to change
+that, set `ADOPS_DEAD_RUN_CHECK_SECONDS` in `.env` (a whole number of seconds, 1 or more) and
+restart the Server. `adops server-recover` also leaves such a run alone while its process still
+holds the lock.
+
 ## Telemetry (OpenTelemetry and Grafana)
 
 Stage and prod runs can send a trace per run, Step metrics and their result lines over
