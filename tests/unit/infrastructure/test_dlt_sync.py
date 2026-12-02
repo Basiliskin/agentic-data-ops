@@ -190,6 +190,33 @@ def test_second_incremental_sync_loads_only_advanced_rows_with_a_fresh_adapter(s
     assert (shop.project / ".adops" / "dlt" / "dev" / "adops_shop_orders").is_dir()
 
 
+def loaded_packages(shop: Shop, pipeline_name: str) -> list[Path]:
+    folder = shop.project / ".adops" / "dlt" / "dev" / pipeline_name / "load" / "loaded"
+    return sorted(folder.iterdir())
+
+
+def test_a_finished_load_keeps_no_load_package_on_disk(shop):
+    orders = step(INCREMENTAL_ORDERS)
+    shop.sync(orders)
+    shop.execute("INSERT INTO orders VALUES (4, 4, 40)")
+
+    shop.sync(orders)
+
+    assert loaded_packages(shop, "adops_shop_orders") == []
+    assert shop.warehouse_rows("SELECT count(*) FROM raw_shop.orders") == [(4,)]
+
+
+def test_a_finished_load_also_removes_packages_kept_by_an_older_version(shop):
+    orders = step(INCREMENTAL_ORDERS)
+    shop.sync(orders)
+    kept = shop.project / ".adops" / "dlt" / "dev" / "adops_shop_orders" / "load" / "loaded"
+    (kept / "1700000000.0").mkdir()
+
+    shop.sync(orders)
+
+    assert loaded_packages(shop, "adops_shop_orders") == []
+
+
 def leave_an_unfinished_load(shop: Shop, sync_step: SyncStep) -> None:
     """What a run killed after extracting, before its load finished, leaves behind."""
     pipeline = shop.adapter()._warehouse_pipeline(sync_step, shop.warehouse)

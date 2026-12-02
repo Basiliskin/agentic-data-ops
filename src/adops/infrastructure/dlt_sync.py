@@ -1,4 +1,5 @@
 import logging
+import shutil
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
@@ -263,6 +264,7 @@ def _load_table(
         _rewind_cursor(pipeline, engine, table, rewind.start)
     before = _measure_warehouse(pipeline, table)
     pipeline.run(_resource(engine, table))
+    _remove_loaded_packages(pipeline)
     row_counts = pipeline.last_trace.last_normalize_info.row_counts
     after = _measure_warehouse(pipeline, table, table.checks)
     facts = LoadFacts(
@@ -278,6 +280,13 @@ def _load_table(
         newest_values=after.newest_values,
     )
     return row_counts.get(NAMING.normalize_table_identifier(table.name), 0), facts
+
+
+def _remove_loaded_packages(pipeline: dlt.Pipeline) -> None:
+    # dlt keeps every loaded package (all its rows as files) and never removes one, so the
+    # folder grew with every run. Nothing reads them; unfinished packages live in other folders.
+    for package in (Path(pipeline.working_dir) / "load" / "loaded").glob("*"):
+        shutil.rmtree(package, ignore_errors=True)
 
 
 def _finish_pending_load(pipeline: dlt.Pipeline) -> None:
