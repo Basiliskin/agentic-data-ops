@@ -28,12 +28,15 @@ from adops.application.run_pipeline import (
 )
 from adops.domain.branch_environment import SchemaLayout
 from adops.domain.checks import CheckName, CheckStatus
+from adops.domain.environment import DuckDbConnection
 from adops.domain.pipeline import SyncStep
 from adops.domain.schema_snapshot import (
     TableShape,
     find_breaking_changes,
     normalize_column_type,
 )
+from adops.domain.warehouse_identity import warehouse_identity
+from adops.infrastructure.dlt_state_folder import ensure_warehouse_identity
 from adops.infrastructure.dlt_sync import (
     CursorRewind,
     DltSync,
@@ -245,6 +248,30 @@ def test_an_incremental_sync_after_a_killed_run_loads_its_rows_and_the_new_ones(
     ]
     assert result.load_facts["orders"].warehouse_rows_before == 3
     assert result.load_facts["orders"].cursor_max_after == 4
+
+
+def duckdb_identity(path: str) -> str:
+    return warehouse_identity(DuckDbConnection(type="duckdb", path=path))
+
+
+def test_a_load_left_by_a_killed_run_does_not_break_the_first_sync_into_a_new_warehouse(shop):
+    shop_step = step(FULL_REFRESH_CUSTOMERS, INCREMENTAL_ORDERS, name="shop")
+    state_dir = shop.project / ".adops" / "dlt" / "dev"
+    ensure_warehouse_identity(state_dir, duckdb_identity("warehouse.duckdb"))
+    shop.sync(shop_step)
+    shop.execute("INSERT INTO orders VALUES (4, 4, 40)")
+    leave_an_unfinished_load(shop, step(INCREMENTAL_ORDERS, name="shop"))
+    shop.execute("INSERT INTO orders VALUES (5, 5, 50)")
+    shop.warehouse_path = shop.project / "new.duckdb"
+    shop.warehouse = ResolvedDuckDb(str(shop.warehouse_path))
+
+    moved = ensure_warehouse_identity(state_dir, duckdb_identity("new.duckdb"))
+    result = shop.sync(shop_step)
+
+    assert moved is not None
+    assert result.rows_loaded == {"customers": 3, "orders": 5}
+    assert shop.warehouse_rows("SELECT count(*) FROM raw_shop.customers") == [(3,)]
+    assert shop.warehouse_rows("SELECT count(*) FROM raw_shop.orders") == [(5,)]
 
 
 def test_a_full_refresh_after_a_killed_run_ends_equal_to_the_source(shop):

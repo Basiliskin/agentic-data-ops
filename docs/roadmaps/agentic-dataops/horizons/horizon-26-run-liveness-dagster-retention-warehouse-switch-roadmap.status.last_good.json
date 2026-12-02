@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-26-run-liveness-dagster-retention-warehouse-switch-roadmap.json",
   "roadmapTask": "Fix the three big bugs the horizon-25 soak found: a killed adops backfill/run left STARTED (needs a run liveness signal + alert), no retention for Dagster run history and run logs, and switching an Environment's Warehouse in place keeping stale dlt state",
   "createdAt": "2026-12-02T07:50:51Z",
-  "updatedAt": "2026-12-02T10:34:03Z",
+  "updatedAt": "2026-12-02T12:53:16Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -336,12 +336,12 @@
     },
     {
       "phaseId": "warehouse-switch-e2e",
-      "status": "blocked",
+      "status": "done",
       "attempts": 1,
       "startedAt": "2026-12-02T10:11:15Z",
       "baseRef": "1b391bdaac8d5cf5f4f248004dc1e5717cecafc0",
       "baseDirty": true,
-      "notes": "already dirty at start: GLOSSARY.md docs/playbooks/back-up-and-restore-a-server.md docs/playbooks/run-stage-and-prod-on-a-mac.md docs/roadmaps/agentic-dataops/horizons/horizon-26-run-liveness-dagster-retention-warehouse-switch-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-26-run-liveness-dagster-retention-warehouse-switch-roadmap.status.last_good.json src/adops/infrastructure/dagster_server.py src/adops/infrastructure/warehouse_schemas.py src/adops/interface/drop_branch_command.py src/adops/interface/run_command.py src/adops/interface/server.py src/adops/templates/demo/.env.example src/adops/templates/plain/.env.example tests/unit/infrastructure/test_dagster_server.py tests/unit/infrastructure/test_warehouse_schemas.py tests/unit/interface/test_drop_branch_command.py tests/unit/interface/test_run_command.py tests/unit/interface/test_server.py src/adops/domain/warehouse_identity.py src/adops/infrastructure/dlt_state_folder.py tests/unit/domain/test_warehouse_identity.py tests/unit/infrastructure/test_dagster_history_purge.py tests/unit/infrastructure/test_dlt_state_folder.py  | changed: tests/e2e/test_demo_sync.py (+ discoveries.md, blockers.md lines). Adds test_a_warehouse_switch_moves_dlt_state_aside_and_loads_duckdb_in_full (postgres only): first dev shop_sync on postgres, asserts exit 0, no moved line, stamped .adops/dlt/dev; inserts order 101; switches adops.yaml to the shipped DuckDB block; second run asserts exit 0, exactly one 'old dlt state kept at' line, the named .adops/dlt/dev.moved-* folder exists with its stamp, dev warehouse block == duckdb .adops/warehouse.duckdb, and counts via warehouse() on a Demo rebuilt as duckdb == customers 20, orders 101. Local: case 13 s. Regression (check_state_folder call at run_command.py:632 replaced by pass): test FAILS, but only on the stamp/moved-line asserts — even unfixed, DuckDB got customers 20 / orders 101, so a plain switch does not reproduce the soak's 'orders does not exist' (needs a pending dlt load package). User chose: keep test, record the gap (discoveries missed-prereq + blockers line). DuckDB job select local wall 725.9 s (12:06, 14 passed); last CI run of this job at 1b391bd (with the kill case, without this test) 13:22; no CI run of this change yet (not pushed). | healer retry skipped: healerHint actions already in the test; failing criterion depends on the scenario, which the user chose not to extend.",
+      "notes": "already dirty at start: GLOSSARY.md docs/playbooks/back-up-and-restore-a-server.md docs/playbooks/run-stage-and-prod-on-a-mac.md docs/roadmaps/agentic-dataops/horizons/horizon-26-run-liveness-dagster-retention-warehouse-switch-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-26-run-liveness-dagster-retention-warehouse-switch-roadmap.status.last_good.json src/adops/infrastructure/dagster_server.py src/adops/infrastructure/warehouse_schemas.py src/adops/interface/drop_branch_command.py src/adops/interface/run_command.py src/adops/interface/server.py src/adops/templates/demo/.env.example src/adops/templates/plain/.env.example tests/unit/infrastructure/test_dagster_server.py tests/unit/infrastructure/test_warehouse_schemas.py tests/unit/interface/test_drop_branch_command.py tests/unit/interface/test_run_command.py tests/unit/interface/test_server.py src/adops/domain/warehouse_identity.py src/adops/infrastructure/dlt_state_folder.py tests/unit/domain/test_warehouse_identity.py tests/unit/infrastructure/test_dagster_history_purge.py tests/unit/infrastructure/test_dlt_state_folder.py  | changed: tests/e2e/test_demo_sync.py (+ discoveries.md, blockers.md lines). Adds test_a_warehouse_switch_moves_dlt_state_aside_and_loads_duckdb_in_full (postgres only): first dev shop_sync on postgres, asserts exit 0, no moved line, stamped .adops/dlt/dev; inserts order 101; switches adops.yaml to the shipped DuckDB block; second run asserts exit 0, exactly one 'old dlt state kept at' line, the named .adops/dlt/dev.moved-* folder exists with its stamp, dev warehouse block == duckdb .adops/warehouse.duckdb, and counts via warehouse() on a Demo rebuilt as duckdb == customers 20, orders 101. Local: case 13 s. Regression (check_state_folder call at run_command.py:632 replaced by pass): test FAILS, but only on the stamp/moved-line asserts — even unfixed, DuckDB got customers 20 / orders 101, so a plain switch does not reproduce the soak's 'orders does not exist' (needs a pending dlt load package). User chose: keep test, record the gap (discoveries missed-prereq + blockers line). DuckDB job select local wall 725.9 s (12:06, 14 passed); last CI run of this job at 1b391bd (with the kill case, without this test) 13:22; no CI run of this change yet (not pushed). | healer retry skipped: healerHint actions already in the test; failing criterion depends on the scenario, which the user chose not to extend. | done with an override (user, full-load-proven-on-new-warehouse). No compensation defined.",
       "unplannedFiles": [
         "docs/roadmaps/agentic-dataops/discoveries.md",
         "docs/roadmaps/agentic-dataops/blockers.md"
@@ -371,7 +371,6 @@
         "overallPass": false
       },
       "gateRun": "ruff check: pass; unit tests with coverage (ADOPS_TEST_POSTGRES_DSN): pass, 2798 passed, 100%; e2e -k warehouse_switch: pass; e2e DuckDB job select locally: pass, 14 passed, 725.9 s",
-      "blockedReason": "Grade: full-load-proven-on-new-warehouse 7 < 9 — the regression check cannot fail on table counts because a plain postgres->duckdb switch does not reproduce the soak bug (needs a pending dlt load package). healerHint already applied (Demo rebuilt as duckdb; test fails with the check disabled), so a healer retry cannot change this.",
       "failures": [
         {
           "kind": "grade",
@@ -379,9 +378,44 @@
           "dimensionIds": [
             "full-load-proven-on-new-warehouse"
           ],
-          "detail": "full-load-proven-on-new-warehouse 7 vs minScore 9: regression check fails on moved-line/stamp asserts, not table counts"
+          "detail": "full-load-proven-on-new-warehouse 7 vs minScore 9: regression check fails on moved-line/stamp asserts, not table counts",
+          "resolvedBy": "override",
+          "resolution": "user override of full-load-proven-on-new-warehouse (7<9)"
         }
-      ]
+      ],
+      "completedAt": "2026-12-02T12:53:16Z",
+      "override": {
+        "authorizedBy": "user",
+        "at": "2026-12-02T12:53:16Z",
+        "dimensionIds": [
+          "full-load-proven-on-new-warehouse"
+        ],
+        "reason": "User accepted the grade: a plain postgres->duckdb switch does not reproduce the soak bug (needs a pending dlt load package), so table counts cannot fail without the fix; the test still fails without the fix on the moved-line/stamp asserts. Gap kept in blockers.md.",
+        "gradeResultBefore": {
+          "phaseId": "warehouse-switch-e2e",
+          "dimensionScores": [
+            {
+              "dimensionId": "full-load-proven-on-new-warehouse",
+              "score": 7,
+              "pass": false,
+              "evidence": "Criteria 1-2 met: counts(switched) via warehouse() on Demo(...,'duckdb'), adops.yaml dev block asserted duckdb .adops/warehouse.duckdb and file exists; customers 20 / orders 101 asserted exactly. Criterion 3 NOT met as written: with check_state_folder disabled the test fails only on stamp/moved-line asserts; unfixed run still loads 20/101, so table counts cannot detect the soak's 'orders does not exist' (needs a pending dlt load package)."
+            },
+            {
+              "dimensionId": "genuine-prior-state-and-single-move",
+              "score": 9,
+              "pass": true,
+              "evidence": "First run exit 0 + stamp file before switch; second run len(moved_lines)==1, kept path parsed and its stamp asserted; first run has no moved line; order 101 past cursor. Not 10: .adops/dlt/dev re-stamp with duckdb identity not checked."
+            },
+            {
+              "dimensionId": "scoped-to-one-job-within-budget",
+              "score": 7,
+              "pass": true,
+              "evidence": "parametrize demo=['postgres'] on the test; picked by DuckDB select via module name, not by 'test_server and postgres'; no new compose stack. gh run view criterion unmet (not pushed); proxy: local DuckDB select 725.9 s, CI at parent 13:22 incl. kill case, +~13 s -> ~13.6 min."
+            }
+          ],
+          "overallPass": false
+        }
+      }
     }
   ]
 }
