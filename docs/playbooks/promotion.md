@@ -488,8 +488,10 @@ machine reboots or a container crashes. The daemon then marks any run the reboot
 and sends one alert for it. `docker compose stop` still keeps a container stopped.
 
 `adops init` copies `docker-compose.yml` once, so a Server made with an older adops does not come
-back after a reboot. Add `restart: unless-stopped` under `dagster_meta:` and under
-`dagster_daemon: &server` (and under `shop:` and `warehouse:` in a demo Project). Make the same
+back after a reboot and never rotates its container logs. Copy the `x-logging: &logging` block from
+the top of a newly made Project's `docker-compose.yml`, then add `restart: unless-stopped` and
+`logging: *logging` under `dagster_meta:` and under `dagster_daemon: &server` (and under `shop:` and
+`warehouse:` in a demo Project). Make the same
 edit in the Project repository and merge it, or the next deploy stops with `This commit changes
 the Server config: docker-compose.yml`. Then:
 

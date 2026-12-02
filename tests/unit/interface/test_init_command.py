@@ -393,6 +393,10 @@ def test_compose_without_a_profile_starts_only_pinned_ready_checked_postgres(
         assert service["image"] == "postgres:17-alpine"
         assert "pg_isready" in " ".join(service["healthcheck"]["test"])
         assert service["restart"] == "unless-stopped"
+        assert service["logging"] == ROTATED_LOGS
+
+
+ROTATED_LOGS = {"driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}}
 
 
 def test_server_services_run_from_the_bind_mounted_project(project):
@@ -412,6 +416,7 @@ def test_server_services_run_from_the_bind_mounted_project(project):
         }
         assert service["depends_on"] == {"dagster_meta": {"condition": "service_healthy"}}
         assert service["restart"] == "unless-stopped"
+        assert service["logging"] == ROTATED_LOGS
     assert services["dagster_daemon"]["command"] == [
         "sh",
         "-c",

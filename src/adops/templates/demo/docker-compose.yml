@@ -1,7 +1,15 @@
+# Docker keeps container output forever by default; rotate it so it cannot fill the disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   shop:
     image: postgres:17-alpine
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_DB: shop
       POSTGRES_USER: shop
@@ -21,6 +29,7 @@ services:
   warehouse:
     image: postgres:17-alpine
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_DB: warehouse
       POSTGRES_USER: warehouse
@@ -35,6 +44,7 @@ services:
   dagster_meta:
     image: postgres:17-alpine
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_DB: ${DAGSTER_PG_DB:?set DAGSTER_PG_DB in .env}
       POSTGRES_USER: ${DAGSTER_PG_USER:?set DAGSTER_PG_USER in .env}
@@ -50,6 +60,7 @@ services:
     profiles: [server]
     # Back after a reboot or crash; `docker compose stop` still keeps it stopped.
     restart: unless-stopped
+    logging: *logging
     build: .
     network_mode: host
     env_file: .env
