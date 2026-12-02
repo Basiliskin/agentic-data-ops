@@ -73,11 +73,13 @@ from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.reverse_sync_diff import Diff
 from adops.domain.run_log import is_plain_name
 from adops.domain.transform import TransformStep
+from adops.domain.warehouse_identity import warehouse_identity
 from adops.infrastructure.clock import SystemClock
 from adops.infrastructure.dagster_orchestrator import DagsterOrchestrator, JobCompileError
 from adops.infrastructure.dbt_transform import DbtTransform, LockedTransform
 from adops.infrastructure.deploy_state_store import WarehouseDeployStateStore
-from adops.infrastructure.dlt_sync import CursorRewind, DltSync
+from adops.infrastructure.dlt_state_folder import ensure_warehouse_identity
+from adops.infrastructure.dlt_sync import CursorRewind, DltSync, local_state_dir
 from adops.infrastructure.load_history_store import WarehouseLoadHistoryStore
 from adops.infrastructure.otel_export import OtlpRunTelemetry
 from adops.infrastructure.postgres_reverse_sync import PostgresReverseSync
@@ -627,6 +629,7 @@ def run_in_environment(
     warehouse = resolve_environment_warehouse(chosen, env)
 
     def run() -> RunResult:
+        check_state_folder(project, environment, chosen)
         records = load_project_records(project)
         fingerprinting = _fingerprinting(project, environment, kind, warehouse)
         deploy = None
@@ -669,6 +672,18 @@ def run_in_environment(
     return _holding_lock(
         project, environment, warehouse, pipeline_text, environment, run, lock_timeout
     )
+
+
+def check_state_folder(project: Path, state_environment: str, warehouse_owner: Environment) -> None:
+    """Start the dlt State Folder afresh, keeping the old one, when its Warehouse changed."""
+    state_dir = local_state_dir(project, state_environment)
+    moved = ensure_warehouse_identity(state_dir, warehouse_identity(warehouse_owner.warehouse))
+    if moved is not None:
+        kept = moved.relative_to(project)
+        typer.echo(
+            f"Warehouse changed for {state_environment}: old dlt state kept at {kept}; "
+            "starting fresh"
+        )
 
 
 def _run_sync(
@@ -736,6 +751,8 @@ def _run_branch(
     warehouse = resolve_environment_warehouse(stage, env)
 
     def run() -> RunResult:
+        # A Branch's dlt State Folder holds state for stage's Warehouse.
+        check_state_folder(project, name, stage)
         return _run_branch_locked(
             project,
             pipeline,

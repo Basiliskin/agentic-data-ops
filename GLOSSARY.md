@@ -164,6 +164,26 @@ _Avoid_: heartbeat, run lock (that is the Warehouse lock)
 The `adops_dead_run_check` sensor on the stage and prod Server. Every `ADOPS_DEAD_RUN_CHECK_SECONDS` (default 60) it looks at each `adops/liveness` run still shown as running; when no process holds its Run Liveness Lock, it marks the run failed and sends one alert (`a run whose process stopped was marked failed`). It never touches a run the Server itself started.
 _Avoid_: watchdog, reaper, zombie check
 
+**Retention Period**:
+How long the stage and prod Server keeps Dagster run history: `ADOPS_RUN_HISTORY_DAYS` days (default 30), counted from when a run finished. Set in `.env`, not in `adops.yaml`.
+_Avoid_: TTL, history limit
+
+**History Purge**:
+The `adops_history_purge` sensor on the stage and prod Server. Every hour it deletes up to 200 runs that finished before the Retention Period, with their event logs and Step output, and Schedule ticks older than it. It never deletes a queued or running run and starts no run of its own.
+_Avoid_: cleanup job, vacuum
+
+**dlt State Folder**:
+The local folder `.adops/dlt/<env>` where dlt keeps an Environment's state, the Incremental cursors included. A Branch Environment has its own (`.adops/dlt/br_<branch>`), stamped with stage's Warehouse.
+_Avoid_: dlt cache, pipeline folder
+
+**Warehouse Identity**:
+A hash of where an Environment's Warehouse is: its type, host, port and database, or its DuckDB path as written. The user and the password variable are left out, and a DuckDB path is not resolved, so a new password or a new Server release keeps it. Each dlt State Folder records the identity it belongs to.
+_Avoid_: warehouse id, connection hash
+
+**Warehouse Switch**:
+A change to an Environment's `warehouse:` block in `adops.yaml` that changes its Warehouse Identity, for example from Postgres to DuckDB. On the next run adops renames the old dlt State Folder to `<env>.moved-<UTC time>`, keeps it, prints `Warehouse changed for <env>: old dlt state kept at …; starting fresh` and starts dlt state afresh.
+_Avoid_: migration, warehouse move
+
 **Secret Reference**:
 The name of a secret (e.g. `APP_DB_PASSWORD`) used in configuration in place of its value.
 _Avoid_: credential, secret (when meaning the name)

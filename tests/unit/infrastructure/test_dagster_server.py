@@ -52,6 +52,7 @@ from adops.infrastructure.dagster_server import (
     DEFAULT_DEAD_RUN_INTERVAL_SECONDS,
     DEFAULT_FRESHNESS_INTERVAL_SECONDS,
     FRESHNESS_SENSOR,
+    HISTORY_PURGE_SENSOR,
     NO_DEAD_RUNS,
     NOTHING_TO_REPORT,
     PIPELINE_TAG,
@@ -735,9 +736,13 @@ def freshness_tick(check: Callable[[], str | None]) -> SensorExecutionData:
     return freshness_sensor(check).evaluate_tick(build_sensor_context())
 
 
-def test_without_a_freshness_check_there_is_no_sensor():
-    assert list(freshness_definitions(None).sensors or []) == []
-    assert list(two_pipelines().sensors or []) == []
+def sensor_names(definitions: Definitions) -> list[str]:
+    return [sensor.name for sensor in definitions.sensors or []]
+
+
+def test_without_a_freshness_check_the_history_purge_is_the_only_sensor():
+    assert sensor_names(freshness_definitions(None)) == [HISTORY_PURGE_SENSOR]
+    assert sensor_names(two_pipelines()) == [HISTORY_PURGE_SENSOR]
 
 
 @pytest.mark.parametrize(

@@ -9,8 +9,10 @@ from adops.application.ports import WarehouseLocked, WarehouseUnreachable
 from adops.application.run_pipeline import stage_environment
 from adops.application.secrets import MissingSecretError
 from adops.domain.branch_environment import STAGE
+from adops.domain.environment import Environment
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_project_settings
+from adops.domain.warehouse_identity import warehouse_identity
 from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT
 from adops.infrastructure.warehouse_schemas import LocalBranchState, WarehouseSchemaAdmin
 from adops.interface import run_command
@@ -59,13 +61,13 @@ def drop_project_branch(
             settings_text,
             branch,
             env,
-            build_warehouse_schemas(project, stage.warehouse.type),
+            build_warehouse_schemas(project, stage),
             build_branch_state(project),
         )
 
 
-def build_warehouse_schemas(project: Path, warehouse_kind: str) -> WarehouseSchemas:
-    return WarehouseSchemaAdmin(project, warehouse_kind)
+def build_warehouse_schemas(project: Path, stage: Environment) -> WarehouseSchemas:
+    return WarehouseSchemaAdmin(project, stage.warehouse.type, warehouse_identity(stage.warehouse))
 
 
 def build_branch_state(project: Path) -> BranchState:

@@ -9,6 +9,7 @@ limits the whole Server to one run.
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
@@ -25,6 +26,7 @@ from dagster import (
     OpExecutionContext,
     RetryRequested,
     RunFailureSensorContext,
+    RunRecord,
     RunRequest,
     RunsFilter,
     ScheduleDefinition,
@@ -37,7 +39,8 @@ from dagster import (
     op,
     run_failure_sensor,
 )
-from dagster._core.storage.dagster_run import NOT_FINISHED_STATUSES, DagsterRun
+from dagster._core.scheduler.instigation import InstigatorType
+from dagster._core.storage.dagster_run import FINISHED_STATUSES, NOT_FINISHED_STATUSES, DagsterRun
 
 from adops.application.alerts import DEAD_RUN_MESSAGE
 from adops.application.ports import SUCCEEDED, RunResult
@@ -68,8 +71,12 @@ SERIAL_WAREHOUSE_TYPES = frozenset({"duckdb"})
 FRESHNESS_SENSOR = "adops_freshness_check"
 WORKER_LOST_SENSOR = "adops_worker_lost_alert"
 DEAD_RUN_SENSOR = "adops_dead_run_check"
+HISTORY_PURGE_SENSOR = "adops_history_purge"
 DEFAULT_FRESHNESS_INTERVAL_SECONDS = 60
 DEFAULT_DEAD_RUN_INTERVAL_SECONDS = 60
+DEFAULT_RUN_HISTORY_DAYS = 30
+HISTORY_PURGE_INTERVAL_SECONDS = 3600
+PURGE_BATCH_LIMIT = 200
 NOTHING_TO_REPORT = "freshness checked: nothing to report"
 NO_DEAD_RUNS = "dead runs checked: none found"
 UNKNOWN_ENVIRONMENT = "unknown"
@@ -108,6 +115,7 @@ def build_server_definitions(
     on_dead_run: DeadRunNotifier | None = None,
     dead_run_interval_seconds: int = DEFAULT_DEAD_RUN_INTERVAL_SECONDS,
     probe: LivenessProbe | None = None,
+    run_history_days: int = DEFAULT_RUN_HISTORY_DAYS,
 ) -> Definitions:
     """`run` reads any secret itself, inside the run worker; none goes into run config or tags.
 
@@ -118,6 +126,8 @@ def build_server_definitions(
     process stopped, which no Step could report.
     `on_dead_run`, when given, adds a sensor that marks a CLI run holding no Run Liveness Lock
     FAILURE and calls `on_dead_run` once for it.
+    `run_history_days` is the Retention Period: an hourly sensor deletes runs that finished
+    longer ago, with their logs, and older schedule ticks.
     `resume_points` holds, per Dagster run id, the Step a waiting retry starts at. It lives only
     in the worker process: a crash loses it, and max_resume_run_attempts 0 then fails the run.
     """
@@ -140,7 +150,7 @@ def build_server_definitions(
         for job_def, (_, _, schedule) in zip(jobs, pipelines, strict=True)
         if schedule is not None
     ]
-    sensors: list[SensorDefinition] = []
+    sensors = [_history_purge_sensor(run_history_days)]
     if check_freshness is not None:
         sensors.append(_freshness_sensor(check_freshness, freshness_interval_seconds))
     if on_worker_lost is not None:
@@ -244,6 +254,55 @@ def in_use_release_folders(instance: DagsterInstance, releases: PurePosixPath) -
         elif PurePosixPath(tag).parent == releases:
             names.add(PurePosixPath(tag).name)
     return ReleasesInUse(frozenset(names), untagged)
+
+
+
+@dataclass(frozen=True)
+class PurgedHistory:
+    runs: int
+    schedules: int
+    """Schedules whose ticks older than the cutoff were deleted."""
+
+
+def purge_history(instance: DagsterInstance, cutoff: datetime, batch_limit: int) -> PurgedHistory:
+    """Deletes at most `batch_limit` runs that finished before `cutoff`, then old schedule ticks.
+
+    Dagster itself keeps runs, their event logs and compute logs forever. A run is old by when it
+    ended, not when it started: a long backfill that ended yesterday is kept. Unfinished runs are
+    never touched.
+    """
+    runs = _purge_runs(instance, cutoff, batch_limit)
+    schedules = instance.all_instigator_state(instigator_type=InstigatorType.SCHEDULE)
+    for state in schedules:
+        instance.purge_ticks(state.instigator_origin_id, state.selector_id, cutoff.timestamp())
+    return PurgedHistory(runs=runs, schedules=len(schedules))
+
+
+def _purge_runs(instance: DagsterInstance, cutoff: datetime, batch_limit: int) -> int:
+    # A run updated before the cutoff may still have ended after it, or have no end time.
+    # Paging past the last such kept run means a batch full of them never stalls the purge.
+    finished_before = RunsFilter(statuses=FINISHED_STATUSES, updated_before=cutoff)
+    deleted = 0
+    after: str | None = None
+    while deleted < batch_limit:
+        page = instance.get_run_records(
+            finished_before, limit=batch_limit - deleted, ascending=True, cursor=after
+        )
+        if not page:
+            break
+        for record in page:
+            if _ended_before(record, cutoff):
+                run_id = record.dagster_run.run_id
+                instance.compute_log_manager.delete_logs(prefix=[run_id])
+                instance.delete_run(run_id)
+                deleted += 1
+            else:
+                after = record.dagster_run.run_id
+    return deleted
+
+
+def _ended_before(record: RunRecord, cutoff: datetime) -> bool:
+    return record.end_time is not None and record.end_time < cutoff.timestamp()
 
 
 def _job_tags(pipeline: str, serial: bool) -> dict[str, str]:
@@ -359,5 +418,28 @@ def _dead_run_sensor(
         name=DEAD_RUN_SENSOR,
         evaluation_fn=evaluate,
         minimum_interval_seconds=interval,
+        default_status=DefaultSensorStatus.RUNNING,
+    )
+
+
+def _history_purge_sensor(days: int) -> SensorDefinition:
+    """Purges inside the sensor tick, so the purge itself takes no Run Slot and leaves no run."""
+
+    def evaluate(context: SensorEvaluationContext) -> SkipReason:
+        cutoff = datetime.now(UTC) - timedelta(days=days)
+        try:
+            purged = purge_history(context.instance, cutoff, PURGE_BATCH_LIMIT)
+        except Exception as error:
+            # Only the type: a storage error may hold the metadata DSN.
+            return SkipReason(type(error).__name__)
+        return SkipReason(
+            f"history purged: {purged.runs} runs older than {days} days, "
+            f"ticks of {purged.schedules} schedules"
+        )
+
+    return SensorDefinition(
+        name=HISTORY_PURGE_SENSOR,
+        evaluation_fn=evaluate,
+        minimum_interval_seconds=HISTORY_PURGE_INTERVAL_SECONDS,
         default_status=DefaultSensorStatus.RUNNING,
     )

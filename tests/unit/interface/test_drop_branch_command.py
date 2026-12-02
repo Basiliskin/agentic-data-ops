@@ -7,6 +7,7 @@ from typer.testing import CliRunner
 
 from adops.application.drop_branch import BranchState, WarehouseSchemas
 from adops.application.ports import ResolvedConnection, ResolvedWarehouse, WarehouseLocked
+from adops.domain.environment import DuckDbConnection, Environment
 from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT
 from adops.infrastructure.warehouse_schemas import LocalBranchState, WarehouseSchemaAdmin
 from adops.interface import cli, drop_branch_command
@@ -304,7 +305,8 @@ def test_a_folder_without_adops_yaml_is_rejected(tmp_path):
 
 
 def test_the_builders_return_the_real_adapters(tmp_path):
-    schemas_port = drop_branch_command.build_warehouse_schemas(tmp_path, "duckdb")
+    stage = Environment(warehouse=DuckDbConnection(type="duckdb", path="stage.duckdb"), sources={})
+    schemas_port = drop_branch_command.build_warehouse_schemas(tmp_path, stage)
     state = drop_branch_command.build_branch_state(tmp_path)
 
     assert isinstance(schemas_port, WarehouseSchemaAdmin)

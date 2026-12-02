@@ -86,3 +86,4 @@
 - 2026-11-30 | horizon 24 | Does the back-up-and-restore playbook still restore a consistent Server (adops schema, _dlt_pipeline_state, release folders) when the backup is taken during parallel runs?
 - 2026-11-30 | horizon 24 | With Run Slots per Pipeline, does the Postgres Server's memory and disk (dbt, dlt staging, Dagster storage, logs) stay bounded over a multi-day run?
 - 2026-11-30 | horizon 24 | Phase dbt-lock-around-transforms should add the dbt Lock to the promotion.md lock section; phase 1 left it out by amendment because the lock did not exist yet. — resolved
+- 2026-12-02 | horizon 26 | No e2e reproduces the soak's 'orders does not exist' (pending dlt load package replayed into a new Warehouse); the h26 switch test proves only the move-aside + full load

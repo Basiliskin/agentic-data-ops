@@ -34,6 +34,7 @@ from adops.domain.secret_reference import SecretReference
 from adops.infrastructure.dagster_server import (
     DEFAULT_DEAD_RUN_INTERVAL_SECONDS,
     DEFAULT_FRESHNESS_INTERVAL_SECONDS,
+    DEFAULT_RUN_HISTORY_DAYS,
     Definitions,
     Runner,
     ServedPipeline,
@@ -68,6 +69,8 @@ BAD_FRESHNESS_INTERVAL = (
 )
 DEAD_RUN_INTERVAL_VARIABLE = "ADOPS_DEAD_RUN_CHECK_SECONDS"
 BAD_DEAD_RUN_INTERVAL = f"{DEAD_RUN_INTERVAL_VARIABLE} must be a whole number of seconds, 1 or more"
+RUN_HISTORY_DAYS_VARIABLE = "ADOPS_RUN_HISTORY_DAYS"
+BAD_RUN_HISTORY_DAYS = f"{RUN_HISTORY_DAYS_VARIABLE} must be a whole number of days, 1 or more"
 WAREHOUSE_BUSY = "skipped: a run holds the Warehouse lock"
 
 
@@ -88,15 +91,20 @@ def load_definitions(environ: Mapping[str, str]) -> Definitions:
         raise ServerConfigError(
             f"{ENVIRONMENT_VARIABLE}: Environment {environment} is not in adops.yaml"
         )
-    interval = _seconds(
+    interval = _whole_number(
         environ.get(FRESHNESS_INTERVAL_VARIABLE) or None,
         DEFAULT_FRESHNESS_INTERVAL_SECONDS,
         BAD_FRESHNESS_INTERVAL,
     )
-    dead_run_interval = _seconds(
+    dead_run_interval = _whole_number(
         environ.get(DEAD_RUN_INTERVAL_VARIABLE),
         DEFAULT_DEAD_RUN_INTERVAL_SECONDS,
         BAD_DEAD_RUN_INTERVAL,
+    )
+    run_history_days = _whole_number(
+        environ.get(RUN_HISTORY_DAYS_VARIABLE),
+        DEFAULT_RUN_HISTORY_DAYS,
+        BAD_RUN_HISTORY_DAYS,
     )
     pipelines = _pipelines(project)
     first_steps = {name: pipeline.steps[0].name for name, pipeline in pipelines.items()}
@@ -121,10 +129,11 @@ def load_definitions(environ: Mapping[str, str]) -> Definitions:
         on_worker_lost=_worker_lost_notifier(project, environment, settings.alert_webhook_env),
         on_dead_run=_dead_run_notifier(project, settings.alert_webhook_env),
         dead_run_interval_seconds=dead_run_interval,
+        run_history_days=run_history_days,
     )
 
 
-def _seconds(value: str | None, default: int, problem: str) -> int:
+def _whole_number(value: str | None, default: int, problem: str) -> int:
     if value is None:
         return default
     if not value.isdigit() or int(value) < 1:

@@ -46,6 +46,7 @@ from adops.domain.accepted_change_record import AcceptedChangeRecord
 from adops.domain.branch_environment import SchemaLayout
 from adops.domain.checks import LoadFacts, SourceFacts
 from adops.domain.deploy_rerun import DeployState, settings_marker
+from adops.domain.environment import PostgresConnection
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_pipeline, load_project_settings
 from adops.domain.pipeline import SyncStep, SyncTable
@@ -53,6 +54,7 @@ from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.reverse_sync_diff import Diff, Row
 from adops.domain.schema_snapshot import TableShape
 from adops.domain.transform import DbtTestFacts, DbtTestStatus, TransformStep
+from adops.domain.warehouse_identity import warehouse_identity
 from adops.infrastructure.clock import SystemClock
 from adops.infrastructure.dagster_orchestrator import DagsterOrchestrator, JobCompileError
 from adops.infrastructure.dbt_transform import (
@@ -3181,3 +3183,114 @@ def test_the_dbt_lock_check_never_waits(postgres_warehouse):
         with pytest.raises(WarehouseLocked, match="dev"):
             with run_command.build_dbt_lock(warehouse, "dev"):
                 pytest.fail("two dbt Lock holders at once")
+
+
+DEV_WAREHOUSE_BLOCK = PostgresConnection(
+    type="postgres",
+    host="localhost",
+    port=5433,
+    database="w",
+    user="w",
+    password_env="ADOPS_TEST_WAREHOUSE_PASSWORD",
+)
+STAGE_WAREHOUSE_BLOCK = PostgresConnection(
+    type="postgres",
+    host="stage-warehouse",
+    port=5434,
+    database="w",
+    user="w",
+    password_env="ADOPS_TEST_STAGE_PASSWORD",
+)
+
+
+class StepRecordingSync(FakeSync):
+    def __init__(self, events: list[str]) -> None:
+        super().__init__()
+        self.events = events
+
+    def preflight(self, step, source):
+        self.events.append("step")
+        return super().preflight(step, source)
+
+
+@pytest.fixture
+def identity_checks(monkeypatch):
+    events: list[str] = []
+    checks: list[tuple[Path, str]] = []
+
+    def check(state_dir: Path, identity: str) -> None:
+        events.append("check")
+        checks.append((state_dir, identity))
+
+    monkeypatch.setattr(run_command, "ensure_warehouse_identity", check)
+    monkeypatch.setattr(run_command, "build_sync", lambda *_, **__: StepRecordingSync(events))
+    return events, checks
+
+
+@pytest.mark.usefixtures("orchestrator")
+def test_the_warehouse_identity_is_checked_before_the_first_step(project, identity_checks):
+    events, checks = identity_checks
+
+    result = invoke(project)
+
+    assert result.exit_code == 0, result.output
+    assert events[0] == "check" and events.count("check") == 1 and "step" in events
+    assert checks == [(project / ".adops" / "dlt" / "dev", warehouse_identity(DEV_WAREHOUSE_BLOCK))]
+
+
+def test_a_server_run_checks_the_warehouse_identity_first(project, identity_checks):
+    events, checks = identity_checks
+
+    result = run_command.run_in_environment(project, "shop_sync", "dev", InOrderOrchestrator())
+
+    assert result.succeeded, result.steps
+    assert events[0] == "check"
+    assert checks[0][0] == project / ".adops" / "dlt" / "dev"
+
+
+def test_a_branch_folder_is_checked_with_stages_warehouse(project, branch_project, monkeypatch):
+    checks: list[tuple[Path, str]] = []
+    monkeypatch.setattr(
+        run_command,
+        "ensure_warehouse_identity",
+        lambda state_dir, identity: checks.append((state_dir, identity)),
+    )
+
+    result = invoke(project, "--branch", "feat")
+
+    assert result.exit_code == 0, result.output
+    assert checks == [
+        (project / ".adops" / "dlt" / "br_feat", warehouse_identity(STAGE_WAREHOUSE_BLOCK))
+    ]
+
+
+@pytest.mark.usefixtures("sync", "orchestrator")
+def test_a_warehouse_switch_prints_one_line_with_the_kept_folder_only(project):
+    assert invoke(project).exit_code == 0
+    state = project / ".adops" / "dlt" / "dev"
+    (state / "cursor.json").write_text("old")
+    (project / "adops.yaml").write_text(SETTINGS.replace("port: 5433", "port: 6543"))
+
+    result = invoke(project)
+
+    assert result.exit_code == 0, result.output
+    switch = [line for line in result.output.splitlines() if line.startswith("Warehouse")]
+    [moved] = list(state.parent.glob("dev.moved-*"))
+    assert switch == [
+        f"Warehouse changed for dev: old dlt state kept at .adops/dlt/{moved.name}; starting fresh"
+    ]
+    for leak in ("localhost", "5433", "6543", "user", SENTINEL, str(project)):
+        assert leak not in switch[0]
+    assert (moved / "cursor.json").read_text() == "old"
+    assert not (state / "cursor.json").exists()
+
+
+@pytest.mark.usefixtures("sync", "orchestrator")
+def test_an_unchanged_warehouse_prints_no_switch_line(project):
+    invoke(project)
+
+    result = invoke(project)
+
+    assert result.exit_code == 0, result.output
+    assert "Warehouse changed" not in result.output
+    assert list((project / ".adops" / "dlt").glob("dev.moved-*")) == []

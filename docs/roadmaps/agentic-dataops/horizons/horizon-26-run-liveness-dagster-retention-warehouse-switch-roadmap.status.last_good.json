@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-26-run-liveness-dagster-retention-warehouse-switch-roadmap.json",
   "roadmapTask": "Fix the three big bugs the horizon-25 soak found: a killed adops backfill/run left STARTED (needs a run liveness signal + alert), no retention for Dagster run history and run logs, and switching an Environment's Warehouse in place keeping stale dlt state",
   "createdAt": "2026-12-02T07:50:51Z",
-  "updatedAt": "2026-12-02T09:35:47Z",
+  "updatedAt": "2026-12-02T10:34:03Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -135,7 +135,7 @@
     },
     {
       "phaseId": "kill-cli-run-e2e",
-      "status": "awaiting-verification",
+      "status": "done",
       "attempts": 1,
       "startedAt": "2026-12-02T08:40:37Z",
       "baseRef": "904439a210feca9a9cc001afb5df853c96d3239c",
@@ -158,22 +158,230 @@
           "resolvedBy": "gate-fix",
           "resolution": "event_logs stores RUN_FAILURE as PIPELINE_FAILURE; query uses DagsterEventType.RUN_FAILURE.value"
         }
-      ]
+      ],
+      "completedAt": "2026-12-02T09:36:47Z",
+      "gradeResult": {
+        "phaseId": "kill-cli-run-e2e",
+        "dimensionScores": [
+          {
+            "dimensionId": "real-kill-of-a-live-locked-run",
+            "score": 9,
+            "pass": true,
+            "evidence": "All criteria met; run_id from liveness-tagged STARTED poll; STARTED+Running asserted before kill; daemon StartedAt unchanged; same run_id FAILURE; DEAD_RUN_FAILURE event ties it to the sensor; no restart. Not 10: liveness tag checked in the poll, not again at the kill."
+          },
+          {
+            "dimensionId": "single-alert-and-fresh-scheduled-success",
+            "score": 8,
+            "pass": true,
+            "evidence": "Waits 2x interval + poll then [body] unpack; pipeline/environment asserted; no 127.0.0.1/Traceback/passwords; next SUCCESS ignores pre-kill scheduled runs, created after kill, no liveness tag. took Ns not visible in CI log (no -s)."
+          },
+          {
+            "dimensionId": "isolation-and-cleanup",
+            "score": 9,
+            "pass": true,
+            "evidence": "uuid container name; docker rm -f in finally; source lock in ExitStack released on failure; function-scoped server fixture. Empty docker ps reported locally only."
+          },
+          {
+            "dimensionId": "both-jobs-within-budget",
+            "score": 9,
+            "pass": true,
+            "evidence": "CI run 46850020595 at HEAD: Postgres 13m48s, DuckDB 14m44s, both success under 18 min; test runs in both selects. Not 10: case duration not in CI log."
+          }
+        ],
+        "overallPass": true
+      }
     },
     {
       "phaseId": "history-purge",
-      "status": "not-started",
-      "attempts": 0
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-02T09:37:54Z",
+      "baseRef": "1b391bdaac8d5cf5f4f248004dc1e5717cecafc0",
+      "baseDirty": false,
+      "notes": "Files: src/adops/infrastructure/dagster_server.py, src/adops/interface/server.py, tests/unit/infrastructure/test_dagster_history_purge.py (new), tests/unit/infrastructure/test_dagster_server.py, tests/unit/interface/test_server.py, src/adops/templates/{demo,plain}/.env.example, docs/playbooks/run-stage-and-prod-on-a-mac.md, docs/playbooks/back-up-and-restore-a-server.md, GLOSSARY.md. Adds an hourly adops_history_purge sensor (always on, 200 runs/tick, cursor-paged past kept records) deleting runs finished before now-ADOPS_RUN_HISTORY_DAYS (default 30) with event logs + compute-log folders, plus old schedule ticks; server.py _seconds renamed _whole_number and reused for days. Amendment 1: purge code lives in dagster_server.py, not a new module. Compensation known: set ADOPS_RUN_HISTORY_DAYS large and restart the Server, or revert; deleted runs come back only from a Server backup.",
+      "unplannedFiles": [],
+      "failures": [
+        {
+          "kind": "gate",
+          "at": "2026-12-02T09:48:01Z",
+          "gate": "uv run pytest tests/unit --cov",
+          "detail": "FAILED test_dagster_orchestrator.py::test_only_the_dagster_adapter_imports_dagster (new dagster_history_purge.py imports dagster)",
+          "resolvedBy": "gate-fix",
+          "resolution": "purge_history moved into dagster_server.py (amendment 1); the import-boundary test is unchanged"
+        }
+      ],
+      "amendments": [
+        {
+          "at": "2026-12-02T09:48:01Z",
+          "by": "execute",
+          "reason": "An architecture test (test_only_the_dagster_adapter_imports_dagster) allows only dagster_orchestrator.py and dagster_server.py to import dagster. A new dagster_history_purge.py module would have to loosen that guard, so purge_history lives in dagster_server.py; same goal, same behaviour.",
+          "grounding": "tests/unit/infrastructure/test_dagster_orchestrator.py:579-597",
+          "before": {
+            "filesAffected": [
+              "src/adops/infrastructure/dagster_history_purge.py (new)"
+            ],
+            "changes": [
+              "Create dagster_history_purge.py with purge_history(instance, cutoff, batch_limit) -> counts."
+            ]
+          },
+          "after": {
+            "filesAffected": [
+              "src/adops/infrastructure/dagster_server.py (purge_history and PurgedHistory added here)"
+            ],
+            "changes": [
+              "Add purge_history(instance, cutoff, batch_limit) -> PurgedHistory to dagster_server.py; behaviour unchanged. Tests stay in tests/unit/infrastructure/test_dagster_history_purge.py."
+            ]
+          }
+        }
+      ],
+      "gateRun": "ruff check: pass; pytest tests/unit --cov (100% line+branch): pass, 2764 passed; uv build --wheel + .env.example in wheel: pass; templates dagster.yaml diff: empty",
+      "completedAt": "2026-12-02T09:54:19Z",
+      "gradeResult": {
+        "phaseId": "history-purge",
+        "dimensionScores": [
+          {
+            "dimensionId": "deletes-exactly-old-finished-runs",
+            "score": 9,
+            "pass": true,
+            "evidence": "All 4 passCriteria tested (seven seeded runs, logs+compute folders, prefix neighbour, counts); end_time filter plus cursor past kept records. Not 10: the 40d/2d seed alone cannot tell end_time from updated_before."
+          },
+          {
+            "dimensionId": "schedule-ticks-pruned-only",
+            "score": 9,
+            "pass": true,
+            "evidence": "Two schedules purged, sensor tick kept, cutoff±1s boundary, float before. Not 10: ticks of schedules with no stored state are not purged; count is states visited."
+          },
+          {
+            "dimensionId": "bounded-runless-progressing-sensor",
+            "score": 9,
+            "pass": true,
+            "evidence": "450 runs drain 200/200/50/0 with no RunRequest and no new run; type-only skip on error; 3600 s RUNNING by default. Not 10: error stub fails after run deletion, not inside it."
+          },
+          {
+            "dimensionId": "retention-config-and-upgrade-path",
+            "score": 9,
+            "pass": true,
+            "evidence": "Default 30, 7, bad values with plain message, marker unchanged, both .env.example lines, dagster.yaml untouched, docs+glossary. Not 10: marker test is near-tautological."
+          }
+        ],
+        "overallPass": true
+      }
     },
     {
       "phaseId": "warehouse-identity-check",
-      "status": "not-started",
-      "attempts": 0
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-02T10:05:00Z",
+      "baseRef": "1b391bdaac8d5cf5f4f248004dc1e5717cecafc0",
+      "baseDirty": true,
+      "notes": "Pre-existing dirty paths at start (history-purge phase, uncommitted): GLOSSARY.md, docs/playbooks/back-up-and-restore-a-server.md, docs/playbooks/run-stage-and-prod-on-a-mac.md, src/adops/infrastructure/dagster_server.py, src/adops/interface/server.py, src/adops/templates/{demo,plain}/.env.example, tests/unit/infrastructure/test_dagster_server.py, tests/unit/interface/test_server.py, tests/unit/infrastructure/test_dagster_history_purge.py, the h26 ledger files. This phase: src/adops/domain/warehouse_identity.py (new), src/adops/infrastructure/dlt_state_folder.py (new), src/adops/interface/run_command.py, src/adops/infrastructure/warehouse_schemas.py, src/adops/interface/drop_branch_command.py, tests/unit/domain/test_warehouse_identity.py (new), tests/unit/infrastructure/test_dlt_state_folder.py (new), tests/unit/interface/test_run_command.py, tests/unit/infrastructure/test_warehouse_schemas.py, tests/unit/interface/test_drop_branch_command.py, plus new sections in GLOSSARY.md (dlt State Folder, Warehouse Identity, Warehouse Switch), run-stage-and-prod-on-a-mac.md (Move a Server to another Warehouse) and the dlt state row of back-up-and-restore-a-server.md. Change: warehouse_identity() hashes the Warehouse block minus user/password_env (DuckDB path normpath only, no resolve); ensure_warehouse_identity() stamps/adopts/moves .adops/dlt/<env> to <env>.moved-<UTC ts> under a sibling <env>.identity.lock flock; run_command.check_state_folder runs it first inside the locked run() of run_in_environment and of _run_branch (Branch runs do not go through run_in_environment, so the Branch check is in _run_branch with stage Environment) and echoes one line with the project-relative moved path; WarehouseSchemaAdmin takes stage identity and checks before dlt.pipeline (drop_branch_command builds it from the stage Environment). Branch folders are br_<branch>, not stage__<branch> as the contract text said. An unreadable stamp is treated as a mismatch (moved aside, kept). Compensation known: rename .adops/dlt/<env>.moved-<ts> back, delete adops-warehouse-identity.json, revert the phase.",
+      "unplannedFiles": [
+        "src/adops/interface/drop_branch_command.py",
+        "tests/unit/interface/test_drop_branch_command.py"
+      ],
+      "failures": [
+        {
+          "at": "2026-12-02T10:08:45Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "gate",
+          "gate": "uv run ruff check",
+          "detail": "E501 line too long (104 > 100) in tests/unit/infrastructure/test_warehouse_schemas.py:287 after adding the identity argument",
+          "resolvedBy": "gate-fix",
+          "resolution": "split the call over two lines"
+        },
+        {
+          "at": "2026-12-02T10:08:45Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "gate",
+          "gate": "uv run pytest tests/unit --cov",
+          "detail": "3 failed: new STAGE_WAREHOUSE constant appended to test_run_command.py shadowed the existing ResolvedConnection STAGE_WAREHOUSE used by lock tests",
+          "resolvedBy": "gate-fix",
+          "resolution": "renamed the new constants to DEV_WAREHOUSE_BLOCK / STAGE_WAREHOUSE_BLOCK"
+        }
+      ],
+      "completedAt": "2026-12-02T10:09:57Z",
+      "gradeResult": {
+        "phaseId": "warehouse-identity-check",
+        "dimensionScores": [
+          {
+            "dimensionId": "identity-stable-and-secret-free",
+            "score": 9,
+            "pass": true,
+            "evidence": "test_warehouse_identity.py: user/password_env ignored, host/db/port change it, pg!=duckdb, same relative path under two release roots equal; no resolve(). Partial: identity-file leak test stamps a synthetic hash, not warehouse_identity(block)."
+          },
+          {
+            "dimensionId": "folder-transitions-safe",
+            "score": 9,
+            "pass": true,
+            "evidence": "missing/adopt/same/mismatch covered; mismatch compares nested bytes under moved path; IDENTIFIER imported; interrupted _stamp keeps old file, no .tmp; same identity after move returns None. Uses stage__feature_x though Branches are br_<branch>."
+          },
+          {
+            "dimensionId": "race-safe-under-concurrent-runs",
+            "score": 9,
+            "pass": true,
+            "evidence": "Barrier(2) two-thread test: one move, one stamped folder, no errors; vanish-before-rename test ends fresh stamped; fcntl.flock with <env>.identity.lock beside the folder."
+          },
+          {
+            "dimensionId": "check-precedes-every-dlt-pipeline",
+            "score": 9,
+            "pass": true,
+            "evidence": "check_state_folder first in run() of run_in_environment and _run_branch; order tests; Branch br_feat checked with stage identity; WarehouseSchemaAdmin check precedes dlt.pipeline; one switch line, relative path, no host/port."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": "ruff check: pass; pytest tests/unit --cov (100% line+branch): pass, 2798 passed; templates untouched (g4 n/a); e2e is the next phase"
     },
     {
       "phaseId": "warehouse-switch-e2e",
-      "status": "not-started",
-      "attempts": 0
+      "status": "blocked",
+      "attempts": 1,
+      "startedAt": "2026-12-02T10:11:15Z",
+      "baseRef": "1b391bdaac8d5cf5f4f248004dc1e5717cecafc0",
+      "baseDirty": true,
+      "notes": "already dirty at start: GLOSSARY.md docs/playbooks/back-up-and-restore-a-server.md docs/playbooks/run-stage-and-prod-on-a-mac.md docs/roadmaps/agentic-dataops/horizons/horizon-26-run-liveness-dagster-retention-warehouse-switch-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-26-run-liveness-dagster-retention-warehouse-switch-roadmap.status.last_good.json src/adops/infrastructure/dagster_server.py src/adops/infrastructure/warehouse_schemas.py src/adops/interface/drop_branch_command.py src/adops/interface/run_command.py src/adops/interface/server.py src/adops/templates/demo/.env.example src/adops/templates/plain/.env.example tests/unit/infrastructure/test_dagster_server.py tests/unit/infrastructure/test_warehouse_schemas.py tests/unit/interface/test_drop_branch_command.py tests/unit/interface/test_run_command.py tests/unit/interface/test_server.py src/adops/domain/warehouse_identity.py src/adops/infrastructure/dlt_state_folder.py tests/unit/domain/test_warehouse_identity.py tests/unit/infrastructure/test_dagster_history_purge.py tests/unit/infrastructure/test_dlt_state_folder.py  | changed: tests/e2e/test_demo_sync.py (+ discoveries.md, blockers.md lines). Adds test_a_warehouse_switch_moves_dlt_state_aside_and_loads_duckdb_in_full (postgres only): first dev shop_sync on postgres, asserts exit 0, no moved line, stamped .adops/dlt/dev; inserts order 101; switches adops.yaml to the shipped DuckDB block; second run asserts exit 0, exactly one 'old dlt state kept at' line, the named .adops/dlt/dev.moved-* folder exists with its stamp, dev warehouse block == duckdb .adops/warehouse.duckdb, and counts via warehouse() on a Demo rebuilt as duckdb == customers 20, orders 101. Local: case 13 s. Regression (check_state_folder call at run_command.py:632 replaced by pass): test FAILS, but only on the stamp/moved-line asserts — even unfixed, DuckDB got customers 20 / orders 101, so a plain switch does not reproduce the soak's 'orders does not exist' (needs a pending dlt load package). User chose: keep test, record the gap (discoveries missed-prereq + blockers line). DuckDB job select local wall 725.9 s (12:06, 14 passed); last CI run of this job at 1b391bd (with the kill case, without this test) 13:22; no CI run of this change yet (not pushed). | healer retry skipped: healerHint actions already in the test; failing criterion depends on the scenario, which the user chose not to extend.",
+      "unplannedFiles": [
+        "docs/roadmaps/agentic-dataops/discoveries.md",
+        "docs/roadmaps/agentic-dataops/blockers.md"
+      ],
+      "gradeResult": {
+        "phaseId": "warehouse-switch-e2e",
+        "dimensionScores": [
+          {
+            "dimensionId": "full-load-proven-on-new-warehouse",
+            "score": 7,
+            "pass": false,
+            "evidence": "Criteria 1-2 met: counts(switched) via warehouse() on Demo(...,'duckdb'), adops.yaml dev block asserted duckdb .adops/warehouse.duckdb and file exists; customers 20 / orders 101 asserted exactly. Criterion 3 NOT met as written: with check_state_folder disabled the test fails only on stamp/moved-line asserts; unfixed run still loads 20/101, so table counts cannot detect the soak's 'orders does not exist' (needs a pending dlt load package)."
+          },
+          {
+            "dimensionId": "genuine-prior-state-and-single-move",
+            "score": 9,
+            "pass": true,
+            "evidence": "First run exit 0 + stamp file before switch; second run len(moved_lines)==1, kept path parsed and its stamp asserted; first run has no moved line; order 101 past cursor. Not 10: .adops/dlt/dev re-stamp with duckdb identity not checked."
+          },
+          {
+            "dimensionId": "scoped-to-one-job-within-budget",
+            "score": 7,
+            "pass": true,
+            "evidence": "parametrize demo=['postgres'] on the test; picked by DuckDB select via module name, not by 'test_server and postgres'; no new compose stack. gh run view criterion unmet (not pushed); proxy: local DuckDB select 725.9 s, CI at parent 13:22 incl. kill case, +~13 s -> ~13.6 min."
+          }
+        ],
+        "overallPass": false
+      },
+      "gateRun": "ruff check: pass; unit tests with coverage (ADOPS_TEST_POSTGRES_DSN): pass, 2798 passed, 100%; e2e -k warehouse_switch: pass; e2e DuckDB job select locally: pass, 14 passed, 725.9 s",
+      "blockedReason": "Grade: full-load-proven-on-new-warehouse 7 < 9 — the regression check cannot fail on table counts because a plain postgres->duckdb switch does not reproduce the soak bug (needs a pending dlt load package). healerHint already applied (Demo rebuilt as duckdb; test fails with the check disabled), so a healer retry cannot change this.",
+      "failures": [
+        {
+          "kind": "grade",
+          "at": "2026-12-02T10:34:03Z",
+          "dimensionIds": [
+            "full-load-proven-on-new-warehouse"
+          ],
+          "detail": "full-load-proven-on-new-warehouse 7 vs minScore 9: regression check fails on moved-line/stamp asserts, not table counts"
+        }
+      ]
     }
   ]
 }

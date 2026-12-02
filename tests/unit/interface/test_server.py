@@ -46,6 +46,8 @@ from adops.infrastructure.dagster_server import (
     DEAD_RUN_SENSOR,
     DEFAULT_DEAD_RUN_INTERVAL_SECONDS,
     DEFAULT_FRESHNESS_INTERVAL_SECONDS,
+    DEFAULT_RUN_HISTORY_DAYS,
+    HISTORY_PURGE_SENSOR,
     RELEASE_TAG,
     WORKER_LOST_SENSOR,
     build_server_definitions,
@@ -58,8 +60,10 @@ from adops.interface import cli, run_command, server
 from adops.interface.server import (
     BAD_DEAD_RUN_INTERVAL,
     BAD_FRESHNESS_INTERVAL,
+    BAD_RUN_HISTORY_DAYS,
     DEAD_RUN_INTERVAL_VARIABLE,
     FRESHNESS_INTERVAL_VARIABLE,
+    RUN_HISTORY_DAYS_VARIABLE,
     WAREHOUSE_BUSY,
     ServerConfigError,
     load_definitions,
@@ -901,6 +905,45 @@ def test_the_dead_run_interval_leaves_the_settings_marker_unchanged(project, mon
     monkeypatch.setenv(DEAD_RUN_INTERVAL_VARIABLE, "10")
 
     assert settings_marker(settings, "stage") == without
+
+
+@pytest.mark.parametrize(("value", "expected"), [(None, DEFAULT_RUN_HISTORY_DAYS), ("7", 7)])
+def test_the_retention_period_comes_from_its_variable(project, captured, value, expected):
+    values = environ(project)
+    if value is not None:
+        values[RUN_HISTORY_DAYS_VARIABLE] = value
+
+    load_definitions(values)
+
+    assert captured["run_history_days"] == expected
+    assert DEFAULT_RUN_HISTORY_DAYS == 30
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "3.5", "x", ""])
+def test_a_bad_retention_period_is_refused_with_a_plain_message(project, value):
+    values = {**environ(project), RUN_HISTORY_DAYS_VARIABLE: value}
+
+    with pytest.raises(ServerConfigError) as raised:
+        load_definitions(values)
+
+    assert str(raised.value) == BAD_RUN_HISTORY_DAYS
+    assert "Traceback" not in str(raised.value)
+
+
+def test_the_retention_period_leaves_the_settings_marker_unchanged(project, monkeypatch):
+    settings = load_project_settings((project / "adops.yaml").read_text())
+    monkeypatch.delenv(RUN_HISTORY_DAYS_VARIABLE, raising=False)
+    without = settings_marker(settings, "stage")
+    monkeypatch.setenv(RUN_HISTORY_DAYS_VARIABLE, "7")
+
+    assert settings_marker(settings, "stage") == without
+
+
+def test_a_served_environment_gets_the_history_purge_sensor(project):
+    definitions = load_definitions({**environ(project), RUN_HISTORY_DAYS_VARIABLE: "7"})
+
+    sensor = definitions.get_repository_def().get_sensor_def(HISTORY_PURGE_SENSOR)
+    assert sensor.minimum_interval_seconds == 3600
 
 
 @pytest.mark.parametrize("environment", ["stage", "prod"])

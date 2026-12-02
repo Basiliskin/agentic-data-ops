@@ -13,6 +13,7 @@ from dlt.destinations.sql_client import SqlClientBase
 
 from adops.application.ports import ResolvedWarehouse, WarehouseUnreachable
 from adops.domain.branch_environment import BRANCH_PREFIX, STAGE
+from adops.infrastructure.dlt_state_folder import ensure_warehouse_identity
 from adops.infrastructure.dlt_sync import (
     DEFAULT_LAYOUT,
     local_state_dir,
@@ -69,11 +70,15 @@ def _create_tables(client: SqlClientBase[Any], tables: Mapping[str, str]) -> Non
 
 
 class WarehouseSchemaAdmin:
-    """The WarehouseSchemas port over stage's Warehouse, Postgres or DuckDB (read-write)."""
+    """The WarehouseSchemas port over stage's Warehouse, Postgres or DuckDB (read-write).
 
-    def __init__(self, project: Path, warehouse_kind: str) -> None:
+    `warehouse_identity` is the Warehouse Identity of stage's Warehouse block.
+    """
+
+    def __init__(self, project: Path, warehouse_kind: str, warehouse_identity: str) -> None:
         self._project = project
         self._warehouse_kind = warehouse_kind
+        self._warehouse_identity = warehouse_identity
 
     def list_schemas(self, warehouse: ResolvedWarehouse) -> list[str]:
         return self._in_warehouse(warehouse, _list_schemas)
@@ -93,9 +98,11 @@ class WarehouseSchemaAdmin:
         raise WarehouseUnreachable()
 
     def _pipeline(self, warehouse: ResolvedWarehouse) -> dlt.Pipeline:
+        state_dir = local_state_dir(self._project, STAGE)
+        ensure_warehouse_identity(state_dir, self._warehouse_identity)
         return dlt.pipeline(
             pipeline_name="adops_warehouse_schemas",
-            pipelines_dir=str(local_state_dir(self._project, STAGE)),
+            pipelines_dir=str(state_dir),
             destination=warehouse_destination(self._warehouse_kind, warehouse, self._project),
             dataset_name=DEFAULT_LAYOUT.adops,
         )
