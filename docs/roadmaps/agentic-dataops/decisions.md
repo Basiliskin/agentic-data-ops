@@ -191,3 +191,4 @@
 - 2026-11-30 | horizon 25 | Soak bugs: small ones fixed in this horizon with unit tests, big ones recorded for the next horizon (h19/h20 rule) — user choice
 - 2026-11-30 | horizon 25 | A scheduled run that ends FAILURE with no alert (e.g. kill -9 of the worker) is a bug, not a checker exemption — user-confirmed assumption
 - 2026-11-30 | horizon 25 | Raw soak evidence lives in git-ignored soak-evidence/; only hand-checked results go into docs/playbooks — because raw outputs may hold hostnames, IPs or .env values
+- 2026-12-01 | horizon 25 | User chose a ~24 h Postgres soak (wrap-up ~2026-12-02 05:00 UTC) over ~48 h, to keep Trial Machine time for the DuckDB session; phase 4 amended, duration dimension to be overridden if it fails.

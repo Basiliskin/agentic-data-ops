@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-25-soak-test-parallel-pipelines-under-faults-roadmap.json",
   "roadmapTask": "soak test of the parallel-Pipelines build with injected faults",
   "createdAt": "2026-11-30T12:54:30Z",
-  "updatedAt": "2026-11-30T16:29:02Z",
+  "updatedAt": "2026-12-02T06:29:01Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -219,8 +219,141 @@
     },
     {
       "phaseId": "run-postgres-soak-trial",
-      "status": "not-started",
-      "attempts": 0
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-01T00:00:00Z",
+      "baseRef": "c0f2b8c90045d0cf432d23fcad9d31588b398eb6",
+      "baseDirty": false,
+      "amendments": [
+        {
+          "at": "2026-12-01T21:43:32Z",
+          "by": "execute",
+          "reason": "The user chose to wrap up the soak at about 24 h (2026-12-02 ~05:00 UTC) instead of about 48 h, to leave Trial Machine time for the DuckDB session before the 72 h shutdown. All nine Faults were already run by 2026-12-01 18:50 UTC.",
+          "grounding": "User, 2026-12-01: \"I prefer Wrap up tomorrow at about 05:00 UTC, at 24 hours (recommended)\". Fault evidence 02-10 in soak-evidence/horizon-25/.",
+          "before": {
+            "changes": [
+              "Inject the Faults with faults.sh in this order, spread over the 48 h, with ticks between them: source-stop, reboot-in-retry, kill-worker, backfill-overlap, backfill-kill, overlap-old-release, overlap-queued-run, backup-under-load, then disk-full last. Keep at least about 20 h of the 72 h guard for the DuckDB session and reruns."
+            ],
+            "expectedResult": "An evidence folder covering about 48 h of the Postgres Soak Trial, with a passing Invariant Checker run after every group (a)-(c) Fault, or a classified failure with a committed small-bug fix and a passing rerun, or a big-bug write-up. It also holds the sampler trend."
+          },
+          "after": {
+            "changes": [
+              "Inject the Faults with faults.sh in this order, spread over the soak, with ticks between them: source-stop, reboot-in-retry, kill-worker, backfill-overlap, backfill-kill, overlap-old-release, overlap-queued-run, backup-under-load, then disk-full last. Keep at least about 20 h of the 72 h guard for the DuckDB session and reruns."
+            ],
+            "expectedResult": "An evidence folder covering about 24 h of the Postgres Soak Trial, with a passing Invariant Checker run after every group (a)-(c) Fault, or a classified failure with a committed small-bug fix and a passing rerun, or a big-bug write-up. It also holds the sampler trend."
+          }
+        }
+      ],
+      "notes": "Amended: soak length 48 h -> about 24 h by user decision (amendments[0]); the soak-duration-and-bounded-growth rubric still says 48 h: if it fails only on duration, record an Override quoting the user, never a plain done. Soak 2026-12-01 05:00..2026-12-02 05:00 UTC; evidence index soak-evidence/horizon-25/00-INDEX.md. 9/9 Faults run, each with a checker verdict: 8 pass (some after reruns), backfill-kill = big bug written up (06-backfill-kill.finding.md). Small bugs fixed in src/adops with unit tests, each its own commit, deployed and rerun: bd8e290 restart policy (reboot-in-retry), b88c6ef worker-lost alert sensor (kill-worker), 59464e5 dlt loaded-package prune (trend). Unplanned: playbook fix edbe07e and the restart caution; harness fixes 3cdeba2 a9f13e8 0015cc2 8c9d22b 1019327 f68cad0 80fca30 in scripts/soak. Run counts 96.8%/95.1% of expected ticks; TransformBusyError 0, _dlt_ race 0; scrub clean. preHealRef 7303102a9683b1ec779bf1f3562c980d4571bc0c. Re-graded soak-duration-and-bounded-growth and evidence-free-of-identifiers only after the healer fix; the other three carried forward. Done with an override (soak-duration-and-bounded-growth, 24 h soak). Compensation not needed: the Trial Machine soak state was never replaced; backup ~/soak/backup-20261201T183545Z kept.",
+      "unplannedFiles": [
+        "docs/playbooks/promotion.md",
+        "docs/playbooks/run-a-trial-server-on-aws.md",
+        "scripts/soak/check_invariants.py",
+        "scripts/soak/faults.sh",
+        "src/adops/templates/demo/docker-compose.yml",
+        "src/adops/templates/plain/docker-compose.yml"
+      ],
+      "failures": [
+        {
+          "at": "2026-12-02T05:37:06Z",
+          "kind": "grade",
+          "dimensionIds": [
+            "soak-duration-and-bounded-growth",
+            "evidence-free-of-identifiers"
+          ],
+          "detail": "soak-duration-and-bounded-growth 5/8 (24 h not 48 h; dagster_meta, compute logs, container logs still growing in the quiet window with no fix or write-up); evidence-free-of-identifiers 8/9 (Ubuntu package versions match the IPv4 grep, undocumented; region named via the apt mirror) | healer: c63b367 log rotation, 15-growth-without-retention.finding.md, scrub fixed; re-grade: identifiers 9 (pass), duration 7 (still fails on 24 h vs 48 h only)",
+          "resolvedBy": "override",
+          "resolution": "User accepted the 24 h soak against the rubric 48 h; all other criteria met."
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "run-postgres-soak-trial",
+        "overallPass": false,
+        "dimensionScores": [
+          {
+            "dimensionId": "every-fault-has-checker-verdict",
+            "score": 9,
+            "pass": true,
+            "evidence": "First pass, carried forward: all nine Faults have raw output and a checker verdict; reboot-in-retry and kill-worker resolved by fixes plus passing reruns, backfill-kill written up as a big bug."
+          },
+          {
+            "dimensionId": "soak-duration-and-bounded-growth",
+            "score": 7,
+            "pass": false,
+            "evidence": "Re-graded: sample.csv covers ~24 h against the rubric 48 h (the amendment did not change the rubric); run counts 96.8%/95.1%; every store still growing is fixed (59464e5 dlt, c63b367 container logs) or written up (Dagster run history and run logs). Grader: the whole shortfall is duration alone; against the amended ~24 h contract it would score 9."
+          },
+          {
+            "dimensionId": "small-fixes-gated-and-rerun",
+            "score": 9,
+            "pass": true,
+            "evidence": "First pass, carried forward: bd8e290, b88c6ef and 59464e5 each have src and unit tests that fail without them, a redeploy and a passing checker rerun."
+          },
+          {
+            "dimensionId": "machine-safety-held",
+            "score": 9,
+            "pass": true,
+            "evidence": "First pass, carried forward: shutdown armed after both reboots, fill file gone after disk-full, backup 09b before disk-full, live state kept."
+          },
+          {
+            "dimensionId": "evidence-free-of-identifiers",
+            "score": 9,
+            "pass": true,
+            "evidence": "Re-graded: hostname, 12-digit and region greps empty; dotted-quad hits are 12 documented Ubuntu package versions; .env check documented in 14-identifier-scrub.txt."
+          }
+        ]
+      },
+      "gateRun": [
+        "uv run ruff check: pass",
+        "ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov --cov-fail-under=100: pass (2680, after c63b367)",
+        "bash -n scripts/soak/*.sh scripts/trial-sample.sh: pass",
+        "shellcheck -S warning faults.sh setup.sh plant_failures.sh source_writer.sh trial-sample.sh: pass",
+        "uv run pytest tests/e2e -m e2e: pass (18 passed, 22.9 min, after c63b367)"
+      ],
+      "override": {
+        "authorizedBy": "user",
+        "at": "2026-12-02T06:29:01Z",
+        "dimensionIds": [
+          "soak-duration-and-bounded-growth"
+        ],
+        "reason": "User chose a ~24 h soak (\"I prefer Wrap up tomorrow at about 05:00 UTC, at 24 hours (recommended)\") to keep Trial Machine time for the DuckDB session, and when asked whether to accept the override on soak-duration-and-bounded-growth for the 24-hour soak answered \"yes\". Grader: the shortfall is duration alone.",
+        "gradeResultBefore": {
+          "phaseId": "run-postgres-soak-trial",
+          "overallPass": false,
+          "dimensionScores": [
+            {
+              "dimensionId": "every-fault-has-checker-verdict",
+              "score": 9,
+              "pass": true,
+              "evidence": "First pass, carried forward: all nine Faults have raw output and a checker verdict; reboot-in-retry and kill-worker resolved by fixes plus passing reruns, backfill-kill written up as a big bug."
+            },
+            {
+              "dimensionId": "soak-duration-and-bounded-growth",
+              "score": 7,
+              "pass": false,
+              "evidence": "Re-graded: sample.csv covers ~24 h against the rubric 48 h (the amendment did not change the rubric); run counts 96.8%/95.1%; every store still growing is fixed (59464e5 dlt, c63b367 container logs) or written up (Dagster run history and run logs). Grader: the whole shortfall is duration alone; against the amended ~24 h contract it would score 9."
+            },
+            {
+              "dimensionId": "small-fixes-gated-and-rerun",
+              "score": 9,
+              "pass": true,
+              "evidence": "First pass, carried forward: bd8e290, b88c6ef and 59464e5 each have src and unit tests that fail without them, a redeploy and a passing checker rerun."
+            },
+            {
+              "dimensionId": "machine-safety-held",
+              "score": 9,
+              "pass": true,
+              "evidence": "First pass, carried forward: shutdown armed after both reboots, fill file gone after disk-full, backup 09b before disk-full, live state kept."
+            },
+            {
+              "dimensionId": "evidence-free-of-identifiers",
+              "score": 9,
+              "pass": true,
+              "evidence": "Re-graded: hostname, 12-digit and region greps empty; dotted-quad hits are 12 documented Ubuntu package versions; .env check documented in 14-identifier-scrub.txt."
+            }
+          ]
+        }
+      },
+      "completedAt": "2026-12-02T06:29:01Z"
     },
     {
       "phaseId": "write-trial-record",
