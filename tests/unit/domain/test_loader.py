@@ -344,6 +344,44 @@ def test_a_source_named_warehouse_keeps_its_keys_in_the_path():
     )
 
 
+@pytest.mark.parametrize(
+    ("source", "problem"),
+    [
+        (
+            "{type: mysql, host: h, port: 3306, user: u, password_env: SHOP_PW}",
+            "environments.dev.sources.shop.database: Field required",
+        ),
+        (
+            f"{{type: mssql, host: h, port: 1433, database: d, user: u, password_env: SHOP_PW,"
+            f" mssql: {SENTINEL}}}",
+            "environments.dev.sources.shop.mssql: Extra inputs are not permitted",
+        ),
+        (
+            f"{{type: {SENTINEL}, host: h}}",
+            "environments.dev.sources.shop: type must be one of: postgres, mysql, mssql",
+        ),
+    ],
+)
+def test_source_errors_are_reported_without_the_source_type(source, problem):
+    text = SETTINGS.replace(SETTINGS.splitlines()[5].split("shop: ")[1], source)
+
+    error = raised_by(load_project_settings, text)
+
+    assert error.problems == (problem,)
+    assert_secret_free(error)
+
+
+def test_a_source_named_like_a_source_type_keeps_its_name_in_the_path():
+    text = SETTINGS.replace("      shop:", "      mysql:").replace(
+        "{type: postgres, host: h, port: 5432, database: d, user: u, password_env: SHOP_PW}",
+        "{type: mysql, host: h, port: 3306, user: u, password_env: SHOP_PW}",
+    )
+
+    assert raised_by(load_project_settings, text).problems == (
+        "environments.dev.sources.mysql.database: Field required",
+    )
+
+
 REVERSE = """
 name: shop
 steps:

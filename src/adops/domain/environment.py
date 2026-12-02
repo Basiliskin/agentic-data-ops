@@ -20,12 +20,11 @@ REQUIRED_ENVIRONMENTS = ("dev",)
 DEFAULT_TIMEZONE = "UTC"
 
 
-class PostgresConnection(BaseModel):
-    """Where a Postgres Source or Warehouse lives; the password is only a Secret Reference."""
+class _SqlConnection(BaseModel):
+    """Where a SQL database lives; the password is only a Secret Reference."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    type: Literal["postgres"]
     host: str = Field(min_length=1)
     port: int = Field(ge=1, le=65535)
     database: str = Field(min_length=1)
@@ -46,6 +45,24 @@ class PostgresConnection(BaseModel):
                 ]
             )
         return data
+
+
+class PostgresConnection(_SqlConnection):
+    """A Postgres Source, Target or Warehouse."""
+
+    type: Literal["postgres"]
+
+
+class MySqlConnection(_SqlConnection):
+    """A MySQL or MariaDB Source."""
+
+    type: Literal["mysql"]
+
+
+class MsSqlConnection(_SqlConnection):
+    """A SQL Server Source."""
+
+    type: Literal["mssql"]
 
 
 class DuckDbConnection(BaseModel):
@@ -74,12 +91,25 @@ WarehouseConnection = Annotated[
     ),
 ]
 
+SOURCE_TYPES = ("postgres", "mysql", "mssql")
+
+SourceConnection = Annotated[
+    Annotated[PostgresConnection, Tag("postgres")]
+    | Annotated[MySqlConnection, Tag("mysql")]
+    | Annotated[MsSqlConnection, Tag("mssql")],
+    Discriminator(
+        _connection_type,
+        custom_error_type="source_type",
+        custom_error_message="type must be one of: " + ", ".join(SOURCE_TYPES),
+    ),
+]
+
 
 class Environment(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     warehouse: WarehouseConnection
-    sources: dict[str, PostgresConnection]
+    sources: dict[str, SourceConnection]
     targets: dict[str, PostgresConnection] = Field(default_factory=dict)
 
 

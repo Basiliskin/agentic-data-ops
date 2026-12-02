@@ -90,3 +90,70 @@ jobs:
         run: uv sync --locked
       - name: Demo Project end to end in Docker
         run: uv run pytest tests/e2e -m e2e -k "${{ matrix.select }}"
+
+  connector-mysql:
+    name: connector-mysql (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: mysql 8.4
+            image: mysql:8.4
+            health: mysqladmin ping -h 127.0.0.1 -uroot -padops
+          - name: mariadb 11.4
+            image: mariadb:11.4
+            health: healthcheck.sh --connect --innodb_initialized
+    services:
+      mysql:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_ROOT_PASSWORD: adops
+          MARIADB_ROOT_PASSWORD: adops
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "${{ matrix.health }}"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.32"
+      - name: Install from lockfile
+        run: uv sync --locked
+      - name: Connector Test Suite on ${{ matrix.name }}
+        run: uv run pytest tests/connectors -k mysql
+        env:
+          ADOPS_TEST_MYSQL_DSN: mysql://root:adops@127.0.0.1:3306/mysql
+
+  connector-mssql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Adops-Ci-Pass1
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Adops-Ci-Pass1 -Q 'SELECT 1'"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.32"
+      - name: Install from lockfile
+        run: uv sync --locked
+      - name: Connector Test Suite on SQL Server 2022
+        run: uv run pytest tests/connectors -k mssql
+        env:
+          ADOPS_TEST_MSSQL_DSN: mssql://sa:Adops-Ci-Pass1@127.0.0.1:1433/master

@@ -5,7 +5,7 @@ import duckdb
 import psycopg
 
 from adops.application.ports import ResolvedConnection
-from adops.infrastructure.dlt_sync import duckdb_file
+from adops.infrastructure.dlt_sync import duckdb_file, source_engine
 
 
 class DriverConnectionProbe:
@@ -26,6 +26,17 @@ class DriverConnectionProbe:
             ).close()
         except psycopg.Error:
             return False
+        return True
+
+    def source(self, connection: ResolvedConnection) -> bool:
+        engine = source_engine(connection.kind, connection)
+        try:
+            engine.connect().close()
+        except Exception:
+            # Drivers raise their own error types (pymssql, PyMySQL); none may reach the user.
+            return False
+        finally:
+            engine.dispose()
         return True
 
     def duckdb(self, path: str) -> bool:

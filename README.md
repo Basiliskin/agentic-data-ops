@@ -8,11 +8,11 @@
 ![adops overview: Sources flow through dlt extract and load, dbt transform, Dagster orchestration, data quality checks and reverse ETL, with an AI assistant on top](https://raw.githubusercontent.com/Basiliskin/agentic-data-ops/main/assets/agentic-dataops-platform-overview.png)
 
 **adops** is an open-source **ELT / ETL tool** for data engineering that you run on your own
-machines. It copies data from your app's Postgres database into a **data warehouse** (Postgres or
-DuckDB), transforms it with **dbt**, runs **data quality checks** that stop bad data before it
-spreads, and sends the results back into your app (**reverse ETL**). Pipelines are YAML files in
-Git, scheduled by **Dagster**, promoted from dev to stage to prod through pull requests, and you can
-build them by talking to your AI assistant (such as Claude Code, over **MCP**).
+machines. It copies data from your app's database (Postgres, MySQL/MariaDB or SQL Server) into a
+**data warehouse** (Postgres or DuckDB), transforms it with **dbt**, runs **data quality checks**
+that stop bad data before it spreads, and sends the results back into your app (**reverse ETL**).
+Pipelines are YAML files in Git, scheduled by **Dagster**, promoted from dev to stage to prod through
+pull requests, and you can build them by talking to your AI assistant (such as Claude Code, over **MCP**).
 
 One `uv tool install adops` gives you the whole data pipeline: extract and load, transform, test,
 schedule, deploy and reverse sync, already wired together. You don't have to connect a loader (such
@@ -58,8 +58,8 @@ as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yo
 **Good fit:** a small team or startup whose app runs on Postgres and wants an analytics warehouse,
 dbt models and synced-back results, with tests and environments, without running a data platform.
 
-**Not a fit yet:** you need many SaaS connectors (Sources are Postgres today), a Snowflake, BigQuery
-or Redshift warehouse, or a managed cloud service.
+**Not a fit yet:** you need many SaaS connectors (Sources are Postgres, MySQL/MariaDB and SQL
+Server today), a Snowflake, BigQuery or Redshift warehouse, or a managed cloud service.
 
 ## What you need
 
@@ -240,6 +240,27 @@ own (or ask your assistant to do it with `adops-build`). Plain `adops init` crea
 file, Docker setup, workflows, Skills and `.mcp.json`, but an empty `pipelines/` and no dbt project
 yet. A full blank Project is planned.
 
+A Source can be Postgres (`type: postgres`), MySQL or MariaDB (`type: mysql`) or SQL Server
+(`type: mssql`), each set the same way:
+
+```yaml
+    sources:
+      shop:
+        type: mysql
+        host: localhost
+        port: 3306
+        database: shop
+        user: shop
+        password_env: SHOP_PASSWORD
+      billing:
+        type: mssql
+        host: localhost
+        port: 1433
+        database: billing
+        user: adops
+        password_env: BILLING_PASSWORD
+```
+
 Passwords never go in `adops.yaml`. Each `*_env` setting names a variable in `.env`, so your files
 can be committed safely.
 
@@ -259,6 +280,7 @@ can be committed safely.
 - **Sync** uses [dlt](https://dlthub.com) for Verified Sources (full refresh, incremental by
   cursor); **Transform** is plain [dbt](https://www.getdbt.com); **Reverse Sync** writes a keyed
   Diff to an existing Postgres table, protected by a max-change guard.
+- **Sources**: Postgres, MySQL/MariaDB or SQL Server.
 - **Warehouse**: Postgres, or DuckDB for a no-setup file.
 - **Environments**: dev, stage and prod are fully separate. **Branch Environments** build a pull
   request into `br_<branch>__*` schemas in stage's warehouse, rebuild only changed Steps and read

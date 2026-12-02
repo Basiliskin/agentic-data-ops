@@ -1,7 +1,7 @@
 from collections.abc import Iterable, Mapping, Sequence
 
 from adops.application.ports import ResolvedConnection, ResolvedDuckDb, ResolvedWarehouse
-from adops.domain.environment import DuckDbConnection, PostgresConnection
+from adops.domain.environment import DuckDbConnection, PostgresConnection, SourceConnection
 from adops.domain.secret_reference import SecretReference
 
 
@@ -49,10 +49,10 @@ def redact_secret_values(text: str, values: Iterable[str]) -> str:
 
 def secret_references(
     warehouse: PostgresConnection | DuckDbConnection,
-    sources: Sequence[PostgresConnection],
+    sources: Sequence[SourceConnection],
     targets: Sequence[PostgresConnection] = (),
 ) -> list[SecretReference]:
-    connections = [*sources, *targets]
+    connections: list[SourceConnection] = [*sources, *targets]
     if isinstance(warehouse, PostgresConnection):
         connections.insert(0, warehouse)
     return [connection.password_env for connection in connections]
@@ -67,7 +67,7 @@ def resolve_warehouse(
 
 
 def resolve_connection(
-    connection: PostgresConnection, secrets: Mapping[str, str]
+    connection: SourceConnection, secrets: Mapping[str, str]
 ) -> ResolvedConnection:
     return ResolvedConnection(
         host=connection.host,
@@ -75,4 +75,5 @@ def resolve_connection(
         database=connection.database,
         user=connection.user,
         password=secrets[connection.password_env.name],
+        kind=connection.type,
     )

@@ -1,12 +1,16 @@
 import socket
-from dataclasses import replace
+import time
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import duckdb
+import pytest
 
 from adops.application.connection_check import ConnectionProbe
 from adops.application.ports import ResolvedConnection
+from adops.infrastructure import connection_probe
 from adops.infrastructure.connection_probe import DriverConnectionProbe
+from adops.infrastructure.dlt_sync import UnknownConnectionKindError
 
 
 def closed_port() -> int:
@@ -42,6 +46,56 @@ def test_a_closed_port_is_unreachable():
     connection = ResolvedConnection("127.0.0.1", closed_port(), "db", "adops", "secret")
 
     assert DriverConnectionProbe(Path()).postgres(connection) is False
+
+
+def test_a_reachable_postgres_source_connects_through_its_source_engine(postgres_warehouse):
+    schemas = postgres_warehouse.schemas()
+
+    assert DriverConnectionProbe(Path()).source(postgres_warehouse.connection) is True
+    assert postgres_warehouse.schemas() == schemas
+
+
+def test_a_postgres_source_with_a_wrong_password_is_unreachable(postgres_warehouse):
+    connection = replace(postgres_warehouse.connection, password="not-the-password")
+
+    assert DriverConnectionProbe(Path()).source(connection) is False
+
+
+@pytest.mark.parametrize("kind", ["postgres", "mysql", "mssql"])
+def test_a_source_on_a_closed_port_is_unreachable(kind):
+    connection = ResolvedConnection("127.0.0.1", closed_port(), "db", "adops", "secret", kind)
+    started = time.monotonic()
+
+    assert DriverConnectionProbe(Path()).source(connection) is False
+    assert time.monotonic() - started < 5
+
+
+@dataclass
+class StubEngine:
+    error: Exception
+    disposed: list[bool] = field(default_factory=list)
+
+    def connect(self):
+        raise self.error
+
+    def dispose(self) -> None:
+        self.disposed.append(True)
+
+
+def test_a_driver_error_of_any_type_is_unreachable_and_the_engine_is_disposed(monkeypatch):
+    engine = StubEngine(RuntimeError("login failed for user adops on erp.internal"))
+    monkeypatch.setattr(connection_probe, "source_engine", lambda kind, connection: engine)
+    connection = ResolvedConnection("erp.internal", 1433, "erp", "adops", "secret", "mssql")
+
+    assert DriverConnectionProbe(Path()).source(connection) is False
+    assert engine.disposed == [True]
+
+
+def test_an_unknown_source_kind_is_refused_before_dialing():
+    connection = ResolvedConnection("127.0.0.1", closed_port(), "db", "adops", "secret", "oracle")
+
+    with pytest.raises(UnknownConnectionKindError, match="unknown Source kind 'oracle'"):
+        DriverConnectionProbe(Path()).source(connection)
 
 
 def test_an_existing_duckdb_file_is_reachable(tmp_path):

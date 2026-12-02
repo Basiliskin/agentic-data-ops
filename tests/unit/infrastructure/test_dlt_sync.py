@@ -2,7 +2,7 @@ import logging
 import shutil
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -36,6 +36,7 @@ from adops.domain.schema_snapshot import (
     normalize_column_type,
 )
 from adops.domain.warehouse_identity import warehouse_identity
+from adops.infrastructure import dlt_sync
 from adops.infrastructure.dlt_state_folder import ensure_warehouse_identity
 from adops.infrastructure.dlt_sync import (
     CursorRewind,
@@ -943,6 +944,63 @@ def test_postgres_source_engine_keeps_the_password_out_of_its_url_text():
 def test_unknown_source_kind_is_rejected_clearly():
     with pytest.raises(UnknownConnectionKindError, match=r"unknown Source kind 'oracle' \(known"):
         source_engine("oracle", unreachable_postgres())
+
+
+@pytest.mark.parametrize(
+    ("kind", "dialect", "driver"), [("mysql", "mysql", "pymysql"), ("mssql", "mssql", "pymssql")]
+)
+def test_mysql_and_mssql_source_engines_use_their_own_driver(kind, dialect, driver):
+    password = "p@ss:w/rd-" + SENTINEL_PASSWORD
+    connection = replace(unreachable_postgres(password), port=3307, kind=kind)
+
+    engine = source_engine(kind, connection)
+
+    assert (engine.dialect.name, engine.dialect.driver) == (dialect, driver)
+    assert engine.url.host == "127.0.0.1"
+    assert (engine.url.port, engine.url.database, engine.url.username) == (3307, "shop", "shop")
+    assert engine.url.password == password
+    assert SENTINEL_PASSWORD not in repr(engine.url)
+    assert SENTINEL_PASSWORD not in str(engine.url)
+
+
+@pytest.mark.parametrize("kind", ["mysql", "mssql"])
+def test_preflight_against_a_closed_mysql_or_mssql_port_is_source_unreachable(shop, kind):
+    adapter = DltSync(shop.project, "shop", environment="dev", warehouse_kind="duckdb")
+
+    with pytest.raises(SourceUnreachable) as raised:
+        adapter.preflight(step(INCREMENTAL_ORDERS), replace(unreachable_postgres(), kind=kind))
+
+    assert raised.value.table == "orders"
+    assert_no_secret(raised.value)
+    for text in (str(raised.value), repr(raised.value)):
+        assert "Can't connect" not in text
+        assert kind not in text
+
+
+def test_one_sync_picks_each_steps_source_engine_from_its_source_type(shop, monkeypatch):
+    used: list[str] = []
+
+    def recording(kind: str):
+        def engine(connection: ResolvedConnection) -> sa.Engine:
+            used.append(kind)
+            return source_engine("sqlite", connection)
+
+        return engine
+
+    for kind in ("mysql", "mssql"):
+        monkeypatch.setitem(dlt_sync.SOURCE_ENGINES, kind, recording(kind))
+    adapter = DltSync(shop.project, "shop", environment="dev", warehouse_kind="duckdb")
+    orders = step(INCREMENTAL_ORDERS)
+    customers = step(FULL_REFRESH_CUSTOMERS, name="customers")
+
+    adapter.preflight(orders, replace(shop.source, kind="mysql"))
+    adapter.preflight(customers, replace(shop.source, kind="mssql"))
+    orders_result = adapter.sync(orders, replace(shop.source, kind="mysql"), shop.warehouse)
+    customers_result = adapter.sync(customers, replace(shop.source, kind="mssql"), shop.warehouse)
+
+    assert used == ["mysql", "mssql", "mysql", "mssql"]
+    assert orders_result.rows_loaded["orders"] > 0
+    assert customers_result.rows_loaded["customers"] > 0
 
 
 def not_null_columns(shop: Shop, table: str, schema: str = "raw_shop") -> set[str]:

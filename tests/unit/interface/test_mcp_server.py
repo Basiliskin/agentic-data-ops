@@ -170,14 +170,22 @@ class InMemorySnapshots:
 @dataclass
 class FakeProbe:
     unreachable: set[str] = field(default_factory=set)
-    postgres_calls: list[ResolvedConnection] = field(default_factory=list)
+    dialed: list[ResolvedConnection] = field(default_factory=list)
+    source_calls: list[ResolvedConnection] = field(default_factory=list)
     duckdb_calls: list[str] = field(default_factory=list)
     error: Exception | None = None
 
     def postgres(self, connection: ResolvedConnection) -> bool:
+        return self._dial(connection)
+
+    def source(self, connection: ResolvedConnection) -> bool:
+        self.source_calls.append(connection)
+        return self._dial(connection)
+
+    def _dial(self, connection: ResolvedConnection) -> bool:
         if self.error is not None:
             raise self.error
-        self.postgres_calls.append(connection)
+        self.dialed.append(connection)
         return connection.database not in self.unreachable
 
     def duckdb(self, path: str) -> bool:
@@ -186,7 +194,7 @@ class FakeProbe:
 
     @property
     def databases(self) -> list[str]:
-        return [connection.database for connection in self.postgres_calls]
+        return [connection.database for connection in self.dialed]
 
 
 @dataclass
@@ -2234,7 +2242,8 @@ async def test_test_connection_reports_every_dev_connection_reachable(project, s
         "problems": [],
     }
     assert seams.probe.databases == ["w_dev", "shop", "crm_dev"]
-    passwords = [connection.password for connection in seams.probe.postgres_calls]
+    assert [connection.database for connection in seams.probe.source_calls] == ["shop"]
+    passwords = [connection.password for connection in seams.probe.dialed]
     expected = ["DEV_WAREHOUSE", "DEV_SHOP", "DEV_CRM"]
     assert passwords == [secret_values()[f"ADOPS_MCP_{name}_PASSWORD"] for name in expected]
     assert seams.calls == ["build_connection_probe"]
@@ -2251,7 +2260,7 @@ async def test_test_connection_for_a_branch_checks_stages_warehouse_and_targets(
     assert [r["ok"] for r in result.structuredContent["results"]] == [True, True, True]
     assert seams.probe.databases == ["w_stage", "shop", "crm"]
     assert (
-        seams.probe.postgres_calls[0].password
+        seams.probe.dialed[0].password
         == secret_values()["ADOPS_MCP_STAGE_WAREHOUSE_PASSWORD"]
     )
     assert locks.events == []

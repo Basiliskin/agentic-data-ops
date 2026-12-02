@@ -1,0 +1,216 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-27-sql-source-family-connector-harness-roadmap.json",
+  "roadmapTask": "MAP #24: SQL Source family — MySQL/MariaDB and SQL Server Sources with the same Checks and Breaking Change detection, each proven in its own CI job (connector test harness)",
+  "createdAt": "2026-12-02T13:56:27Z",
+  "updatedAt": "2026-12-02T16:03:05Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "source-connection-types",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-02T13:56:27Z",
+      "baseRef": "066f70f7fa145cf14137fb85ebf29b62f10a67b6",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/{decisions,discoveries,state}.md, horizon-27 roadmap json/md (planning output). Changed: src/adops/domain/environment.py, src/adops/domain/loader.py, tests/unit/domain/test_environment.py, tests/unit/domain/test_loader.py. Shared _SqlConnection base (fields, extra=forbid, frozen, literal-password validator) with PostgresConnection/MySqlConnection/MsSqlConnection subclasses; SourceConnection discriminated union (source_type error); Environment.sources uses it; loader strips the sources.<name> union tag. test_sources_stay_postgres_only replaced by allowed-types tests.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-02T14:05:07Z",
+      "gradeResult": {
+        "phaseId": "source-connection-types",
+        "dimensionScores": [
+          {
+            "dimensionId": "new-source-types-load",
+            "score": 10,
+            "pass": true,
+            "evidence": "Loader-level test asserts Postgres/MySql/MsSql instances and .type; sources uses SourceConnection, targets PostgresConnection, WAREHOUSE_TYPES unchanged; sslmode rejected; frozen proven. 10: tests prove mysql/mssql rejected under targets and as warehouse."
+          },
+          {
+            "dimensionId": "literal-password-rejected-every-type",
+            "score": 9,
+            "pass": true,
+            "evidence": "Parameterized over postgres/mysql/mssql asserting identical single error text and no 'hunter2'; _reject_literal_password defined once on _SqlConnection."
+          },
+          {
+            "dimensionId": "unknown-type-clean-error",
+            "score": 10,
+            "pass": true,
+            "evidence": "Exact single allowed-types error for oracle/duckdb; mysql missing database path has no tag segment; CLI validate verified (exit 1 oracle, exit 0 mysql). 10: missing-type case gives same message, and a Source named 'mysql' keeps its name."
+          },
+          {
+            "dimensionId": "domain-layer-purity",
+            "score": 9,
+            "pass": true,
+            "evidence": "test_domain_purity passes; no driver imports in environment.py/loader.py; SOURCE_TYPES literal tuple in domain; diff limited to src/adops/domain and tests/unit/domain."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": "uv run ruff check: pass; ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov --cov-report=term-missing (fail_under=100): pass; adops validate in tmp project (oracle Source exit 1 with allowed-types message, mysql exit 0)"
+    },
+    {
+      "phaseId": "dialect-type-normalization",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-02T14:45:08Z",
+      "baseRef": "066f70f7fa145cf14137fb85ebf29b62f10a67b6",
+      "baseDirty": true,
+      "notes": "Already dirty at start (h27 phase 1 + memory files): docs/roadmaps/agentic-dataops/{decisions,discoveries,state}.md, src/adops/domain/{environment,loader}.py, tests/unit/domain/{test_environment,test_loader}.py, h27 roadmap files. | Changed: src/adops/domain/schema_snapshot.py, tests/unit/domain/test_schema_snapshot.py. normalize_column_type now drops MySQL COLLATE/CHARACTER SET/CHARSET clauses and int/integer/bigint/smallint/mediumint display widths (tinyint kept); Postgres aliases untouched; tests added only. | Compensation known: revert the two regexes and their two lines in normalize_column_type; stored snapshots re-normalize on load.",
+      "completedAt": "2026-12-02T14:51:27Z",
+      "gateRun": [
+        "uv run ruff check: pass",
+        "uv run pytest tests/unit --cov --cov-report=term-missing (ADOPS_TEST_POSTGRES_DSN set): pass, 100% coverage"
+      ],
+      "gradeResult": {
+        "phaseId": "dialect-type-normalization",
+        "dimensionScores": [
+          {
+            "dimensionId": "mysql-noise-stripped",
+            "score": 10,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "Rules run after lowercasing; width regex anchored to the int family; TableShape __post_init__ test plus exact-output pins earn the 10."
+          },
+          {
+            "dimensionId": "real-retypes-still-detected",
+            "score": 9,
+            "minScore": 9,
+            "passed": true,
+            "evidence": "tinyint(1)/(4), decimal precision, varchar length, bigint vs int differ; find_breaking_changes reports exactly one retype for id and none for noise."
+          },
+          {
+            "dimensionId": "postgres-and-mssql-output-unchanged",
+            "score": 10,
+            "minScore": 9,
+            "passed": true,
+            "evidence": "_TYPE_ALIASES untouched, tests only added; grader probed 25 Postgres strings against baseline with 0 differences."
+          },
+          {
+            "dimensionId": "pure-domain-rule",
+            "score": 9,
+            "minScore": 9,
+            "passed": true,
+            "evidence": "stdlib-only imports, signature unchanged, domain purity test passes."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "sync-mysql-mssql-sources",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-02T15:10:58Z",
+      "baseRef": "066f70f7fa145cf14137fb85ebf29b62f10a67b6",
+      "baseDirty": true,
+      "notes": "Already dirty at start (phases 1-2 uncommitted): docs/roadmaps/agentic-dataops/{decisions,discoveries,state}.md, src/adops/domain/{environment,loader,schema_snapshot}.py, tests/unit/domain/test_{environment,loader,schema_snapshot}.py, horizon-27 roadmap files. | Changed: pyproject.toml, uv.lock, README.md, src/adops/application/ports.py, src/adops/application/secrets.py, src/adops/infrastructure/dlt_sync.py, tests/unit/application/test_secrets.py, tests/unit/infrastructure/test_dlt_sync.py, tests/unit/application/test_run_pipeline.py, tests/unit/interface/test_run_command.py. pymysql/pymssql runtime deps locked; ResolvedConnection.kind (last field, default postgres) set by resolve_connection; mysql+pymysql / mssql+pymssql engines with 10s connect/login timeout; DltSync source_kind defaults to None and each call uses source.kind. | Compensation: revert the commit and rerun uv lock; understood, not needed.",
+      "unplannedFiles": [
+        "tests/unit/application/test_run_pipeline.py",
+        "tests/unit/interface/test_run_command.py"
+      ],
+      "completedAt": "2026-12-02T15:23:44Z",
+      "gradeResult": {
+        "phaseId": "sync-mysql-mssql-sources",
+        "dimensionScores": [
+          {
+            "dimensionId": "drivers-locked-no-extras",
+            "score": 9,
+            "pass": true,
+            "evidence": "Both pins in [project].dependencies, both in uv.lock, no template/ODBC change, README has mysql+mssql example and drops 'Sources are Postgres today'. Not 10: 'Good fit' line still says app runs on Postgres."
+          },
+          {
+            "dimensionId": "per-step-source-engine",
+            "score": 10,
+            "pass": true,
+            "evidence": "resolve_connection sets kind; kind last field default postgres; repr masks password; source_kind defaults None and preflight/sync use self._source_kind or source.kind; build_sync passes none. 10: one DltSync over two Steps of different kinds records ['mysql','mssql','mysql','mssql'] and both load rows."
+          },
+          {
+            "dimensionId": "engine-factories-correct-dialect",
+            "score": 9,
+            "pass": true,
+            "evidence": "URL.create for mysql+pymysql (connect_timeout) and mssql+pymssql (login_timeout); tests check dialect/driver, port/db/user, '@:/' password round-trip, closed-port SourceUnreachable with no secret. Not 10: closed-port test does not assert 'OperationalError' absent."
+          },
+          {
+            "dimensionId": "drivers-stay-in-infrastructure",
+            "score": 9,
+            "pass": true,
+            "evidence": "No pymysql/pymssql/sqlalchemy in domain or application; drivers only in infrastructure/dlt_sync.py; purity test passes. Not 10: no test guards application/ imports."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": "uv sync --locked: pass; ruff check: pass; uv build --wheel: pass (no template change, g3 unaffected); pytest tests/unit --cov (100% line+branch): pass; e2e (g4) not run locally — no e2e or CI change, uv sync --locked green",
+      "failures": [
+        {
+          "kind": "gate",
+          "gate": "uv run pytest tests/unit --cov",
+          "detail": "FAILED tests/unit/interface/test_run_command.py::test_real_adapters_are_built_for_the_project — expected _source_kind postgres, got None",
+          "resolvedBy": "gate-fix",
+          "resolution": "Updated the expectation to None: production DltSync now picks the engine per Step from source.kind."
+        }
+      ]
+    },
+    {
+      "phaseId": "source-connection-probe",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-02T15:25:52Z",
+      "baseRef": "066f70f7fa145cf14137fb85ebf29b62f10a67b6",
+      "baseDirty": true,
+      "notes": "Already dirty at start: README.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,pyproject.toml,src/adops/application/ports.py,src/adops/application/secrets.py,src/adops/domain/environment.py,src/adops/domain/loader.py,src/adops/domain/schema_snapshot.py,src/adops/infrastructure/dlt_sync.py,tests/unit/application/test_run_pipeline.py,tests/unit/application/test_secrets.py,tests/unit/domain/test_environment.py,tests/unit/domain/test_loader.py,tests/unit/domain/test_schema_snapshot.py,tests/unit/infrastructure/test_dlt_sync.py,tests/unit/interface/test_run_command.py,uv.lock,docs/roadmaps/agentic-dataops/horizons/horizon-27-sql-source-family-connector-harness-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-27-sql-source-family-connector-harness-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-27-sql-source-family-connector-harness-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-27-sql-source-family-connector-harness-roadmap.status.last_good.json | Changed: src/adops/application/connection_check.py, src/adops/infrastructure/connection_probe.py, src/adops/infrastructure/dlt_sync.py (already dirty; this phase adds connect_timeout to _postgres_engine), tests/unit/application/test_connection_check.py, tests/unit/infrastructure/test_connection_probe.py, tests/unit/interface/test_mcp_server.py. ConnectionProbe.source(); check_connections routes every Source (postgres included) through _check_source -> probe.source after resolving its secret; DriverConnectionProbe.source opens/closes a source_engine(kind) connection, returns False on any exception, disposes in finally; unknown kind raises UnknownConnectionKindError before dialing. Postgres Source engine now has a 10s connect_timeout so the Postgres probe keeps the old psycopg probe timeout.",
+      "unplannedFiles": [
+        "src/adops/infrastructure/dlt_sync.py"
+      ],
+      "completedAt": "2026-12-02T15:33:22Z",
+      "gateRun": [
+        "uv run ruff check: pass",
+        "ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov --cov-report=term-missing: pass (100% line+branch)",
+        "g5 grep on application/connection_check.py: no matches"
+      ],
+      "gradeResult": {
+        "phaseId": "source-connection-probe",
+        "dimensionScores": [
+          {
+            "dimensionId": "sources-routed-through-source-probe",
+            "score": 10,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "Mixed postgres/mssql/mysql check asserts five named results in order, source_calls per kind, warehouse+target on postgres(); unsorted input proves the sort; MCP FakeProbe has source()."
+          },
+          {
+            "dimensionId": "missing-secret-not-dialed",
+            "score": 9,
+            "minScore": 9,
+            "passed": true,
+            "evidence": "Parameterized mysql/mssql test: existing MissingSecretError text, source_calls == [], sibling Source still reported, password sentinel absent."
+          },
+          {
+            "dimensionId": "driver-probe-sanitized",
+            "score": 9,
+            "minScore": 8,
+            "passed": true,
+            "evidence": "source() -> bool, except Exception -> False, dispose in finally; closed-port test per kind <5s; stub RuntimeError test asserts disposed; unknown kind raises UnknownConnectionKindError."
+          },
+          {
+            "dimensionId": "probe-layer-boundary",
+            "score": 9,
+            "minScore": 9,
+            "passed": true,
+            "evidence": "Driver grep on connection_check.py empty; source_engine imported from adops.infrastructure.dlt_sync in connection_probe.py; unit gate green."
+          }
+        ],
+        "overallPass": true,
+        "summary": "Every Source checked via probe.source after secret resolution; driver probe sanitized and disposed."
+      }
+    },
+    {
+      "phaseId": "connector-test-suite-and-jobs",
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "startedAt": "2026-12-02T15:35:27Z",
+      "baseRef": "066f70f7fa145cf14137fb85ebf29b62f10a67b6",
+      "baseDirty": true,
+      "notes": "Already dirty at start: README.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,pyproject.toml,src/adops/application/connection_check.py,src/adops/application/ports.py,src/adops/application/secrets.py,src/adops/domain/environment.py,src/adops/domain/loader.py,src/adops/domain/schema_snapshot.py,src/adops/infrastructure/connection_probe.py,src/adops/infrastructure/dlt_sync.py,tests/unit/application/test_connection_check.py,tests/unit/application/test_run_pipeline.py,tests/unit/application/test_secrets.py,tests/unit/domain/test_environment.py,tests/unit/domain/test_loader.py,tests/unit/domain/test_schema_snapshot.py,tests/unit/infrastructure/test_connection_probe.py,tests/unit/infrastructure/test_dlt_sync.py,tests/unit/interface/test_mcp_server.py,tests/unit/interface/test_run_command.py,uv.lock,docs/roadmaps/agentic-dataops/horizons/horizon-27-sql-source-family-connector-harness-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-27-sql-source-family-connector-harness-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-27-sql-source-family-connector-harness-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-27-sql-source-family-connector-harness-roadmap.status.last_good.json | Changed: tests/connectors/{conftest.py,test_sync.py,test_checks_and_breaking_changes.py,test_unreachable_and_test_connection.py,dialects/mysql.py,dialects/mssql.py}, pyproject.toml (testpaths only), .github/workflows/ci.yml (connector-mysql 2-entry matrix + connector-mssql added), GLOSSARY.md, docs/adr/0020-mysql-and-sql-server-sources-through-pip-only-drivers.md. Shared 11-test suite parameterized by source_kind (fails, never skips, without DSN). Branch h27-sql-sources commit b19cb29 (all h27 work), draft PR #2; CI run 46919088994 all 6 jobs green (mysql 44s, mariadb 49s, mssql 52s). No src/adops change (no dialect quirk found).",
+      "unplannedFiles": []
+    }
+  ]
+}

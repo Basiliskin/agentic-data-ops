@@ -672,7 +672,7 @@ def test_real_adapters_are_built_for_the_project(tmp_path, monkeypatch):
         "_layout": SchemaLayout.default(),
         "_pipelines_dir": tmp_path / ".adops" / "dlt" / "stage",
         "_pipeline": "shop_sync",
-        "_source_kind": "postgres",
+        "_source_kind": None,
         "_warehouse_kind": "postgres",
         "_rewind": None,
     }

@@ -466,7 +466,8 @@ def test_resolved_connection_and_plan_never_print_the_password():
     run(RecordingSync(), orchestrator=CapturingOrchestrator())
 
     assert repr(connection) == (
-        "ResolvedConnection(host='db', port=5432, database='shop', user='shop', password='***')"
+        "ResolvedConnection(host='db', port=5432, database='shop', user='shop', password='***', "
+        "kind='postgres')"
     )
     assert_no_secret_in(repr(connection), str(connection), f"{connection}")
     assert_no_secret_in(repr(captured[0]), str(captured[0]))

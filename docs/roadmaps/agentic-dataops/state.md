@@ -53,3 +53,5 @@
 - 2026-12-02 | horizon 25 | completed, 5 phases, 3 amendments, 1 override (24 h soak) — soak record in promotion.md; 3 big bugs deferred: killed CLI run left STARTED, no Dagster retention, Warehouse switch in place
 - 2026-12-02 | horizon 26 | planned | 6 phases (Run Liveness Lock, Dead Run Sensor, kill e2e, History Purge, Warehouse Identity check, switch e2e); gate passed (0 blockers, 1 major fixed)
 - 2026-12-02 | horizon 26 | completed, 6 phases, 2 amendments, 1 override (switch e2e: plain switch does not reproduce the soak bug) — run liveness, History Purge, Warehouse Identity; uncommitted phases 4-6
+- 2026-12-02 | horizon 27 | planned | 5 phases (Source connection types, MySQL type cleanup, Sync engines per Source, Source probe, Connector Test Suite + CI jobs); gate passed (0 blockers, 0 majors)
+- 2026-12-02 | horizon 27 | completed | 5 phases, 0 amendments, 0 overrides; MySQL/MariaDB + SQL Server Sources, Connector Test Suite + 3 Connector Jobs (44-52 s); branch h27-sql-sources, draft PR #2, not merged
