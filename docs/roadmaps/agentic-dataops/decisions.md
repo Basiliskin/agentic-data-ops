@@ -217,3 +217,12 @@
 - 2026-12-02 | horizon 28 | Supersedes h12: existing Projects get Server-config fixes via adops upgrade, not re-running init or hand edits — user choice
 - 2026-12-02 | horizon 28 | Amends h17: server-release also compares the Dockerfile, so a Pin-only change stops the deploy too — user choice
 - 2026-12-02 | horizon 28 | adops upgrade with an unreadable Pin proceeds: backs up the Dockerfile, writes the installed Pin, prints one line — planner decision, unconfirmed
+- 2026-12-03 | horizon 29 | Horizon 29 keeps all 7 phases (MAP #29 whole: guard, Heartbeat, Disk Alert, Rollback + workflow, AWS-proven playbook), over the 5-phase soft target — user choice
+- 2026-12-03 | horizon 29 | Dead-Server monitor = Heartbeat: a Server sensor GETs ADOPS_HEARTBEAT_URL (.env, read per tick, masked like secrets) each minute; an outside dead-man's-switch service the user picks — see horizon-29 roadmap.md
+- 2026-12-03 | horizon 29 | Disk Alert = Server sensor, one alert via the existing alert webhook at ADOPS_DISK_ALERT_PERCENT (default 85) then one Recovery Notice; alerted state in the Dagster sensor cursor — user choice
+- 2026-12-03 | horizon 29 | adops server-rollback switches 'current' to the previous kept release and clears that Environment's Step Fingerprints + Deploy State so the next deploy reruns fully; starts no run, — see horizon-29 roadmap.md
+- 2026-12-03 | horizon 29 | server-rollback refuses with no change when there is no previous release, Server config differs, a run of that Environment is in progress, or the Warehouse-wide lock is busy (timeout — see horizon-29 roadmap.md
+- 2026-12-03 | horizon 29 | Prod rollback is triggered by a generated adops-prod-rollback.yml (workflow_dispatch, adops-prod runner, environment prod, adops-prod concurrency group) calling the CLI — user choice
+- 2026-12-03 | horizon 29 | Identifier Guard = scripts/identifier_guard.py in CI after Lint + committed .githooks/pre-commit (also blocks local .env values); scans docs/** (md+json) and *.md; tool repo only — user choice
+- 2026-12-03 | horizon 29 | The single-VM playbook is proven on the AWS Trial Machine (user runs trial-ec2.sh up/down): install, reboot, dead daemon, disk fill, rollback then full redeploy — user choice
+- 2026-12-03 | horizon 29 | Playbook trial: Heartbeat checked with healthchecks.io; the rollback workflow's two steps are replayed by hand on the Trial Machine, no GitHub runner — user choice

@@ -1,0 +1,2 @@
+#!/bin/sh
+exec uv run python scripts/identifier_guard.py --staged

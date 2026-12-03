@@ -223,6 +223,66 @@ def test_stored_rows_hold_no_connection_details(warehouses):
     assert all("://" not in str(value) and "password" not in str(value) for value in rows[0])
 
 
+def test_clear_forgets_every_pipelines_fingerprints(warehouses):
+    store = warehouses.store("prod")
+    store.save("shop", "sync_shop", "fp-1")
+    store.save("shop", "transform", "fp-2")
+    store.save("crm", "sync_crm", "fp-3")
+
+    store.clear()
+
+    assert store.load("shop") == {}
+    assert store.load("crm") == {}
+    assert warehouses.rows("SELECT count(*) FROM adops._adops_step_fingerprints") == [(0,)]
+
+
+def test_clear_on_a_warehouse_without_the_adops_schema_creates_nothing(warehouses):
+    warehouses.store().clear()
+
+    assert warehouses.rows(ADOPS_SCHEMA_EXISTS) == [(0,)]
+    assert warehouses.rows(TABLE_EXISTS) == [(0,)]
+
+
+def test_clear_with_the_schema_but_no_table_creates_nothing(warehouses):
+    warehouses.warehouse.execute("CREATE SCHEMA adops")
+
+    warehouses.store().clear()
+
+    assert warehouses.rows(TABLE_EXISTS) == [(0,)]
+
+
+def test_clearing_twice_is_safe_and_the_store_keeps_working(warehouses):
+    store = warehouses.store()
+    store.save("shop", "sync_shop", "fp-1")
+
+    store.clear()
+    store.clear()
+    assert store.load("shop") == {}
+
+    store.save("shop", "sync_shop", "fp-2")
+    assert store.load("shop") == {"sync_shop": "fp-2"}
+
+
+def test_clear_leaves_another_environments_warehouse_untouched(tmp_path):
+    stage_dir = tmp_path / "stage"
+    prod_dir = tmp_path / "prod"
+    stage_dir.mkdir()
+    prod_dir.mkdir()
+    stage = DuckDbWarehouse(stage_dir)
+    prod = DuckDbWarehouse(prod_dir)
+    stage_store = WarehouseFingerprintStore(
+        tmp_path, "duckdb", stage.connection, environment="stage"
+    )
+    prod_store = WarehouseFingerprintStore(tmp_path, "duckdb", prod.connection, environment="prod")
+    for store in (stage_store, prod_store):
+        store.save("shop", "sync_shop", "fp-1")
+
+    prod_store.clear()
+
+    assert prod_store.load("shop") == {}
+    assert stage_store.load("shop") == {"sync_shop": "fp-1"}
+
+
 UNREACHABLE = ResolvedConnection(
     host="127.0.0.1", port=1, database="warehouse", user="adops", password=SENTINEL_PASSWORD
 )
@@ -240,11 +300,13 @@ def call_store(store: WarehouseFingerprintStore, call: str) -> None:
         store.save("shop", "load", "fp")
     elif call == "forget":
         store.forget("shop", ("load",))
+    elif call == "clear":
+        store.clear()
     else:
         store.load("shop")
 
 
-@pytest.mark.parametrize("call", ["save", "load", "forget"])
+@pytest.mark.parametrize("call", ["save", "load", "forget", "clear"])
 def test_an_unreachable_postgres_raises_warehouse_unreachable_without_driver_text(tmp_path, call):
     store = WarehouseFingerprintStore(tmp_path, "postgres", UNREACHABLE, environment="stage")
 
@@ -271,7 +333,7 @@ def test_a_failing_statement_raises_warehouse_unreachable_without_driver_text(
     assert_holds_no_driver_text(raised.value)
 
 
-@pytest.mark.parametrize("call", ["save", "load", "forget"])
+@pytest.mark.parametrize("call", ["save", "load", "forget", "clear"])
 def test_a_duckdb_file_locked_by_another_process_is_unreachable(
     tmp_path, duckdb_held_by_another_process, call
 ):

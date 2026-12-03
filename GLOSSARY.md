@@ -166,7 +166,7 @@ _Avoid_: mutex, run lock, concurrency limit
 
 **Run Liveness Lock**:
 A lock an `adops run` or `adops backfill` holds in the Server's Dagster database for as long as its process lives, so the Server can tell a live run from one whose process was killed. Only runs on a Postgres-backed Dagster database take it; those runs are tagged `adops/liveness`.
-_Avoid_: heartbeat, run lock (that is the Warehouse lock)
+_Avoid_: run lock (that is the Warehouse lock), heartbeat (that is the Server's ping to an outside monitor)
 
 **Dead Run Sensor**:
 The `adops_dead_run_check` sensor on the stage and prod Server. Every `ADOPS_DEAD_RUN_CHECK_SECONDS` (default 60) it looks at each `adops/liveness` run still shown as running; when no process holds its Run Liveness Lock, it marks the run failed and sends one alert (`a run whose process stopped was marked failed`). It never touches a run the Server itself started.
@@ -179,6 +179,18 @@ _Avoid_: TTL, history limit
 **History Purge**:
 The `adops_history_purge` sensor on the stage and prod Server. Every hour it deletes up to 200 runs that finished before the Retention Period, with their event logs and Step output, and Schedule ticks older than it. It never deletes a queued or running run and starts no run of its own.
 _Avoid_: cleanup job, vacuum
+
+**Rollback**:
+Running `adops server-rollback` on a stage or prod Server: `current` is pointed back at the release folder deployed before it, and that Environment's Step Fingerprints and Deploy State are cleared, so the next deploy reruns every Pipeline. Only code is switched back; Warehouse data, Sync cursors and dbt models stay as the newer release left them. It refuses, changing nothing, when there is no older release, the older release needs different Server config, a run is unfinished or the Warehouse lock is held.
+_Avoid_: revert, undo deploy, restore
+
+**Heartbeat**:
+The ping the stage and prod Server sends while it is alive: the `adops_heartbeat` sensor GETs the URL in `ADOPS_HEARTBEAT_URL` once a minute, so an outside dead-man's-switch service the user picks reports a dead daemon, container or VM. The URL is read from `.env` on every tick and masked like a secret; with it unset nothing is sent, and a failed ping shows only its error type.
+_Avoid_: health check, Run Liveness Lock, uptime probe
+
+**Disk Alert**:
+The one alert the stage and prod Server sends through its alert webhook when the disk holding the Server folder reaches `ADOPS_DISK_ALERT_PERCENT` used (1–99, default 85, rounded up as `df` shows it). Later checks stay silent until use drops below that level, which sends one Recovery Notice. Whether an alert is outstanding is kept by the `adops_disk_alert` sensor, so a daemon restart does not alert again. The alert carries only the used percent and the level, never a path.
+_Avoid_: disk warning, storage alarm, low-space alert
 
 **dlt State Folder**:
 The local folder `.adops/dlt/<env>` where dlt keeps an Environment's state, the Incremental cursors included. A Branch Environment has its own (`.adops/dlt/br_<branch>`), stamped with stage's Warehouse.
@@ -227,6 +239,12 @@ _Avoid_: all-clear, resolved alert
 **Alerted State**:
 What the Freshness Checker remembers per table between checks: when it first saw the table and whether a Stale Alert is outstanding. It lives in `adops._adops_freshness_state` in that Environment's Warehouse, not in Dagster, so stage and prod sharing one Dagster database never mix it up.
 _Avoid_: sensor cursor, alert status
+
+### Repo tooling
+
+**Identifier Guard**:
+The `scripts/identifier_guard.py` check in the adops tool repo. It fails when tracked docs (`docs/**` Markdown and JSON, and every Markdown file) contain a public IPv4 address, an EC2 or AWS private hostname, or a 12-digit AWS account id; loopback, private and documentation addresses, version strings and Canonical's AMI owner id pass. CI runs it after Lint; the `.githooks/pre-commit` hook runs it on staged files and also blocks values from git-ignored `.env` files. Hits are printed masked.
+_Avoid_: secret scanner, leak check
 
 ### Actors
 

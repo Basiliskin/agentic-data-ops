@@ -6,6 +6,8 @@ from urllib.request import Request, urlopen
 
 from adops.application.alerts import (
     Alert,
+    DiskAlert,
+    DiskRecoveredNotice,
     FailureAlert,
     StaleRunAlert,
     TableRecoveredNotice,
@@ -41,7 +43,7 @@ class WebhookAlertSender:
             pass
 
 
-def payload(alert: Alert) -> dict[str, str | None]:
+def payload(alert: Alert) -> dict[str, str | int | None]:
     match alert:
         case FailureAlert():
             text = (
@@ -61,6 +63,16 @@ def payload(alert: Alert) -> dict[str, str | None]:
                 f"Pipeline {alert.pipeline} table {alert.table} in Environment "
                 f"{alert.environment} has recovered: {_loaded(alert.last_loaded)}, "
                 f"Stale Limit {alert.stale_limit}"
+            )
+        case DiskAlert():
+            text = (
+                f"The Server's disk is {alert.used_percent}% full, "
+                f"at or above its Disk Alert level of {alert.threshold}%"
+            )
+        case DiskRecoveredNotice():
+            text = (
+                f"The Server's disk is back to {alert.used_percent}% full, "
+                f"below its Disk Alert level of {alert.threshold}%"
             )
         case _:
             assert_never(alert)

@@ -1,5 +1,6 @@
 import inspect
 import logging
+import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -37,7 +38,13 @@ from dagster._core.types.loadable_target_origin import LoadableTargetOrigin
 from dagster._utils.schedules import is_valid_cron_string
 from pydantic import ValidationError
 
-from adops.application.alerts import DEAD_RUN_MESSAGE, notify_stale_run
+from adops.application.alerts import (
+    DEAD_RUN_MESSAGE,
+    Alert,
+    DiskAlert,
+    DiskRecoveredNotice,
+    notify_stale_run,
+)
 from adops.application.ports import (
     SUCCEEDED,
     RunResult,
@@ -46,12 +53,18 @@ from adops.application.ports import (
     WarehouseLocked,
 )
 from adops.domain.schedule import WEEKDAYS, Schedule
+from adops.infrastructure import dagster_server
 from adops.infrastructure.dagster_server import (
     DEAD_RUN_FAILURE,
     DEAD_RUN_SENSOR,
     DEFAULT_DEAD_RUN_INTERVAL_SECONDS,
     DEFAULT_FRESHNESS_INTERVAL_SECONDS,
+    DISK_ALERTED,
+    DISK_INTERVAL_SECONDS,
+    DISK_SENSOR,
     FRESHNESS_SENSOR,
+    HEARTBEAT_INTERVAL_SECONDS,
+    HEARTBEAT_SENSOR,
     HISTORY_PURGE_SENSOR,
     NO_DEAD_RUNS,
     NOTHING_TO_REPORT,
@@ -60,9 +73,11 @@ from adops.infrastructure.dagster_server import (
     SERIAL_TAG,
     STALE_RUN_FAILURE,
     WORKER_LOST_SENSOR,
+    DiskCheck,
     ServedPipeline,
     build_server_definitions,
     clear_stale_runs,
+    disk_used_percent,
     probe_run,
     worker_lost,
 )
@@ -799,6 +814,246 @@ def test_a_raising_checker_becomes_a_type_only_line():
     assert data.skip_message == "freshness check failed (RuntimeError)"
     assert "pw" not in data.skip_message
     assert "postgresql" not in data.skip_message
+
+
+SERVER_FOLDER = Path("/srv/adops")
+WEBHOOK_URL = "https://hooks.example/services/SENTINEL_TOKEN"
+
+
+class RecordingSender:
+    def __init__(self, failures: int = 0) -> None:
+        self.failures = failures
+        self.attempts = 0
+        self.sent: list[Alert] = []
+
+    def send(self, alert: Alert) -> None:
+        self.attempts += 1
+        if self.failures:
+            self.failures -= 1
+            raise ConnectionError(WEBHOOK_URL)
+        self.sent.append(alert)
+
+
+@pytest.fixture
+def disk(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Used percents the disk reports, one per measurement."""
+    readings: list[int] = []
+
+    def usage(_: object) -> SimpleNamespace:
+        used = readings.pop(0)
+        return SimpleNamespace(total=100, used=used, free=100 - used)
+
+    monkeypatch.setattr(dagster_server.shutil, "disk_usage", usage)
+    return readings
+
+
+def disk_sensor(sender: RecordingSender | None, threshold: int = 85) -> SensorDefinition:
+    definitions = build_server_definitions(
+        [ServedPipeline("orders", "orders", Schedule.parse("daily at 02:00"))],
+        "Europe/Berlin",
+        run=Server(passed()).run,
+        on_failure=lambda _: None,
+        release=RELEASE,
+        warehouse_type="postgres",
+        check_disk=DiskCheck(SERVER_FOLDER, threshold, lambda: sender),
+    )
+    return definitions.get_repository_def().get_sensor_def(DISK_SENSOR)
+
+
+def disk_ticks(sensor: SensorDefinition, ticks: int, cursor: str | None = None) -> list[str]:
+    """Runs ticks the way the daemon does: each starts from the cursor the last one left."""
+    messages = []
+    for _ in range(ticks):
+        data = sensor.evaluate_tick(build_sensor_context(cursor=cursor))
+        assert data.run_requests == []
+        cursor = data.cursor
+        messages.append(data.skip_message or "")
+    return messages
+
+
+def test_the_disk_sensor_runs_every_minute_once_wired():
+    sensor = disk_sensor(RecordingSender())
+
+    assert sensor.minimum_interval_seconds == DISK_INTERVAL_SECONDS == 60
+    assert sensor.default_status == DefaultSensorStatus.RUNNING
+    assert sensor.targets == []
+    assert sensor_names(freshness_definitions(None)) == [HISTORY_PURGE_SENSOR]
+
+
+def test_a_filling_then_emptying_disk_sends_one_alert_then_one_recovery_notice(disk):
+    sender = RecordingSender()
+    disk.extend([50, 86, 90, 95, 70, 60])
+
+    messages = disk_ticks(disk_sensor(sender), 6)
+
+    assert sender.sent == [DiskAlert(86, 85), DiskRecoveredNotice(70, 85)]
+    assert messages == [
+        "disk 50% full, Disk Alert at 85%",
+        "disk 86% full, Disk Alert at 85%: Disk Alert sent",
+        "disk 90% full, Disk Alert at 85%",
+        "disk 95% full, Disk Alert at 85%",
+        "disk 70% full, Disk Alert at 85%: Recovery Notice sent",
+        "disk 60% full, Disk Alert at 85%",
+    ]
+
+
+def test_a_disk_flapping_at_the_threshold_alerts_each_time_it_crosses(disk):
+    sender = RecordingSender()
+    disk.extend([85, 84, 85])
+
+    disk_ticks(disk_sensor(sender), 3)
+
+    assert sender.sent == [DiskAlert(85, 85), DiskRecoveredNotice(84, 85), DiskAlert(85, 85)]
+
+
+def test_a_restart_with_an_alert_outstanding_sends_nothing_while_the_disk_stays_full(disk):
+    sender = RecordingSender()
+    disk.append(95)
+
+    disk_ticks(disk_sensor(sender), 1, cursor=DISK_ALERTED)
+
+    assert sender.attempts == 0
+
+
+@pytest.mark.parametrize("cursor", [None, "garbage", '{"alerted": true}'])
+def test_a_missing_or_unknown_cursor_reads_as_no_alert_outstanding(disk, cursor):
+    sender = RecordingSender()
+    disk.append(90)
+
+    disk_ticks(disk_sensor(sender), 1, cursor=cursor)
+
+    assert sender.sent == [DiskAlert(90, 85)]
+
+
+def test_a_failed_send_keeps_the_cursor_and_is_retried_next_tick(disk):
+    sender = RecordingSender(failures=1)
+    disk.extend([90, 90])
+    sensor = disk_sensor(sender)
+
+    first = sensor.evaluate_tick(build_sensor_context())
+    second = sensor.evaluate_tick(build_sensor_context(cursor=first.cursor))
+
+    assert first.cursor is None
+    assert first.skip_message == (
+        "disk 90% full, Disk Alert at 85%: alert could not be sent (ConnectionError)"
+    )
+    assert WEBHOOK_URL not in (first.skip_message or "")
+    assert str(SERVER_FOLDER) not in (first.skip_message or "")
+    assert second.cursor == DISK_ALERTED
+    assert sender.attempts == 2
+    assert sender.sent == [DiskAlert(90, 85)]
+
+
+def test_without_an_alert_webhook_a_tick_measures_nothing(disk):
+    messages = disk_ticks(disk_sensor(None), 1)
+
+    assert messages == ["no alert webhook set"]
+
+
+def test_a_failed_measurement_reports_only_its_type(monkeypatch):
+    def missing(path: object) -> SimpleNamespace:
+        raise FileNotFoundError(str(path))
+
+    monkeypatch.setattr(dagster_server.shutil, "disk_usage", missing)
+
+    assert disk_ticks(disk_sensor(RecordingSender()), 1) == [
+        "disk check failed (FileNotFoundError)"
+    ]
+
+
+def test_the_sensor_measures_the_server_folder(monkeypatch):
+    paths: list[object] = []
+
+    def usage(path: object) -> SimpleNamespace:
+        paths.append(path)
+        return SimpleNamespace(total=100, used=10, free=90)
+
+    monkeypatch.setattr(dagster_server.shutil, "disk_usage", usage)
+
+    disk_ticks(disk_sensor(RecordingSender()), 1)
+
+    assert paths == [SERVER_FOLDER]
+
+
+@pytest.mark.parametrize(
+    ("total", "used", "free", "expected"),
+    [(100, 80, 15, 85), (1000, 841, 159, 85), (1000, 850, 150, 85), (100, 0, 100, 0)],
+)
+def test_use_is_rounded_up_from_used_over_used_plus_free_as_df_does(
+    monkeypatch, total, used, free, expected
+):
+    monkeypatch.setattr(
+        dagster_server.shutil,
+        "disk_usage",
+        lambda _: SimpleNamespace(total=total, used=used, free=free),
+    )
+
+    assert disk_used_percent(Path("/srv/adops")) == expected
+
+
+def test_the_measured_use_matches_df(tmp_path: Path):
+    df = subprocess.run(
+        ["df", "-P", str(tmp_path)], capture_output=True, text=True, check=True
+    ).stdout
+    reported = int(df.splitlines()[1].split()[4].rstrip("%"))
+
+    assert abs(disk_used_percent(tmp_path) - reported) <= 1
+
+
+def heartbeat_definitions(beat: Callable[[], str]) -> Definitions:
+    return build_server_definitions(
+        [ServedPipeline("orders", "orders", Schedule.parse("daily at 02:00"))],
+        "Europe/Berlin",
+        run=Server(passed()).run,
+        on_failure=lambda _: None,
+        release=RELEASE,
+        warehouse_type="postgres",
+        heartbeat=beat,
+    )
+
+
+def heartbeat_sensor(beat: Callable[[], str]) -> SensorDefinition:
+    return heartbeat_definitions(beat).get_repository_def().get_sensor_def(HEARTBEAT_SENSOR)
+
+
+def test_heartbeat_sensor_runs_every_minute_once_wired():
+    definitions = heartbeat_definitions(lambda: "heartbeat sent")
+
+    Definitions.validate_loadable(definitions)
+    sensor = definitions.get_repository_def().get_sensor_def(HEARTBEAT_SENSOR)
+    assert sensor_names(definitions) == [HISTORY_PURGE_SENSOR, HEARTBEAT_SENSOR]
+    assert sensor.minimum_interval_seconds == HEARTBEAT_INTERVAL_SECONDS == 60
+    assert sensor.default_status == DefaultSensorStatus.RUNNING
+    assert sensor.targets == []
+
+
+@pytest.mark.parametrize(
+    "text", ["heartbeat sent", "no heartbeat URL set", "heartbeat failed: HTTPError"]
+)
+def test_heartbeat_tick_reports_the_pingers_text_and_requests_no_run(text):
+    calls: list[int] = []
+
+    def beat() -> str:
+        calls.append(1)
+        return text
+
+    sensor = heartbeat_sensor(beat)
+    assert calls == []
+    data = sensor.evaluate_tick(build_sensor_context())
+
+    assert calls == [1]
+    assert data.run_requests == []
+    assert data.skip_message == text
+
+
+def test_heartbeat_failure_raised_by_the_callable_keeps_only_its_type():
+    def beat() -> str:
+        raise ValueError("https://hooks.example/ping/SENTINEL_TOKEN in .env")
+
+    data = heartbeat_sensor(beat).evaluate_tick(build_sensor_context())
+
+    assert data.skip_message == "heartbeat failed: ValueError"
+    assert "SENTINEL_TOKEN" not in (data.skip_message or "")
 
 
 def test_the_checker_runs_on_every_tick_not_at_load():

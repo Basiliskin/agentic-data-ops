@@ -1,4 +1,5 @@
 import hashlib
+import importlib
 import os
 import re
 from collections.abc import Iterator
@@ -340,9 +341,24 @@ def headings(playbook: str) -> list[str]:
     return re.findall(r"^## (.+)$", (REPO / playbook).read_text(), flags=re.MULTILINE)
 
 
+def quoted_anchors() -> dict[str, list[tuple[str, str]]]:
+    """Every see(SECTION, PLAYBOOK) call in an interface module, by module name."""
+    anchors: dict[str, list[tuple[str, str]]] = {}
+    for path in sorted((REPO / "src" / "adops" / "interface").glob("*.py")):
+        calls = re.findall(r"\bsee\((\w+), (\w+)\)", path.read_text())
+        if calls:
+            module = importlib.import_module(f"adops.interface.{path.stem}")
+            anchors[path.stem] = [(getattr(module, s), getattr(module, p)) for s, p in calls]
+    return anchors
+
+
 def test_stop_message_anchors_are_headings_in_the_playbooks():
-    assert MOVE_SECTION in headings(PROMOTION_PLAYBOOK)
-    assert CONFIG_SECTION in headings(UPGRADE_PLAYBOOK)
+    anchors = quoted_anchors()
+
+    assert {"release_command", "rollback_command"} <= anchors.keys()
+    assert (MOVE_SECTION, PROMOTION_PLAYBOOK) in anchors["release_command"]
+    for section, playbook in (anchor for found in anchors.values() for anchor in found):
+        assert section in headings(playbook)
 
 
 @pytest.mark.parametrize("server_fixture", ["old_server", "server"])

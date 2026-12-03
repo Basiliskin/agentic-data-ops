@@ -11,6 +11,7 @@ from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 
 from adops.application.alerts import (
+    AlertSender,
     failure_alert,
     notify_dead_run,
     notify_failure,
@@ -33,14 +34,17 @@ from adops.domain.schedule import runs_on_schedule
 from adops.domain.secret_reference import SecretReference
 from adops.infrastructure.dagster_server import (
     DEFAULT_DEAD_RUN_INTERVAL_SECONDS,
+    DEFAULT_DISK_ALERT_PERCENT,
     DEFAULT_FRESHNESS_INTERVAL_SECONDS,
     DEFAULT_RUN_HISTORY_DAYS,
     Definitions,
+    DiskCheck,
     Runner,
     ServedPipeline,
     build_server_definitions,
 )
 from adops.infrastructure.freshness_state_store import WarehouseFreshnessStore
+from adops.infrastructure.heartbeat import HEARTBEAT_URL_VARIABLE, HeartbeatPinger
 from adops.infrastructure.webhook_alerts import WebhookAlertSender
 from adops.interface.run_command import (
     RUN_ERRORS,
@@ -71,6 +75,8 @@ DEAD_RUN_INTERVAL_VARIABLE = "ADOPS_DEAD_RUN_CHECK_SECONDS"
 BAD_DEAD_RUN_INTERVAL = f"{DEAD_RUN_INTERVAL_VARIABLE} must be a whole number of seconds, 1 or more"
 RUN_HISTORY_DAYS_VARIABLE = "ADOPS_RUN_HISTORY_DAYS"
 BAD_RUN_HISTORY_DAYS = f"{RUN_HISTORY_DAYS_VARIABLE} must be a whole number of days, 1 or more"
+DISK_ALERT_PERCENT_VARIABLE = "ADOPS_DISK_ALERT_PERCENT"
+BAD_DISK_ALERT_PERCENT = f"{DISK_ALERT_PERCENT_VARIABLE} must be a whole number from 1 to 99"
 WAREHOUSE_BUSY = "skipped: a run holds the Warehouse lock"
 
 
@@ -106,6 +112,13 @@ def load_definitions(environ: Mapping[str, str]) -> Definitions:
         DEFAULT_RUN_HISTORY_DAYS,
         BAD_RUN_HISTORY_DAYS,
     )
+    disk_alert_percent = _whole_number(
+        environ.get(DISK_ALERT_PERCENT_VARIABLE) or None,
+        DEFAULT_DISK_ALERT_PERCENT,
+        BAD_DISK_ALERT_PERCENT,
+    )
+    if disk_alert_percent > 99:
+        raise ServerConfigError(BAD_DISK_ALERT_PERCENT)
     pipelines = _pipelines(project)
     first_steps = {name: pipeline.steps[0].name for name, pipeline in pipelines.items()}
     return build_server_definitions(
@@ -130,6 +143,12 @@ def load_definitions(environ: Mapping[str, str]) -> Definitions:
         on_dead_run=_dead_run_notifier(project, settings.alert_webhook_env),
         dead_run_interval_seconds=dead_run_interval,
         run_history_days=run_history_days,
+        heartbeat=_heartbeat(project),
+        check_disk=DiskCheck(
+            _server_folder(environ),
+            disk_alert_percent,
+            _alert_sender(project, settings.alert_webhook_env),
+        ),
     )
 
 
@@ -139,6 +158,21 @@ def _whole_number(value: str | None, default: int, problem: str) -> int:
     if not value.isdigit() or int(value) < 1:
         raise ServerConfigError(problem)
     return int(value)
+
+
+def _server_folder(environ: Mapping[str, str]) -> Path:
+    """The parent of ADOPS_PROJECT as written: resolving would follow `current` into releases."""
+    return Path(environ.get(PROJECT_VARIABLE) or Path.cwd()).absolute().parent
+
+
+def _alert_sender(
+    project: Path, webhook: SecretReference | None
+) -> Callable[[], AlertSender | None]:
+    def sender() -> AlertSender | None:
+        url = project_env(project).get(webhook.name) if webhook else None
+        return WebhookAlertSender(url) if url else None
+
+    return sender
 
 
 def _pipelines(project: Path) -> dict[str, Pipeline]:
@@ -220,6 +254,12 @@ def _worker_lost_notifier(
             print(problem, file=sys.stderr)
 
     return notify
+
+
+def _heartbeat(project: Path) -> Callable[[], str]:
+    """Read on each tick, so a Heartbeat URL changed in .env applies without a reload."""
+    pinger = HeartbeatPinger()
+    return lambda: pinger.ping(project_env(project).get(HEARTBEAT_URL_VARIABLE))
 
 
 def _dead_run_notifier(

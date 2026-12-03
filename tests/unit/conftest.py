@@ -55,12 +55,13 @@ def _plain_cli_output(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @dataclass
 class Webhook:
-    """A local HTTP endpoint that records every POST and answers with `status` after `delay`."""
+    """A local HTTP endpoint that records every POST and GET, answering `status` after `delay`."""
 
     port: int
     status: int = 200
     delay: float = 0.0
     requests: list[tuple[str, str, bytes]] = field(default_factory=list)
+    gets: list[str] = field(default_factory=list)
 
     def url(self, path: str = "/hook") -> str:
         return f"http://127.0.0.1:{self.port}{path}"
@@ -74,6 +75,12 @@ def webhook() -> Iterator[Webhook]:
         def do_POST(self) -> None:
             body = self.rfile.read(int(self.headers["Content-Length"]))
             hook.requests.append((self.path, self.headers["Content-Type"], body))
+            time.sleep(hook.delay)
+            self.send_response(hook.status)
+            self.end_headers()
+
+        def do_GET(self) -> None:
+            hook.gets.append(self.path)
             time.sleep(hook.delay)
             self.send_response(hook.status)
             self.end_headers()

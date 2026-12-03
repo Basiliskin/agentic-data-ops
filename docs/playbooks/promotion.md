@@ -8,6 +8,9 @@ your GitHub repository and on your Server machines.
 You do not need to know Git or Docker to follow this guide: every step is a command to copy and paste,
 or a setting to click. Your Assistant can run the commands for you.
 
+Running prod on one machine? [Run production on one VM](run-production-on-one-vm.md) adds what
+operating it needs: a Heartbeat to an outside monitor, the Disk Alert and Rollback.
+
 ## What the workflows do
 
 `adops init` writes these files into `.github/workflows/` of your Project:

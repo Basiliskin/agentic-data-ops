@@ -48,6 +48,10 @@ class WarehouseFingerprintStore:
     def forget(self, pipeline: str, steps: Collection[str]) -> None:
         self._in_warehouse(lambda client: _forget(client, pipeline, steps))
 
+    def clear(self) -> None:
+        """Forget every saved Step Fingerprint, so the next deploy runs in full."""
+        self._in_warehouse(_clear)
+
     def _in_warehouse[T](self, work: Callable[[SqlClientBase[Any]], T]) -> T:
         try:
             with self._client() as client:
@@ -113,6 +117,11 @@ def _forget(client: SqlClientBase[Any], pipeline: str, steps: Collection[str]) -
         pipeline,
         *steps,
     )
+
+
+def _clear(client: SqlClientBase[Any]) -> None:
+    if _table_exists(client):
+        client.execute_sql(f"DELETE FROM {client.make_qualified_table_name(FINGERPRINT_TABLE)}")
 
 
 def read_project_tree(project_root: Path, relative_dir: str) -> Mapping[str, bytes]:

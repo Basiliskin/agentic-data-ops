@@ -1,0 +1,45 @@
+# Run by hand (Actions > adops prod rollback > Run workflow) to put prod back on the release it ran
+# before the last deploy. It uses the same self-hosted runner, prod environment (so its required
+# reviewers must approve) and ADOPS_SERVER_DIR variable as adops-prod.yml, and never overlaps a
+# deploy. adops server-rollback refuses, changing nothing, when there is no earlier release, the
+# Server configuration differs, or a prod run is in progress. It starts no run: the next deploy
+# reruns every Step in full.
+name: adops prod rollback
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    runs-on: [self-hosted, adops-prod]
+    environment: prod
+    concurrency:
+      group: adops-prod
+      cancel-in-progress: false
+    env:
+      ADOPS_SERVER_DIR: ${{ vars.ADOPS_SERVER_DIR }}
+    steps:
+      - name: Switch the Server back to the previous release
+        run: >-
+          docker compose --project-directory "$ADOPS_SERVER_DIR" --profile server run --rm --no-deps -T
+          dagster_daemon adops server-rollback --server-dir /project --env prod
+      - name: Reload the Server's Pipelines and Schedules
+        run: |
+          port=$(grep -E '^DAGSTER_WEBSERVER_PORT=' "$ADOPS_SERVER_DIR/.env" | cut -d= -f2- | tr -d "\"' \r")
+          if [ -z "$port" ]; then
+            echo "DAGSTER_WEBSERVER_PORT is not set in the Server's .env." >&2
+            exit 1
+          fi
+          response=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:$port/graphql" \
+            -H 'Content-Type: application/json' \
+            --data '{"query": "mutation { reloadRepositoryLocation(repositoryLocationName: \"adops.interface.server:defs\") { __typename ... on WorkspaceLocationEntry { loadStatus locationOrLoadError { __typename } } } }"}')
+          for expected in '"__typename": *"WorkspaceLocationEntry"' '"loadStatus": *"LOADED"' \
+                          '"locationOrLoadError": *\{ *"__typename": *"RepositoryLocation"'; do
+            if ! printf '%s' "$response" | grep -Eq "$expected"; then
+              echo "The Server did not load the new version: $response" >&2
+              exit 1
+            fi
+          done

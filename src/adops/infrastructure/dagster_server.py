@@ -6,11 +6,12 @@ server/dagster.yaml limits to one run at a time; DuckDB jobs also carry the seri
 limits the whole Server to one run.
 """
 
+import shutil
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 from dagster import (
@@ -42,9 +43,16 @@ from dagster import (
 from dagster._core.scheduler.instigation import InstigatorType
 from dagster._core.storage.dagster_run import FINISHED_STATUSES, NOT_FINISHED_STATUSES, DagsterRun
 
-from adops.application.alerts import DEAD_RUN_MESSAGE
+from adops.application.alerts import (
+    DEAD_RUN_MESSAGE,
+    AlertSender,
+    notify_disk_alert,
+    notify_disk_recovered,
+)
 from adops.application.ports import SUCCEEDED, RunResult
+from adops.domain.disk_alert import DiskAlertAction, decide_disk_alert
 from adops.domain.schedule import Schedule
+from adops.infrastructure.heartbeat import heartbeat_failed
 from adops.infrastructure.run_liveness import (
     ENVIRONMENT_TAG,
     LIVENESS_HELD,
@@ -72,6 +80,14 @@ FRESHNESS_SENSOR = "adops_freshness_check"
 WORKER_LOST_SENSOR = "adops_worker_lost_alert"
 DEAD_RUN_SENSOR = "adops_dead_run_check"
 HISTORY_PURGE_SENSOR = "adops_history_purge"
+HEARTBEAT_SENSOR = "adops_heartbeat"
+HEARTBEAT_INTERVAL_SECONDS = 60
+DISK_SENSOR = "adops_disk_alert"
+DISK_INTERVAL_SECONDS = 60
+DEFAULT_DISK_ALERT_PERCENT = 85
+DISK_ALERTED = "alerted"
+DISK_CLEAR = "clear"
+NO_ALERT_WEBHOOK = "no alert webhook set"
 DEFAULT_FRESHNESS_INTERVAL_SECONDS = 60
 DEFAULT_DEAD_RUN_INTERVAL_SECONDS = 60
 DEFAULT_RUN_HISTORY_DAYS = 30
@@ -89,6 +105,15 @@ LivenessProbe = Callable[[DagsterInstance, str], AbstractContextManager[bool]]
 
 DeadRunNotifier = Callable[[str, str], object]
 """Called with the Pipeline name and the Environment of each dead run marked failed."""
+
+
+@dataclass(frozen=True)
+class DiskCheck:
+    folder: Path
+    """The Server folder: its filesystem holds the releases, the Run Logs and DuckDB files."""
+    threshold: int
+    sender: Callable[[], AlertSender | None]
+    """Called on each tick; None when no alert webhook URL is set."""
 
 
 class ServedPipeline(NamedTuple):
@@ -116,6 +141,8 @@ def build_server_definitions(
     dead_run_interval_seconds: int = DEFAULT_DEAD_RUN_INTERVAL_SECONDS,
     probe: LivenessProbe | None = None,
     run_history_days: int = DEFAULT_RUN_HISTORY_DAYS,
+    heartbeat: Callable[[], str] | None = None,
+    check_disk: DiskCheck | None = None,
 ) -> Definitions:
     """`run` reads any secret itself, inside the run worker; none goes into run config or tags.
 
@@ -128,6 +155,11 @@ def build_server_definitions(
     FAILURE and calls `on_dead_run` once for it.
     `run_history_days` is the Retention Period: an hourly sensor deletes runs that finished
     longer ago, with their logs, and older schedule ticks.
+    `heartbeat`, when given, is called once a minute by a sensor and returns the tick's text;
+    it reads and pings the Heartbeat URL itself, so the URL never enters Dagster.
+    `check_disk`, when given, adds a sensor that sends one Disk Alert when the folder's disk use
+    reaches the threshold and one Recovery Notice when it drops below; the sensor cursor keeps
+    whether an alert is outstanding, so a daemon restart does not alert again.
     `resume_points` holds, per Dagster run id, the Step a waiting retry starts at. It lives only
     in the worker process: a crash loses it, and max_resume_run_attempts 0 then fails the run.
     """
@@ -157,6 +189,10 @@ def build_server_definitions(
         sensors.append(_worker_lost_sensor(on_worker_lost))
     if on_dead_run is not None:
         sensors.append(_dead_run_sensor(on_dead_run, probe or probe_run, dead_run_interval_seconds))
+    if heartbeat is not None:
+        sensors.append(_heartbeat_sensor(heartbeat))
+    if check_disk is not None:
+        sensors.append(_disk_sensor(check_disk))
     return Definitions(jobs=jobs, schedules=schedules, sensors=sensors)
 
 
@@ -255,6 +291,12 @@ def in_use_release_folders(instance: DagsterInstance, releases: PurePosixPath) -
             names.add(PurePosixPath(tag).name)
     return ReleasesInUse(frozenset(names), untagged)
 
+
+def unfinished_runs(instance: DagsterInstance, environment: str) -> int:
+    """Unfinished runs tagged with `environment`, or with no ENVIRONMENT_TAG: a Server's own
+    scheduled runs carry none, so they count for whichever Environment asks."""
+    runs = instance.get_runs(filters=RunsFilter(statuses=list(NOT_FINISHED_STATUSES)))
+    return sum(1 for run in runs if run.tags.get(ENVIRONMENT_TAG, environment) == environment)
 
 
 @dataclass(frozen=True)
@@ -443,3 +485,63 @@ def _history_purge_sensor(days: int) -> SensorDefinition:
         minimum_interval_seconds=HISTORY_PURGE_INTERVAL_SECONDS,
         default_status=DefaultSensorStatus.RUNNING,
     )
+
+
+def _heartbeat_sensor(beat: Callable[[], str]) -> SensorDefinition:
+    def evaluate(_: SensorEvaluationContext) -> SkipReason:
+        try:
+            return SkipReason(beat())
+        except Exception as error:
+            return SkipReason(heartbeat_failed(error))
+
+    return SensorDefinition(
+        name=HEARTBEAT_SENSOR,
+        evaluation_fn=evaluate,
+        minimum_interval_seconds=HEARTBEAT_INTERVAL_SECONDS,
+        default_status=DefaultSensorStatus.RUNNING,
+    )
+
+
+def disk_used_percent(folder: Path) -> int:
+    """Rounded up from used / (used + free), as df's Use% is, so blocks reserved for root count
+    as neither and the alert fires at the number the user sees in df."""
+    usage = shutil.disk_usage(folder)
+    return -(-usage.used * 100 // (usage.used + usage.free))
+
+
+def _disk_sensor(check: DiskCheck) -> SensorDefinition:
+    def evaluate(context: SensorEvaluationContext) -> SkipReason:
+        try:
+            return SkipReason(_disk_tick(context, check))
+        except Exception as error:
+            # Only the type: the error may hold the folder or the webhook URL.
+            return SkipReason(f"disk check failed ({type(error).__name__})")
+
+    return SensorDefinition(
+        name=DISK_SENSOR,
+        evaluation_fn=evaluate,
+        minimum_interval_seconds=DISK_INTERVAL_SECONDS,
+        default_status=DefaultSensorStatus.RUNNING,
+    )
+
+
+def _disk_tick(context: SensorEvaluationContext, check: DiskCheck) -> str:
+    sender = check.sender()
+    if sender is None:
+        return NO_ALERT_WEBHOOK
+    used = disk_used_percent(check.folder)
+    level = f"disk {used}% full, Disk Alert at {check.threshold}%"
+    action = decide_disk_alert(context.cursor == DISK_ALERTED, used, check.threshold)
+    if action is DiskAlertAction.NOTHING:
+        return level
+    if action is DiskAlertAction.SEND_ALERT:
+        problem = notify_disk_alert(used, check.threshold, sender)
+        cursor, sent = DISK_ALERTED, "Disk Alert sent"
+    else:
+        problem = notify_disk_recovered(used, check.threshold, sender)
+        cursor, sent = DISK_CLEAR, "Recovery Notice sent"
+    if problem:
+        # The cursor is left as it was, so the next tick sends again.
+        return f"{level}: {problem}"
+    context.update_cursor(cursor)
+    return f"{level}: {sent}"

@@ -52,7 +52,26 @@ class TableRecoveredNotice:
     message: str = TABLE_RECOVERED_MESSAGE
 
 
-Alert = FailureAlert | StaleRunAlert | TableStaleAlert | TableRecoveredNotice
+@dataclass(frozen=True)
+class DiskAlert:
+    used_percent: int
+    threshold: int
+
+
+@dataclass(frozen=True)
+class DiskRecoveredNotice:
+    used_percent: int
+    threshold: int
+
+
+Alert = (
+    FailureAlert
+    | StaleRunAlert
+    | TableStaleAlert
+    | TableRecoveredNotice
+    | DiskAlert
+    | DiskRecoveredNotice
+)
 
 
 class AlertSender(Protocol):
@@ -108,6 +127,14 @@ def notify_table_recovered(
 ) -> str | None:
     alert = TableRecoveredNotice(pipeline, table, environment, _iso(last_loaded), stale_limit)
     return _notify(alert, sender)
+
+
+def notify_disk_alert(used_percent: int, threshold: int, sender: AlertSender) -> str | None:
+    return _notify(DiskAlert(used_percent, threshold), sender)
+
+
+def notify_disk_recovered(used_percent: int, threshold: int, sender: AlertSender) -> str | None:
+    return _notify(DiskRecoveredNotice(used_percent, threshold), sender)
 
 
 def _iso(moment: datetime | None) -> str | None:

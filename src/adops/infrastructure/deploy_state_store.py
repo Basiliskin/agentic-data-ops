@@ -47,6 +47,10 @@ class WarehouseDeployStateStore:
     def save_marker(self, marker: str) -> None:
         self._in_warehouse(lambda client: _save_marker(client, marker))
 
+    def clear(self) -> None:
+        """Forget the Settings Marker and every seen record id, so the next deploy runs in full."""
+        self._in_warehouse(_clear)
+
     def _in_warehouse[T](self, work: Callable[[SqlClientBase[Any]], T]) -> T:
         try:
             with self._client() as client:
@@ -65,14 +69,18 @@ class WarehouseDeployStateStore:
         )
 
 
-def _load(client: SqlClientBase[Any]) -> DeployState:
+def _table_exists(client: SqlClientBase[Any]) -> bool:
     exists = client.execute_sql(
         "SELECT count(*) FROM information_schema.tables "
         "WHERE table_schema = %s AND table_name = %s",
         client.dataset_name,
         DEPLOY_STATE_TABLE,
     )
-    if not exists[0][0]:
+    return bool(exists[0][0])
+
+
+def _load(client: SqlClientBase[Any]) -> DeployState:
+    if not _table_exists(client):
         return DeployState(settings_marker=None)
     rows = client.execute_sql(
         f"SELECT kind, value FROM {client.make_qualified_table_name(DEPLOY_STATE_TABLE)}"
@@ -108,6 +116,11 @@ def _save_marker(client: SqlClientBase[Any], marker: str) -> None:
             MARKER,
             marker,
         )
+
+
+def _clear(client: SqlClientBase[Any]) -> None:
+    if _table_exists(client):
+        client.execute_sql(f"DELETE FROM {client.make_qualified_table_name(DEPLOY_STATE_TABLE)}")
 
 
 def _created_table(client: SqlClientBase[Any]) -> str:

@@ -9,8 +9,10 @@ from adops.application.ports import (
     ResolvedDuckDb,
     WarehouseUnreachable,
 )
-from adops.domain.deploy_rerun import DeployState
+from adops.domain.deploy_rerun import DeployPlan, DeployPlanKind, DeployState, plan_deploy
+from adops.domain.pipeline import Pipeline
 from adops.infrastructure.deploy_state_store import WarehouseDeployStateStore
+from adops.infrastructure.step_fingerprint_store import WarehouseFingerprintStore
 
 SENTINEL_PASSWORD = "s3cr3t-deploy-state-sentinel"
 TABLE_EXISTS = (
@@ -188,6 +190,129 @@ def test_saving_leaves_the_applied_records_table_untouched(warehouses):
     assert store.load().seen_record_ids == frozenset({"shop_drop_email"})
 
 
+def test_clear_forgets_the_marker_and_every_seen_id(warehouses):
+    store = warehouses.store()
+    store.save_marker("marker-1")
+    store.save_seen_records("shop", ["shop_drop_email"])
+    store.save_seen_records("crm", ["crm_rename_id"])
+
+    store.clear()
+
+    assert store.load() == EMPTY
+    assert warehouses.rows("SELECT count(*) FROM adops._adops_deploy_state") == [(0,)]
+
+
+def test_clear_on_a_warehouse_without_the_adops_schema_creates_nothing(warehouses):
+    warehouses.store().clear()
+
+    assert warehouses.rows(ADOPS_SCHEMA_EXISTS) == [(0,)]
+    assert warehouses.rows(TABLE_EXISTS) == [(0,)]
+
+
+def test_clear_with_the_schema_but_no_table_creates_nothing(warehouses):
+    warehouses.warehouse.execute("CREATE SCHEMA adops")
+
+    warehouses.store().clear()
+
+    assert warehouses.rows(TABLE_EXISTS) == [(0,)]
+
+
+def test_clearing_twice_is_safe_and_the_store_keeps_working(warehouses):
+    store = warehouses.store()
+    store.save_marker("marker-1")
+
+    store.clear()
+    store.clear()
+    assert store.load() == EMPTY
+
+    store.save_marker("marker-2")
+    assert store.load() == DeployState(settings_marker="marker-2")
+
+
+def test_clear_leaves_another_environments_warehouse_untouched(tmp_path):
+    stage = DuckDbWarehouse(tmp_path, "stage.duckdb")
+    prod = DuckDbWarehouse(tmp_path, "prod.duckdb")
+    stage_store = WarehouseDeployStateStore(
+        tmp_path, "duckdb", stage.connection, environment="stage"
+    )
+    prod_store = WarehouseDeployStateStore(tmp_path, "duckdb", prod.connection, environment="prod")
+    for store in (stage_store, prod_store):
+        store.save_marker("marker")
+        store.save_seen_records("shop", ["shop_drop_email"])
+
+    prod_store.clear()
+
+    assert prod_store.load() == EMPTY
+    assert stage_store.load() == DeployState(
+        settings_marker="marker", seen_record_ids=frozenset({"shop_drop_email"})
+    )
+
+
+MARKER_NOW = "marker-now"
+
+
+def scheduled_pipeline(name: str) -> Pipeline:
+    return Pipeline.model_validate(
+        {
+            "name": name,
+            "schedule": "daily at 02:00",
+            "steps": [
+                {"type": "transform", "name": "build", "project": "dbt"},
+                {"type": "transform", "name": "publish", "project": "dbt"},
+            ],
+        }
+    )
+
+
+CURRENT_FINGERPRINTS = {
+    "shop": [("build", "fp-build"), ("publish", "fp-publish")],
+    "crm": [("build", "fp-build"), ("publish", "fp-publish-edited")],
+}
+RECORDS = {"shop": ["shop_drop_email"], "crm": ["crm_rename_id"]}
+
+
+def deploy_plans(
+    state_store: WarehouseDeployStateStore, fingerprints: WarehouseFingerprintStore
+) -> dict[str, DeployPlan]:
+    state = state_store.load()
+    return {
+        name: plan_deploy(
+            scheduled_pipeline(name),
+            current,
+            fingerprints.load(name),
+            MARKER_NOW != state.settings_marker,
+            [record for record in RECORDS[name] if record not in state.seen_record_ids],
+        )
+        for name, current in CURRENT_FINGERPRINTS.items()
+    }
+
+
+def test_after_clearing_both_stores_every_pipeline_deploys_in_full(warehouses):
+    state_store = warehouses.store("prod")
+    fingerprints = WarehouseFingerprintStore(
+        warehouses.project, warehouses.kind, warehouses.warehouse.connection, environment="prod"
+    )
+    state_store.save_marker(MARKER_NOW)
+    for name in CURRENT_FINGERPRINTS:
+        state_store.save_seen_records(name, RECORDS[name])
+        fingerprints.save(name, "build", "fp-build")
+        fingerprints.save(name, "publish", "fp-publish")
+
+    assert deploy_plans(state_store, fingerprints) == {
+        "shop": DeployPlan.unchanged(),
+        "crm": DeployPlan.from_step(1, "publish"),
+    }
+
+    state_store.clear()
+    fingerprints.clear()
+
+    plans = deploy_plans(state_store, fingerprints)
+    assert {name: plan.kind for name, plan in plans.items()} == {
+        "shop": DeployPlanKind.FULL,
+        "crm": DeployPlanKind.FULL,
+    }
+
+
 UNREACHABLE = ResolvedConnection(
     host="127.0.0.1", port=1, database="warehouse", user="adops", password=SENTINEL_PASSWORD
 )
@@ -205,11 +330,13 @@ def call_store(store: WarehouseDeployStateStore, call: str) -> None:
         store.load()
     elif call == "save_marker":
         store.save_marker("marker")
+    elif call == "clear":
+        store.clear()
     else:
         store.save_seen_records("shop", ["record"])
 
 
-@pytest.mark.parametrize("call", ["load", "save_marker", "save_seen_records"])
+@pytest.mark.parametrize("call", ["load", "save_marker", "save_seen_records", "clear"])
 def test_an_unreachable_postgres_raises_warehouse_unreachable_without_driver_text(tmp_path, call):
     store = WarehouseDeployStateStore(tmp_path, "postgres", UNREACHABLE, environment="stage")
 
@@ -236,7 +363,7 @@ def test_a_failing_statement_raises_warehouse_unreachable_without_driver_text(
     assert_holds_no_driver_text(raised.value)
 
 
-@pytest.mark.parametrize("call", ["load", "save_marker", "save_seen_records"])
+@pytest.mark.parametrize("call", ["load", "save_marker", "save_seen_records", "clear"])
 def test_a_duckdb_file_locked_by_another_process_is_unreachable(
     tmp_path, duckdb_held_by_another_process, call
 ):

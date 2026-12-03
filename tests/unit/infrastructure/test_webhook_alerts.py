@@ -6,10 +6,13 @@ import pytest
 from adops.application.alerts import (
     DEAD_RUN_MESSAGE,
     Alert,
+    DiskAlert,
+    DiskRecoveredNotice,
     FailureAlert,
     StaleRunAlert,
     TableRecoveredNotice,
     TableStaleAlert,
+    notify_disk_alert,
     notify_failure,
     notify_stale_run,
     notify_table_stale,
@@ -212,5 +215,36 @@ def test_an_unreachable_webhook_for_a_stale_table_is_reported_without_the_url():
     url = f"http://127.0.0.1:{closed_port()}{TOKEN_PATH}"
 
     line = notify_table_stale("shop_sync", "orders", "prod", None, "2h", WebhookAlertSender(url))
+
+    assert line == "alert could not be sent (URLError)"
+
+
+def test_a_disk_alert_posts_only_the_used_percent_and_the_threshold():
+    assert payload(DiskAlert(91, 85)) == {
+        "text": "The Server's disk is 91% full, at or above its Disk Alert level of 85%",
+        "used_percent": 91,
+        "threshold": 85,
+    }
+
+
+def test_a_disk_recovery_notice_posts_its_own_text():
+    assert payload(DiskRecoveredNotice(70, 85)) == {
+        "text": "The Server's disk is back to 70% full, below its Disk Alert level of 85%",
+        "used_percent": 70,
+        "threshold": 85,
+    }
+
+
+def test_disk_payloads_name_no_path_or_folder():
+    for alert in (DiskAlert(91, 85), DiskRecoveredNotice(70, 85)):
+        sent = str(payload(alert))
+        assert "/" not in sent
+        assert "project" not in sent
+
+
+def test_an_unreachable_webhook_for_a_disk_alert_is_reported_without_the_url():
+    url = f"http://127.0.0.1:{closed_port()}{TOKEN_PATH}"
+
+    line = notify_disk_alert(91, 85, WebhookAlertSender(url))
 
     assert line == "alert could not be sent (URLError)"

@@ -154,7 +154,10 @@ def test_only_the_pin_line_of_the_dockerfile_changes(aged):
     assert new_lines[-1] == "RUN echo hi"
 
 
-@pytest.mark.parametrize("relative", [".mcp.json", "Dockerfile", "server/dagster.yaml"])
+@pytest.mark.parametrize(
+    "relative",
+    [".mcp.json", "Dockerfile", "server/dagster.yaml", ".github/workflows/adops-prod-rollback.yml"],
+)
 def test_a_missing_owned_file_is_created_without_a_backup(tmp_path, relative):
     project = init(tmp_path / "project")
     (project / relative).unlink()

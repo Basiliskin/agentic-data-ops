@@ -23,10 +23,13 @@ from dagster import (
     instance_for_test,
 )
 from dagster._core.definitions.reconstruct import ReconstructableJob, ReconstructableRepository
+from dagster._core.remote_representation.external_data import RepositorySnap
 from dagster._core.test_utils import create_run_for_test
+from dagster_shared.serdes import serialize_value
 from otel_support import InMemoryEndpoints, root_spans, secret_scan
 from typer.testing import CliRunner
 
+from adops.application.alerts import DiskAlert
 from adops.application.ports import (
     LOADED,
     LoadRecord,
@@ -59,9 +62,11 @@ from adops.infrastructure.warehouse_lock import warehouse_lock
 from adops.interface import cli, run_command, server
 from adops.interface.server import (
     BAD_DEAD_RUN_INTERVAL,
+    BAD_DISK_ALERT_PERCENT,
     BAD_FRESHNESS_INTERVAL,
     BAD_RUN_HISTORY_DAYS,
     DEAD_RUN_INTERVAL_VARIABLE,
+    DISK_ALERT_PERCENT_VARIABLE,
     FRESHNESS_INTERVAL_VARIABLE,
     RUN_HISTORY_DAYS_VARIABLE,
     WAREHOUSE_BUSY,
@@ -1186,3 +1191,129 @@ def test_an_unreachable_collector_leaves_the_scheduled_run_outcome_unchanged(
     down = captured["run"]("shop_sync", None)
 
     assert down == without
+
+
+def heartbeat(project: Path, captured: dict[str, object]) -> Callable[[], str]:
+    load_definitions(environ(project))
+    beat = captured["heartbeat"]
+    assert callable(beat)
+    return beat
+
+
+@pytest.mark.parametrize("line", ["", "ADOPS_HEARTBEAT_URL=\n"])
+def test_heartbeat_unset_in_env_sends_nothing(project, captured, monkeypatch, webhook, line):
+    monkeypatch.delenv("ADOPS_HEARTBEAT_URL", raising=False)
+    with (project / ".env").open("a") as env:
+        env.write(line)
+
+    assert heartbeat(project, captured)() == "no heartbeat URL set"
+    assert webhook.gets == []
+
+
+def test_heartbeat_url_is_read_from_env_on_every_tick(project, captured, monkeypatch, webhook):
+    monkeypatch.delenv("ADOPS_HEARTBEAT_URL", raising=False)
+    dotenv = project / ".env"
+    original = dotenv.read_text() if dotenv.exists() else ""
+    beat = heartbeat(project, captured)
+
+    dotenv.write_text(f"{original}ADOPS_HEARTBEAT_URL={webhook.url('/ping/first')}\n")
+    assert beat() == "heartbeat sent"
+    dotenv.write_text(f"{original}ADOPS_HEARTBEAT_URL={webhook.url('/ping/second')}\n")
+    assert beat() == "heartbeat sent"
+
+    assert webhook.gets == ["/ping/first", "/ping/second"]
+
+
+def test_heartbeat_failure_names_only_the_error_type(project, captured, monkeypatch, webhook):
+    webhook.status = 500
+    monkeypatch.setenv("ADOPS_HEARTBEAT_URL", webhook.url("/ping/SENTINEL_TOKEN"))
+
+    text = heartbeat(project, captured)()
+
+    assert text == "heartbeat failed: HTTPError"
+    assert webhook.gets == ["/ping/SENTINEL_TOKEN"]
+
+
+def test_heartbeat_url_stays_out_of_the_served_definitions(project, monkeypatch):
+    url = "https://hooks.example/ping/SENTINEL_TOKEN"
+    monkeypatch.setenv("ADOPS_HEARTBEAT_URL", url)
+
+    definitions = load_definitions(environ(project))
+
+    repository = definitions.get_repository_def()
+    sensor = repository.get_sensor_def(dagster_server.HEARTBEAT_SENSOR)
+    snapshot = serialize_value(RepositorySnap.from_def(repository))
+    assert sensor.minimum_interval_seconds == 60
+    assert "SENTINEL_TOKEN" not in snapshot
+    assert "hooks.example" not in snapshot
+
+
+def disk_check(captured: dict[str, object]) -> dagster_server.DiskCheck:
+    check = captured["check_disk"]
+    assert isinstance(check, dagster_server.DiskCheck)
+    return check
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [(None, 85), ("", 85), ("70", 70), ("1", 1), ("99", 99)]
+)
+def test_the_disk_alert_level_comes_from_its_variable(project, captured, value, expected):
+    values = environ(project)
+    if value is not None:
+        values[DISK_ALERT_PERCENT_VARIABLE] = value
+
+    load_definitions(values)
+
+    assert disk_check(captured).threshold == expected
+
+
+@pytest.mark.parametrize("value", ["0", "100", "-5", "abc", "8.5", " 70"])
+def test_a_bad_disk_alert_level_is_refused_with_a_plain_message(project, value):
+    values = {**environ(project), DISK_ALERT_PERCENT_VARIABLE: value}
+
+    with pytest.raises(ServerConfigError) as raised:
+        load_definitions(values)
+
+    assert str(raised.value) == BAD_DISK_ALERT_PERCENT
+    assert DISK_ALERT_PERCENT_VARIABLE in str(raised.value)
+
+
+def test_the_disk_is_measured_at_the_parent_of_the_project_as_written(tmp_path, captured):
+    server_folder = tmp_path / "server"
+    release = server_folder / "releases" / "4f2a9c1"
+    result = runner.invoke(cli.app, ["init", "--no-git", "--demo", str(release)])
+    assert result.exit_code == 0, result.output
+    pipeline = release / "pipelines" / "shop_sync.yaml"
+    pipeline.write_text(pipeline.read_text() + SCHEDULE)
+    (server_folder / "current").symlink_to(Path("releases") / "4f2a9c1")
+
+    load_definitions(environ(server_folder / "current"))
+
+    assert disk_check(captured).folder == server_folder
+
+
+def test_the_disk_alert_reads_the_webhook_url_on_every_tick(
+    alerting, captured, monkeypatch, webhook
+):
+    load_definitions(environ(alerting))
+    sender = disk_check(captured).sender
+
+    assert sender() is None
+    monkeypatch.setenv(WEBHOOK_VARIABLE, webhook.url())
+    found = sender()
+    assert found is not None
+    found.send(DiskAlert(91, 85))
+
+    [(_, _, body)] = webhook.requests
+    assert json.loads(body)["used_percent"] == 91
+
+
+def test_without_a_webhook_setting_the_disk_alert_has_no_sender(project, captured):
+    settings = project / "adops.yaml"
+    settings.write_text(
+        settings.read_text().replace(f"alert_webhook_env: {WEBHOOK_VARIABLE}\n", "")
+    )
+
+    load_definitions(environ(project))
+
+    assert disk_check(captured).sender() is None

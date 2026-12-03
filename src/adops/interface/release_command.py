@@ -73,24 +73,24 @@ def _refusal(server_dir: Path, checkout: Path) -> str | None:
     if found is Layout.OLD:
         return (
             f"{server_dir} has the old layout (no releases/ folder and no 'current' link). "
-            f"Move it once by hand: {_see(MOVE_SECTION, PROMOTION_PLAYBOOK)} Nothing was changed."
+            f"Move it once by hand: {see(MOVE_SECTION, PROMOTION_PLAYBOOK)} Nothing was changed."
         )
     if found is Layout.HALF_MOVED:
         return (
             f"{server_dir} is half moved: releases/ or 'current' exists, but 'current' is not a "
             "relative link to a folder in releases/. Finish the move: "
-            f"{_see(MOVE_SECTION, PROMOTION_PLAYBOOK)} Nothing was changed."
+            f"{see(MOVE_SECTION, PROMOTION_PLAYBOOK)} Nothing was changed."
         )
-    changed = _changed_server_config(server_dir, checkout)
+    changed = changed_server_config(server_dir, checkout)
     if changed:
         return (
             f"This commit changes the Server config: {', '.join(changed)}. Rebuild the Server: "
-            f"{_see(CONFIG_SECTION, UPGRADE_PLAYBOOK)} Nothing was changed."
+            f"{see(CONFIG_SECTION, UPGRADE_PLAYBOOK)} Nothing was changed."
         )
     return None
 
 
-def _changed_server_config(server_dir: Path, checkout: Path) -> list[str]:
+def changed_server_config(server_dir: Path, checkout: Path) -> list[str]:
     names = set(SERVER_CONFIG_FILES) | {
         f"server/{path.name}"
         for root in (server_dir, checkout)
@@ -105,5 +105,5 @@ def _content(path: Path) -> bytes | None:
     return path.read_bytes() if path.is_file() else None
 
 
-def _see(section: str, playbook: str) -> str:
+def see(section: str, playbook: str) -> str:
     return f'see "{section}" in {playbook}.'

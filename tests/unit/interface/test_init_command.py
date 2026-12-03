@@ -48,8 +48,10 @@ WORKSPACE = "/project/server/workspace.yaml"
 PULL_REQUEST_WORKFLOW = ".github/workflows/adops-pull-request.yml"
 STAGE_WORKFLOW = ".github/workflows/adops-stage.yml"
 PROD_WORKFLOW = ".github/workflows/adops-prod.yml"
+ROLLBACK_WORKFLOW = ".github/workflows/adops-prod-rollback.yml"
 DEPLOY_WORKFLOWS = {"stage": STAGE_WORKFLOW, "prod": PROD_WORKFLOW}
-WORKFLOW_FILES = {PULL_REQUEST_WORKFLOW, STAGE_WORKFLOW, PROD_WORKFLOW}
+WORKFLOW_FILES = {PULL_REQUEST_WORKFLOW, STAGE_WORKFLOW, PROD_WORKFLOW, ROLLBACK_WORKFLOW}
+PROD_APPROVED_WORKFLOWS = {Path(PROD_WORKFLOW).name, Path(ROLLBACK_WORKFLOW).name}
 CI_WORKFLOW = Path(__file__).parents[3] / ".github" / "workflows" / "ci.yml"
 SERVER_COMPOSE_RUN = (
     'docker compose --project-directory "$ADOPS_SERVER_DIR" --profile server run --rm --no-deps'
@@ -1084,7 +1086,8 @@ def test_workflows_pin_actions_exactly_as_ci_does(project):
     for path in every_workflow(project):
         text = path.read_text()
         used = re.findall(r"uses: (.+)", text)
-        assert used, path.name
+        # The rollback only switches folders already on the Server, so it checks nothing out.
+        assert bool(used) is (path.name != Path(ROLLBACK_WORKFLOW).name), path.name
         assert set(used) <= pins, path.name
 
 
@@ -1139,16 +1142,50 @@ def test_deploy_runs_on_its_server_runner_one_deploy_at_a_time(project, environm
     assert job["env"]["ADOPS_SERVER_DIR"] == "${{ vars.ADOPS_SERVER_DIR }}"
 
 
-def test_only_the_prod_deploy_waits_for_reviewer_approval(project):
+def test_only_the_prod_deploy_and_rollback_wait_for_reviewer_approval(project):
     paths = every_workflow(project)
 
     assert {path.name for path in paths} == {Path(name).name for name in WORKFLOW_FILES}
     for path in paths:
         parsed = yaml.safe_load(path.read_text())
         assert "environment" not in parsed, path.name
-        expected = "prod" if path.name == Path(PROD_WORKFLOW).name else None
+        expected = "prod" if path.name in PROD_APPROVED_WORKFLOWS else None
         for name, job in parsed["jobs"].items():
             assert job.get("environment") == expected, (path.name, name)
+
+
+def rollback_job(project):
+    parsed = workflow(project, ROLLBACK_WORKFLOW)
+    assert set(parsed["jobs"]) == {"rollback"}
+    return parsed["jobs"]["rollback"]
+
+
+def test_rollback_runs_only_by_hand(project):
+    assert triggers(workflow(project, ROLLBACK_WORKFLOW)) == {"workflow_dispatch": None}
+
+
+def test_rollback_runs_on_the_prod_runner_and_never_alongside_a_deploy(project):
+    job = rollback_job(project)
+    deploy = deploy_job(project, "prod")
+
+    assert job["runs-on"] == deploy["runs-on"] == ["self-hosted", "adops-prod"]
+    assert job["environment"] == "prod"
+    assert job["concurrency"] == deploy["concurrency"]
+    assert job["concurrency"]["cancel-in-progress"] is False
+    assert job["env"] == {"ADOPS_SERVER_DIR": "${{ vars.ADOPS_SERVER_DIR }}"}
+
+
+def test_rollback_switches_the_release_then_reloads_exactly_as_the_prod_deploy_does(project):
+    job = rollback_job(project)
+    rollback, reload = job["steps"]
+
+    assert " ".join(rollback["run"].split()) == (
+        f"{SERVER_COMPOSE_RUN} -T dagster_daemon adops server-rollback"
+        " --server-dir /project --env prod"
+    )
+    assert reload["run"] == step_script(deploy_job(project, "prod"), "reloadRepositoryLocation")
+    for step in job["steps"]:
+        assert set(step) == {"name", "run"}, step["name"]
 
 
 @pytest.mark.parametrize("environment", ["stage", "prod"])

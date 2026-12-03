@@ -319,6 +319,18 @@ update the Server with [Upgrade a Server](https://github.com/Basiliskin/agentic-
 - **The Assistant** works through an MCP server (`adops mcp`). The AI proposes, plain code runs it,
   and secrets never reach the model.
 
+## Develop adops
+
+Working on adops itself? Turn on the repo's pre-commit hook once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+It runs the Identifier Guard (`uv run python scripts/identifier_guard.py --staged`), which refuses a
+commit whose docs contain a public IP, an EC2 hostname, an AWS account id or a value from a
+git-ignored `.env` file. CI runs the same scan over every tracked doc.
+
 ## License
 
 [Apache-2.0](https://github.com/Basiliskin/agentic-data-ops/blob/main/LICENSE)

@@ -10,6 +10,7 @@ from adops.interface.init_command import init
 from adops.interface.mcp_server import mcp
 from adops.interface.recover_command import server_recover
 from adops.interface.release_command import server_release
+from adops.interface.rollback_command import server_rollback
 from adops.interface.run_command import run
 from adops.interface.upgrade_command import upgrade
 from adops.interface.validate_command import validate
@@ -24,6 +25,7 @@ app.command()(drop_branch)
 app.command()(mcp)
 app.command()(server_recover)
 app.command()(server_release)
+app.command()(server_rollback)
 app.command()(upgrade)
 
 

@@ -39,6 +39,7 @@ from adops.application.run_pipeline import (
     stage_branch_name,
     stage_environment,
 )
+from adops.application.secrets import redact_secret_values
 from adops.domain.assistant_access import (
     ONLY_DEV_OR_BRANCH,
     OUTSIDE_PROJECT_FILES,
@@ -1934,6 +1935,37 @@ def test_project_secret_values_without_an_alert_webhook(tmp_path, monkeypatch):
     assert set(mcp_server.project_secret_values(tmp_path)) == set(secrets.values())
     assert "ADOPS_MCP_ALERT_WEBHOOK" not in secrets
 
+
+HEARTBEAT_URL = "https://hooks.example/ping/SENTINEL_HEARTBEAT_TOKEN"
+
+
+def test_project_secret_values_include_the_heartbeat_url(tmp_path, monkeypatch):
+    secrets = write_project(tmp_path)
+    for name in [*secrets, "ADOPS_HEARTBEAT_URL"]:
+        monkeypatch.delenv(name, raising=False)
+    with (tmp_path / ".env").open("a") as env:
+        env.write(f"ADOPS_HEARTBEAT_URL={HEARTBEAT_URL}\n")
+
+    values = mcp_server.project_secret_values(tmp_path)
+
+    assert set(values) == {*secrets.values(), HEARTBEAT_URL}
+    line = f"GET {HEARTBEAT_URL} failed"
+    assert redact_secret_values(line, values) == "GET *** failed"
+
+
+@pytest.mark.parametrize("line", ["", "ADOPS_HEARTBEAT_URL=\n"])
+def test_an_unset_heartbeat_url_adds_no_empty_secret(tmp_path, monkeypatch, line):
+    secrets = write_project(tmp_path)
+    for name in [*secrets, "ADOPS_HEARTBEAT_URL"]:
+        monkeypatch.delenv(name, raising=False)
+    with (tmp_path / ".env").open("a") as env:
+        env.write(line)
+
+    values = mcp_server.project_secret_values(tmp_path)
+
+    assert set(values) == set(secrets.values())
+    assert "" not in values
+    assert redact_secret_values("a plain log line", values) == "a plain log line"
 
 OLDEST_LOG = "20261120T080000Z-shop_sync.log"
 MIDDLE_LOG = "20261121T080000Z-a_sync.log"

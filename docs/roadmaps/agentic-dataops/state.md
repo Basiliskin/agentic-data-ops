@@ -57,3 +57,5 @@
 - 2026-12-02 | horizon 27 | completed | 5 phases, 0 amendments, 0 overrides; MySQL/MariaDB + SQL Server Sources, Connector Test Suite + 3 Connector Jobs (44-52 s); branch h27-sql-sources, draft PR #2, not merged
 - 2026-12-02 | horizon 28 | planned | 6 phases (Starter Pipeline + dbt project + dev warehouse, Sync example + source-test name fix, plain grafana profile, deploy stops on Dockerfile + upgrade-a-server — see horizon-28 roadmap.md
 - 2026-12-03 | horizon 28 | completed | 6 phases, 0 amendments, 0 overrides | plain scaffold (starter Pipeline, dbt, Sync example, grafana) + adops upgrade (owned files, Pin, compose Server blocks)
+- 2026-12-03 | horizon 29 | planned | 7 phases (Identifier Guard, Heartbeat sensor, Disk Alert sensor, store clear(), server-rollback, prod rollback workflow, single-VM playbook + AWS trial); gate passed (0 blockers, 2 majors fixed)
+- 2026-12-03 | horizon 29 | completed — 7 phases (Identifier Guard, Heartbeat, Disk Alert, Deploy State clear, server-rollback, rollback workflow, AWS-proven single-VM playbook); 0 amendments, 0 overrides

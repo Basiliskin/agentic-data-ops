@@ -94,10 +94,8 @@ def releases_to_delete(
     server_dir: Path, in_use: Iterable[str], *, untagged_run_in_progress: bool
 ) -> list[str]:
     """`in_use` holds release folder names (not paths) that an in-progress run is reading."""
-    releases = server_dir / RELEASES
-    entries = [_entry(path) for path in releases.iterdir()] if _is_real_dir(releases) else []
     return select_releases_to_delete(
-        entries,
+        _entries(server_dir),
         current=current_release(server_dir),
         in_use=in_use,
         untagged_run_in_progress=untagged_run_in_progress,
@@ -122,6 +120,30 @@ def select_releases_to_delete(
     )
     kept = {current, *in_use}
     return [entry.name for entry in releases[KEEP_NEWEST:] if entry.name not in kept]
+
+
+def previous_release(server_dir: Path) -> str | None:
+    current = current_release(server_dir)
+    return None if current is None else select_previous_release(_entries(server_dir), current)
+
+
+def select_previous_release(entries: Iterable[ReleaseEntry], current: str) -> str | None:
+    """The newest release created before `current`. None when `current` is the oldest, which is
+    the case after an old commit was deployed again: its folder keeps its first stamp."""
+    stamps = {
+        entry.name: entry.created
+        for entry in entries
+        if entry.is_dir and _is_release_name(entry.name)
+    }
+    if current not in stamps:
+        return None
+    older = {name: stamp for name, stamp in stamps.items() if stamp < stamps[current]}
+    return max(older, key=older.__getitem__) if older else None
+
+
+def _entries(server_dir: Path) -> list[ReleaseEntry]:
+    releases = server_dir / RELEASES
+    return [_entry(path) for path in releases.iterdir()] if _is_real_dir(releases) else []
 
 
 def _entry(path: Path) -> ReleaseEntry:

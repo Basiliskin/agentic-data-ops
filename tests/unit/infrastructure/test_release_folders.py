@@ -10,7 +10,9 @@ from adops.infrastructure.release_folders import (
     current_release,
     layout,
     prepare_release,
+    previous_release,
     releases_to_delete,
+    select_previous_release,
     select_releases_to_delete,
     switch_current,
 )
@@ -380,3 +382,62 @@ def test_released_folders_age_by_their_link_not_by_later_writes(server, checkout
 
     assert releases_to_delete(server, set(), untagged_run_in_progress=False) == ["first"]
     assert Path(os.readlink(first / ".adops")) == Path("../../.adops")
+
+
+def test_previous_is_the_newest_release_older_than_current():
+    entries = [entry("a", 1), entry("c", 3), entry("b", 2)]
+
+    assert select_previous_release(entries, "c") == "b"
+    assert select_previous_release(entries, "b") == "a"
+
+
+def test_previous_ignores_newer_releases_after_a_rollback():
+    entries = [entry("a", 1), entry("b", 2), entry("c", 3)]
+
+    assert select_previous_release(entries, "b") == "a"
+
+
+def test_previous_is_none_when_an_old_commit_was_deployed_again():
+    entries = [entry("old", 1), entry("b", 2), entry("c", 3)]
+
+    assert select_previous_release(entries, "old") is None
+
+
+def test_previous_skips_a_release_with_the_same_stamp():
+    entries = [entry("a", 1), entry("twin", 2), entry("cur", 2)]
+
+    assert select_previous_release(entries, "cur") == "a"
+
+
+def test_previous_ignores_files_and_staging_folders():
+    entries = [
+        entry(".DS_Store", 2, is_dir=False),
+        entry("half.tmp", 2),
+        entry("a", 1),
+        entry("cur", 3),
+    ]
+
+    assert select_previous_release(entries, "cur") == "a"
+
+
+def test_previous_is_none_when_current_is_not_a_release():
+    assert select_previous_release([entry("a", 1)], "missing") is None
+
+
+def test_previous_release_reads_the_server_folder(server):
+    for created, commit in enumerate(["aaa", "bbb", "ccc"], start=1):
+        make_release(server, commit)
+        (server / "releases" / commit / ".adops").symlink_to("../../.adops")
+        os.utime(server / "releases" / commit / ".adops", (created, created), follow_symlinks=False)
+    (server / "releases" / ".DS_Store").write_text("x\n")
+    (server / "releases" / "ddd.tmp").mkdir()
+    os.utime(server / "releases" / "ddd.tmp", (2.5, 2.5))
+    link_current(server, "releases/ccc")
+
+    assert previous_release(server) == "bbb"
+
+
+def test_previous_release_is_none_without_current(server):
+    make_release(server, "aaa")
+
+    assert previous_release(server) is None

@@ -6,6 +6,7 @@ __pycache__/
 coverage.xml
 htmlcov/
 dist/
+.env
 
 # Raw Soak Trial output (may hold hostnames, IPs or .env values); only checked results go in docs.
 soak-evidence/
