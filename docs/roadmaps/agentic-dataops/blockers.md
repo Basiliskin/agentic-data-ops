@@ -88,3 +88,4 @@
 - 2026-11-30 | horizon 24 | Phase dbt-lock-around-transforms should add the dbt Lock to the promotion.md lock section; phase 1 left it out by amendment because the lock did not exist yet. — resolved
 - 2026-12-02 | horizon 26 | Can a test reproduce the soak's 'table does not exist' after a Warehouse switch? — resolved by test_dlt_sync pending-load switch test
 - 2026-12-02 | horizon 26 | Upgrade + Warehouse switch in one step: an unstamped .adops/dlt/<env> is adopted under the new Warehouse, so a pending package can still break the first sync
+- [open] 2026-12-03 | horizon 29 | e2e flake: test_killed_cli_backfill_fails_alerts_once_and_frees_the_schedule[postgres] failed once at `dagster schedule stop` 2 s after start (passed on rerun); set_schedule hides stderr.
