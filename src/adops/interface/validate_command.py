@@ -17,6 +17,7 @@ from adops.domain.loader import (
 from adops.domain.pipeline import Pipeline, SyncStep
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.transform import TransformStep
+from adops.interface.project_pin import warn_about_pin
 from adops.interface.run_command import ACCEPTED_RECORDS_DIR, accepted_record_files
 
 SETTINGS_FILE = "adops.yaml"
@@ -44,6 +45,7 @@ def validate(
     for a Reverse Sync Step. When everything is valid, each Pipeline's Schedule is listed as
     `pipeline: schedule (cron <cron>, <time zone>)` or `pipeline: no schedule`.
     """
+    warn_about_pin(project)
     report = validate_project(project, pipeline)
     for line in report.skipped:
         typer.echo(line)

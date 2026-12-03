@@ -1,0 +1,5 @@
+name: starter
+steps:
+  - name: transform_starter
+    type: transform
+    project: dbt

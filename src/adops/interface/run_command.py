@@ -88,6 +88,7 @@ from adops.infrastructure.schema_snapshot_store import WarehouseSnapshotStore
 from adops.infrastructure.step_fingerprint_store import ProjectTree, WarehouseFingerprintStore
 from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT, dbt_lock, warehouse_lock
 from adops.interface import project_secrets
+from adops.interface.project_pin import warn_about_pin
 
 SETTINGS_FILE = Path("adops.yaml")
 PIPELINES_DIR = Path("pipelines")
@@ -325,6 +326,7 @@ def run(
     if env is not None and branch is not None:
         raise typer.BadParameter(BRANCH_WITH_ENV, param_hint="'--branch'")
     root = project.resolve()
+    warn_about_pin(root)
     if run_all:
         if pipeline is not None:
             raise typer.BadParameter(

@@ -17,13 +17,15 @@ from adops.interface.release_command import (
     CLEANUP_PAUSED,
     CONFIG_SECTION,
     MOVE_SECTION,
-    PLAYBOOK,
+    PROMOTION_PLAYBOOK,
+    UPGRADE_PLAYBOOK,
 )
 
 runner = CliRunner()
 
 REPO = Path(__file__).parents[3]
 COMPOSE = "services: {}\n"
+DOCKERFILE = "FROM python:3.12-slim\nARG ADOPS_PACKAGE=adops==0.6.0\n"
 SERVER_CONFIG = "storage: {}\n"
 # Dagster stores a queued run only with the code location it will launch from.
 ORIGIN = RemoteRepositoryOrigin(RegisteredCodeLocationOrigin("server"), "repo").get_job_origin(
@@ -45,6 +47,7 @@ def checkout(tmp_path: Path) -> Path:
     (path / "server").mkdir(parents=True)
     (path / ".git").mkdir()
     (path / "docker-compose.yml").write_text(COMPOSE)
+    (path / "Dockerfile").write_text(DOCKERFILE)
     (path / "server" / "dagster.yaml").write_text(SERVER_CONFIG)
     (path / "adops.yaml").write_text("version: 1\n")
     return path
@@ -58,6 +61,7 @@ def old_server(tmp_path: Path) -> Path:
     (path / ".adops" / "state").write_text("cursor\n")
     (path / ".env").write_text("SECRET=1\n")
     (path / "docker-compose.yml").write_text(COMPOSE)
+    (path / "Dockerfile").write_text(DOCKERFILE)
     (path / "server" / "dagster.yaml").write_text(SERVER_CONFIG)
     return path
 
@@ -122,63 +126,101 @@ def snapshot(root: Path) -> dict[str, tuple[str, str]]:
     return tree
 
 
-def assert_refused_unchanged(server: Path, checkout: Path, *expected: str) -> None:
+def assert_refused_unchanged(server: Path, checkout: Path, *expected: str) -> str:
     before = snapshot(server)
 
     code, out, err = release(server, checkout, "next")
 
     assert code != 0
     assert out == ""
-    for text in (*expected, PLAYBOOK, "Nothing was changed."):
+    for text in expected:
         assert text in err
+    assert err.rstrip().endswith("Nothing was changed.")
     assert snapshot(server) == before
+    return err
+
+
+def assert_config_refused(server: Path, checkout: Path, changed: str) -> str:
+    return assert_refused_unchanged(server, checkout, changed, UPGRADE_PLAYBOOK, CONFIG_SECTION)
 
 
 def test_the_old_layout_is_refused_without_changing_a_file(old_server, checkout):
-    assert_refused_unchanged(old_server, checkout, "old layout", MOVE_SECTION)
+    assert_refused_unchanged(old_server, checkout, "old layout", PROMOTION_PLAYBOOK, MOVE_SECTION)
 
 
 def test_a_releases_folder_without_current_is_half_moved(old_server, checkout):
     (old_server / "releases" / "abc").mkdir(parents=True)
 
-    assert_refused_unchanged(old_server, checkout, "half moved", MOVE_SECTION)
+    assert_refused_unchanged(old_server, checkout, "half moved", PROMOTION_PLAYBOOK, MOVE_SECTION)
 
 
 def test_an_absolute_current_link_is_half_moved(old_server, checkout):
     (old_server / "releases" / "abc").mkdir(parents=True)
     (old_server / "current").symlink_to(old_server / "releases" / "abc")
 
-    assert_refused_unchanged(old_server, checkout, "half moved", MOVE_SECTION)
+    assert_refused_unchanged(old_server, checkout, "half moved", PROMOTION_PLAYBOOK, MOVE_SECTION)
 
 
 def test_a_changed_docker_compose_is_refused_without_changing_a_file(server, checkout):
     (checkout / "docker-compose.yml").write_text("services: {daemon: {}}\n")
 
-    assert_refused_unchanged(server, checkout, "docker-compose.yml", CONFIG_SECTION)
+    assert_config_refused(server, checkout, "docker-compose.yml")
 
 
 def test_a_changed_server_yaml_is_refused(server, checkout):
     (checkout / "server" / "dagster.yaml").write_text("storage: {postgres: {}}\n")
 
-    assert_refused_unchanged(server, checkout, "server/dagster.yaml", CONFIG_SECTION)
+    assert_config_refused(server, checkout, "server/dagster.yaml")
 
 
 def test_an_added_server_yaml_is_refused(server, checkout):
     (checkout / "server" / "workspace.yaml").write_text("load_from: []\n")
 
-    assert_refused_unchanged(server, checkout, "server/workspace.yaml", CONFIG_SECTION)
+    assert_config_refused(server, checkout, "server/workspace.yaml")
 
 
 def test_a_removed_server_yaml_is_refused(server, checkout):
     (server / "server" / "workspace.yaml").write_text("load_from: []\n")
 
-    assert_refused_unchanged(server, checkout, "server/workspace.yaml", CONFIG_SECTION)
+    assert_config_refused(server, checkout, "server/workspace.yaml")
 
 
 def test_a_removed_docker_compose_is_refused(server, checkout):
     (checkout / "docker-compose.yml").unlink()
 
-    assert_refused_unchanged(server, checkout, "docker-compose.yml", CONFIG_SECTION)
+    assert_config_refused(server, checkout, "docker-compose.yml")
+
+
+def test_a_pin_only_dockerfile_change_is_refused(server, checkout):
+    (checkout / "Dockerfile").write_text(DOCKERFILE.replace("0.6.0", "0.7.0"))
+
+    err = assert_config_refused(server, checkout, "Dockerfile")
+
+    assert "This commit changes the Server config: Dockerfile." in err
+
+
+def test_a_dockerfile_missing_on_the_server_is_refused(server, checkout):
+    (server / "Dockerfile").unlink()
+
+    assert_config_refused(server, checkout, "Dockerfile")
+
+
+def test_a_removed_dockerfile_is_refused(server, checkout):
+    (checkout / "Dockerfile").unlink()
+
+    assert_config_refused(server, checkout, "Dockerfile")
+
+
+def test_an_identical_dockerfile_with_pipeline_and_dbt_changes_deploys(server, checkout):
+    (checkout / "pipelines").mkdir()
+    (checkout / "pipelines" / "shop.yaml").write_text("name: shop\n")
+    (checkout / "dbt").mkdir()
+    (checkout / "dbt" / "dbt_project.yml").write_text("name: shop\n")
+
+    code, out, err = release(server, checkout, "next")
+
+    assert (code, err) == (0, "")
+    assert current_release(server) == "next"
 
 
 def test_a_commit_that_is_not_a_folder_name_is_refused(server, checkout):
@@ -294,11 +336,28 @@ def test_in_use_release_folders_flags_an_untagged_run_in_progress(server):
         assert in_use_release_folders(instance, PurePosixPath("/r")).untagged_run_in_progress
 
 
-def test_stop_message_anchors_are_headings_in_the_promotion_playbook():
-    headings = re.findall(r"^## (.+)$", (REPO / PLAYBOOK).read_text(), flags=re.MULTILINE)
+def headings(playbook: str) -> list[str]:
+    return re.findall(r"^## (.+)$", (REPO / playbook).read_text(), flags=re.MULTILINE)
 
-    assert MOVE_SECTION in headings
-    assert CONFIG_SECTION in headings
+
+def test_stop_message_anchors_are_headings_in_the_playbooks():
+    assert MOVE_SECTION in headings(PROMOTION_PLAYBOOK)
+    assert CONFIG_SECTION in headings(UPGRADE_PLAYBOOK)
+
+
+@pytest.mark.parametrize("server_fixture", ["old_server", "server"])
+def test_every_section_a_stop_message_quotes_is_a_heading_in_its_playbook(
+    server_fixture, checkout, request
+):
+    server = request.getfixturevalue(server_fixture)
+    (checkout / "Dockerfile").write_text(DOCKERFILE.replace("0.6.0", "0.7.0"))
+
+    err = assert_refused_unchanged(server, checkout)
+    quoted = re.findall(r'see "([^"]+)" in (\S+)\.', err)
+
+    assert quoted
+    for section, playbook in quoted:
+        assert section in headings(playbook)
 
 
 def test_help_lists_the_options():

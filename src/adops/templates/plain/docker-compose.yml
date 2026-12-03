@@ -6,6 +6,25 @@ x-logging: &logging
     max-file: "3"
 
 services:
+  # The dev Warehouse that adops.yaml names; Pipelines write their tables here.
+  warehouse:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_DB: warehouse
+      POSTGRES_USER: warehouse
+      POSTGRES_PASSWORD: ${WAREHOUSE_PASSWORD:?set WAREHOUSE_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${WAREHOUSE_PORT:?set WAREHOUSE_PORT in .env}:5432"
+    volumes:
+      - warehouse_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
   dagster_meta:
     image: postgres:17-alpine
     restart: unless-stopped
@@ -58,5 +77,31 @@ services:
       - -w
       - /project/server/workspace.yaml
 
+  # Started only by `docker compose --profile grafana up -d`. adops sends to this collector once
+  # .env sets the OTLP endpoint; edit otel/collector.yaml to filter or forward.
+  otel_collector:
+    profiles: [grafana]
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    command: ["--config", "/etc/otelcol-contrib/collector.yaml"]
+    ports:
+      - "127.0.0.1:${ADOPS_OTLP_PORT:?set ADOPS_OTLP_PORT in .env}:4318"
+    volumes:
+      - ./otel/collector.yaml:/etc/otelcol-contrib/collector.yaml:ro
+    depends_on:
+      - lgtm
+
+  # Grafana with Tempo, Loki and Prometheus in one container; anyone who can reach the port is admin.
+  lgtm:
+    profiles: [grafana]
+    image: grafana/otel-lgtm:0.41.2
+    ports:
+      - "127.0.0.1:${ADOPS_GRAFANA_PORT:?set ADOPS_GRAFANA_PORT in .env}:3000"
+    volumes:
+      - ./otel/grafana/provisioning/dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/adops.yaml:ro
+      - ./otel/grafana/dashboards:/otel-lgtm/grafana/conf/provisioning/dashboards/adops:ro
+      - lgtm_data:/data
+
 volumes:
+  warehouse_data:
   dagster_meta_data:
+  lgtm_data:

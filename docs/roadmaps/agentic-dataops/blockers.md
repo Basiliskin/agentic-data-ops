@@ -1,7 +1,7 @@
 # Blockers
 
 - 2026-11-17 | horizon 1 | Do dbt-core/dbt-postgres/dbt-duckdb (and later PyAirbyte) fit the same uv lock as dlt + dagster + dagster-postgres? — resolved by decision 2026-11-18
-- 2026-11-17 | horizon 1 | How do dbt models reference dlt's raw_<source> tables (normalized names, _dlt_* columns), and does adops generate sources.yml?
+- 2026-11-17 | horizon 1 | How do dbt models reference dlt's raw_<source> tables (normalized names, _dlt_* columns), and does adops generate sources.yml? — resolved by horizon 28
 - 2026-11-17 | horizon 1 | Can dlt schema contracts detect renamed/dropped/retyped Postgres columns as a Breaking Change, or is an adops schema snapshot needed? — resolved by decision 2026-11-18
 - 2026-11-17 | horizon 1 | How does 'halt this Step and downstream' work once Steps form a graph rather than a linear chain? — resolved by decision 2026-11-18
 - 2026-11-17 | horizon 1 | How do Pipelines run on a schedule when Dagster runs in-process only (daemon/code location vs cron/CI)? — resolved by ADR-0014 2026-11-20
@@ -21,7 +21,7 @@
 - 2026-11-18 | horizon 2 | Do dlt duckdb type mapping and identifier normalization differ enough from Postgres to break sources.yml, models or declared-Check measurements? — resolved by trial 2026-11-28 — see horizon-02 roadmap.md
 - 2026-11-18 | horizon 2 | Which horizon redacts dlt load-failure output (row values, tracebacks) so a failed load never prints Source data? — resolved by decision 2026-11-18
 - 2026-11-18 | horizon 2 | When a Source column drops NOT NULL, the Warehouse column keeps it and the next load fails with a raw constraint error (row values on Postgres) — relax it automatically, or report it — see horizon-02 roadmap.md
-- 2026-11-18 | horizon 3 | DbtTransform reports a dbt source test under the source name, not its table; fix _tested_model (e.g. from test_metadata model kwarg) before users write source tests
+- 2026-11-18 | horizon 3 | DbtTransform reports a dbt source test under the source name, not its table; fix _tested_model — resolved by horizon 28
 - 2026-11-19 | horizon 6 | How does a GitHub-hosted runner reach the stage Warehouse when stage is localhost Postgres or a local DuckDB file? — resolved by decision 2026-11-21; see ADR-0016, ADR-0014 clar.
 - 2026-11-19 | horizon 6 | Does merge→stage run every Pipeline or only changed ones, given stage writes the fingerprints branches compare against? — resolved by decision 2026-11-21
 - 2026-11-19 | horizon 6 | What happens when two PRs run --branch at once against the same stage Warehouse (no locking, single-writer DuckDB)? — resolved by decision 2026-11-21

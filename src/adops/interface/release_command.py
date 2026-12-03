@@ -16,9 +16,11 @@ from adops.infrastructure.release_folders import (
     switch_current,
 )
 
-PLAYBOOK = "docs/playbooks/promotion.md"
+PROMOTION_PLAYBOOK = "docs/playbooks/promotion.md"
+UPGRADE_PLAYBOOK = "docs/playbooks/upgrade-a-server.md"
 MOVE_SECTION = "One-time move to release folders"
-CONFIG_SECTION = "When a deploy changes the Server config"
+CONFIG_SECTION = "Rebuild the Server at the merged commit"
+SERVER_CONFIG_FILES = ("Dockerfile", "docker-compose.yml")
 CLEANUP_PAUSED = (
     "Old release folders were kept: a run in progress has no recorded release folder, "
     "so it may be reading any of them."
@@ -71,25 +73,25 @@ def _refusal(server_dir: Path, checkout: Path) -> str | None:
     if found is Layout.OLD:
         return (
             f"{server_dir} has the old layout (no releases/ folder and no 'current' link). "
-            f"Move it once by hand: {_see(MOVE_SECTION)} Nothing was changed."
+            f"Move it once by hand: {_see(MOVE_SECTION, PROMOTION_PLAYBOOK)} Nothing was changed."
         )
     if found is Layout.HALF_MOVED:
         return (
             f"{server_dir} is half moved: releases/ or 'current' exists, but 'current' is not a "
-            f"relative link to a folder in releases/. Finish the move: {_see(MOVE_SECTION)} "
-            "Nothing was changed."
+            "relative link to a folder in releases/. Finish the move: "
+            f"{_see(MOVE_SECTION, PROMOTION_PLAYBOOK)} Nothing was changed."
         )
     changed = _changed_server_config(server_dir, checkout)
     if changed:
         return (
-            f"This commit changes the Server config: {', '.join(changed)}. Update it by hand: "
-            f"{_see(CONFIG_SECTION)} Nothing was changed."
+            f"This commit changes the Server config: {', '.join(changed)}. Rebuild the Server: "
+            f"{_see(CONFIG_SECTION, UPGRADE_PLAYBOOK)} Nothing was changed."
         )
     return None
 
 
 def _changed_server_config(server_dir: Path, checkout: Path) -> list[str]:
-    names = {"docker-compose.yml"} | {
+    names = set(SERVER_CONFIG_FILES) | {
         f"server/{path.name}"
         for root in (server_dir, checkout)
         for path in (root / "server").glob("*.yaml")
@@ -103,5 +105,5 @@ def _content(path: Path) -> bytes | None:
     return path.read_bytes() if path.is_file() else None
 
 
-def _see(section: str) -> str:
-    return f'see "{section}" in {PLAYBOOK}.'
+def _see(section: str, playbook: str) -> str:
+    return f'see "{section}" in {playbook}.'

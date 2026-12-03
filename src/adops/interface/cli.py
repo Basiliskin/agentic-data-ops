@@ -11,6 +11,7 @@ from adops.interface.mcp_server import mcp
 from adops.interface.recover_command import server_recover
 from adops.interface.release_command import server_release
 from adops.interface.run_command import run
+from adops.interface.upgrade_command import upgrade
 from adops.interface.validate_command import validate
 
 app = typer.Typer(no_args_is_help=True, pretty_exceptions_show_locals=False)
@@ -23,6 +24,7 @@ app.command()(drop_branch)
 app.command()(mcp)
 app.command()(server_recover)
 app.command()(server_release)
+app.command()(upgrade)
 
 
 def _print_version(value: bool) -> None:

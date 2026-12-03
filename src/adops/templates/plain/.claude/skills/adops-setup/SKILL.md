@@ -80,11 +80,11 @@ take a few minutes."
 - Run `docker compose up --wait`. It returns once every database reports it is healthy.
 - If it fails, read the last lines of its output and explain the cause plainly. A port that is
   in use means going back to step 2; a missing variable means a value is empty in `.env`.
-- Read `adops.yaml` under `environments.dev` to see where the dev Warehouse and Sources live. In a
-  new Project that was not made from the demo, the dev Warehouse (localhost:5432 until the person
-  changes it) is not one of the databases `docker compose` starts: the person must provide that
-  Postgres themselves and put its password in `.env`. Say so plainly rather than treating it as
-  a failure of this step.
+- Read `adops.yaml` under `environments.dev` to see where the dev Warehouse and Sources live.
+  `docker compose up --wait` also starts the dev Warehouse that `adops.yaml` names when the Project
+  is new: the `warehouse` service, on the port `WAREHOUSE_PORT` sets in `.env`. Only if the person
+  has pointed the dev Warehouse somewhere else must they provide that database themselves. Say so
+  plainly rather than treating it as a failure of this step.
 
 ## 7. Check the connections and the Project files
 

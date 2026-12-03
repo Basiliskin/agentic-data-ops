@@ -1,0 +1,9 @@
+name: project
+version: "1.0"
+config-version: 2
+profile: adops
+model-paths: ["models"]
+
+models:
+  project:
+    +materialized: table

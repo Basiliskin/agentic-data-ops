@@ -1,0 +1,19 @@
+# An example dbt sources file. dbt ignores it until you rename it to sources.yml; see
+# pipelines/example_sync.yaml.example for the matching Pipeline.
+#
+# The schema must be read through the variable adops_raw_schema_<Source>, with raw_<Source> as
+# the default. A Branch run sets that variable to the Branch's own raw schema; a hard-coded
+# raw_app_db would make dbt read stage's tables, so adops refuses that Branch run.
+#
+# Models read a table as {{ source('app_db', 'orders') }}.
+version: 2
+
+sources:
+  - name: app_db
+    schema: "{{ var('adops_raw_schema_app_db', 'raw_app_db') }}"
+    tables:
+      - name: customers
+      - name: orders
+        columns:
+          - name: id
+            data_tests: [not_null]

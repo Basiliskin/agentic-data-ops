@@ -16,6 +16,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from otel_support import InMemoryEndpoints, metric_points, root_spans, secret_scan
 from typer.testing import CliRunner
 
+from adops import __version__
 from adops.application.ports import (
     LOADED,
     Clock,
@@ -3294,3 +3295,67 @@ def test_an_unchanged_warehouse_prints_no_switch_line(project):
     assert result.exit_code == 0, result.output
     assert "Warehouse changed" not in result.output
     assert list((project / ".adops" / "dlt").glob("dev.moved-*")) == []
+
+
+PIN_CASES = {
+    "matching": (f"ARG ADOPS_PACKAGE=adops=={__version__}\n", None),
+    "differing": ("ARG ADOPS_PACKAGE=adops==0.0.1\n", "pins adops==0.0.1"),
+    "unreadable": ("ARG ADOPS_PACKAGE=/build/adops-0.0.1-py3-none-any.whl\n", "no readable"),
+    "missing": ("RUN echo hi\n", "no readable"),
+}
+
+
+def write_dockerfile(project, pin_text):
+    (project / "Dockerfile").write_text(f"FROM python:3.12-slim\n{pin_text}")
+
+
+def warning_lines(result):
+    return [line for line in result.stderr.splitlines() if line.startswith("Warning:")]
+
+
+@pytest.mark.parametrize("case", PIN_CASES)
+@pytest.mark.usefixtures("sync", "orchestrator")
+def test_run_warns_once_on_stderr_when_the_pin_differs_from_the_installed_adops(project, case):
+    pin_text, expected = PIN_CASES[case]
+    write_dockerfile(project, pin_text)
+
+    result = invoke(project)
+
+    assert result.exit_code == 0, result.output
+    warnings = warning_lines(result)
+    if expected is None:
+        assert warnings == []
+    else:
+        assert len(warnings) == 1
+        assert expected in warnings[0]
+        assert "adops upgrade" in warnings[0]
+        assert "Warning" not in result.stdout
+
+
+@pytest.mark.usefixtures("sync", "orchestrator")
+def test_run_all_prints_the_pin_warning_once_for_many_pipelines(project):
+    (project / "pipelines" / "other.yaml").write_text(PIPELINE.replace("shop_sync", "other"))
+    write_dockerfile(project, PIN_CASES["differing"][0])
+
+    result = runner.invoke(cli.app, ["run", "--all", "--project", str(project)])
+
+    assert len(warning_lines(result)) == 1
+
+
+@pytest.mark.parametrize("case", PIN_CASES)
+def test_run_failure_exit_code_is_unchanged_by_the_pin_warning(tmp_path, case):
+    (tmp_path / "pipelines").mkdir()
+    write_dockerfile(tmp_path, PIN_CASES[case][0])
+
+    result = runner.invoke(cli.app, ["run", "--all", "--project", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert len(warning_lines(result)) == (0 if PIN_CASES[case][1] is None else 1)
+
+
+@pytest.mark.usefixtures("sync", "orchestrator")
+def test_run_without_a_dockerfile_prints_no_pin_warning(project):
+    result = invoke(project)
+
+    assert result.exit_code == 0, result.output
+    assert warning_lines(result) == []

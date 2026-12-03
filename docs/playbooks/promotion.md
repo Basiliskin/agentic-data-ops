@@ -323,8 +323,9 @@ by hand, as below. It changes no file when it stops.
 5. Point the Server at `current`. A Project made with this version of `adops init` already has
    `ADOPS_PROJECT: /project/current` in `docker-compose.yml`; skip to the command below. In an
    older one, under `dagster_daemon:` → `environment:`, change `ADOPS_PROJECT: /project` to
-   `ADOPS_PROJECT: /project/current`. Make the same change in your Project's `docker-compose.yml`
-   and merge it, so the next deploy does not stop with "This commit changes the Server config".
+   `ADOPS_PROJECT: /project/current` here on the Server. In the Project repository, run
+   `adops upgrade` and merge its pull request: it brings `docker-compose.yml` to the same
+   `ADOPS_PROJECT`, so the next deploy does not stop with "This commit changes the Server config".
    Then recreate the containers once (no run is in progress, step 1):
 
    ```sh
@@ -335,25 +336,16 @@ by hand, as below. It changes no file when it stops.
 
 ## When a deploy changes the Server config
 
-`docker-compose.yml` and the `server/*.yaml` files at the root of `<your-server-folder>` are shared by
-every release and read when the containers start, so a deploy never changes them. When a commit
-adds, removes or changes one of them, `adops server-release` stops with
-`This commit changes the Server config: <files>` and changes no file. Copy them by hand:
+`Dockerfile`, `docker-compose.yml` and the `server/*.yaml` files at the root of
+`<your-server-folder>` are shared by every release and read when the containers are built and
+started, so a deploy never changes them. When a commit adds, removes or changes one of them, for
+example the pull request `adops upgrade` made for a new adops version, `adops server-release` stops
+with `This commit changes the Server config: <files>` and changes no file.
 
-1. Make sure no run is in progress (Dagster page → **Runs**), because the next command restarts the
-   Server, and a restart kills runs in progress.
-2. On the Server machine, bring each named file to that commit's version:
-
-   ```sh
-   cd <your-server-folder>
-   sudo -u <runner-user> git fetch origin
-   sudo -u <runner-user> sh -c 'git show <commit>:docker-compose.yml > docker-compose.yml'
-   sudo -u <runner-user> sh -c 'git show <commit>:server/<file>.yaml > server/<file>.yaml'
-   sudo -u <runner-user> docker compose --profile server up -d
-   ```
-
-   For a file the commit removed, delete it from `server/` instead.
-3. Open the deploy that stopped and click **Re-run jobs**.
+Do not edit these files by hand in the Project. Run `adops upgrade` in the Project repository and
+merge its pull request; then rebuild the Server with
+[Upgrade a Server](upgrade-a-server.md#rebuild-the-server-at-the-merged-commit) and re-run the
+deploy that stopped.
 
 ### Which release folders a deploy deletes
 
@@ -419,16 +411,10 @@ If the lock is held:
 
 ### Turn on one Run Slot per Pipeline on an existing Server
 
-`adops init` copies `server/dagster.yaml` once, so a Server made with an older adops still runs one
-run at a time on Postgres. To let different Pipelines run at once, copy the new file from the adops
-version you installed, then restart the Server while no run is in progress (Dagster page →
-**Runs**):
-
-```sh
-cd <your-server-folder>
-python -c 'import adops, pathlib; print((pathlib.Path(adops.__file__).parent / "templates/server/dagster.yaml").read_text())' > server/dagster.yaml
-docker compose --profile server up -d
-```
+`adops init` writes `server/dagster.yaml` once, so a Server made with an older adops still runs one
+run at a time on Postgres. To let different Pipelines run at once, run `adops upgrade` in the
+Project repository: it brings `server/dagster.yaml` to the version you installed. Merge its pull
+request, then rebuild the Server with [Upgrade a Server](upgrade-a-server.md).
 
 The same file keeps a DuckDB Server at one run at a time, because adops tags every DuckDB run
 `adops/serial`. Before you restart, run `adops validate`: it refuses two Pipeline files with the same
@@ -487,18 +473,11 @@ The Server's containers have `restart: unless-stopped`, so Docker starts them ag
 machine reboots or a container crashes. The daemon then marks any run the reboot cut off as failed
 and sends one alert for it. `docker compose stop` still keeps a container stopped.
 
-`adops init` copies `docker-compose.yml` once, so a Server made with an older adops does not come
-back after a reboot and never rotates its container logs. Copy the `x-logging: &logging` block from
-the top of a newly made Project's `docker-compose.yml`, then add `restart: unless-stopped` and
-`logging: *logging` under `dagster_meta:` and under `dagster_daemon: &server` (and under `shop:` and
-`warehouse:` in a demo Project). Make the same
-edit in the Project repository and merge it, or the next deploy stops with `This commit changes
-the Server config: docker-compose.yml`. Then:
-
-```sh
-cd <your-server-folder>
-docker compose --profile server up -d
-```
+`adops init` writes `docker-compose.yml` once, so a Server made with an older adops does not come
+back after a reboot and never rotates its container logs. Run `adops upgrade` in the Project
+repository: it replaces the `x-logging` block and the `dagster_meta`, `dagster_daemon` and
+`dagster_webserver` services with the current ones. Merge its pull request, then rebuild the Server
+with [Upgrade a Server](upgrade-a-server.md).
 
 ## Back up the Server
 

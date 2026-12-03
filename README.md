@@ -234,11 +234,16 @@ a reviewed pull request.
 
 ## Start your own Project
 
-For now, **start from the demo**: run `adops init --demo my-project`, then replace the `shop`
-Source in `adops.yaml`, the tables in `pipelines/shop_sync.yaml` and the models in `dbt/` with your
-own (or ask your assistant to do it with `adops-build`). Plain `adops init` creates the settings
-file, Docker setup, workflows, Skills and `.mcp.json`, but an empty `pipelines/` and no dbt project
-yet. A full blank Project is planned.
+Run `adops init my-project`. Besides the settings file, Docker setup, workflows, Skills and
+`.mcp.json`, it creates a dbt project in `dbt/` and a Starter Pipeline, `pipelines/starter.yaml`,
+that builds one model reading no Source, so `adops run --all` works before you add anything. Two
+example files show your first Sync and stay ignored until you rename them:
+`pipelines/example_sync.yaml.example` and `dbt/models/sources.yml.example`. The comment at the top
+of the first one lists the steps; your assistant can do them with `adops-build`. Keep the schema
+line of `sources.yml` as the example writes it, through the `adops_raw_schema_<source>` variable,
+or a Branch run cannot rebuild that Source. To start from a working example with data instead,
+run `adops init --demo my-project` and replace the `shop` Source, its tables and the models with
+your own.
 
 A Source can be Postgres (`type: postgres`), MySQL or MariaDB (`type: mysql`) or SQL Server
 (`type: mssql`), each set the same way:
@@ -263,6 +268,29 @@ A Source can be Postgres (`type: postgres`), MySQL or MariaDB (`type: mysql`) or
 
 Passwords never go in `adops.yaml`. Each `*_env` setting names a variable in `.env`, so your files
 can be committed safely.
+
+## Upgrade a Project to a new adops release
+
+After `pip install --upgrade adops`, run `adops upgrade` in the Project folder. It replaces the
+files adops owns with the installed release's versions: the six `adops-*` Skills, the
+`.github/workflows/adops-*.yml` workflows, `server/dagster.yaml`, `server/workspace.yaml`,
+`.mcp.json`, and the adops Pin, the `ARG ADOPS_PACKAGE=adops==<version>` line of the `Dockerfile`
+(its other lines are kept). In `docker-compose.yml` it replaces only the `x-logging` block and the
+`dagster_meta`, `dagster_daemon` and `dagster_webserver` services; your other services and comments
+stay as they are. If it cannot find those blocks cleanly, it leaves the file unchanged and says why.
+Each file whose content changed is saved first as `<file>.before-upgrade`, and the command lists
+them. Your Pipelines, `dbt/`, `adops.yaml`, `.env` and your own Skills and workflows are never
+touched. Running it again changes nothing.
+
+If the `Dockerfile` has no readable Pin, for example because `ADOPS_PACKAGE` points at a local
+wheel or the line was removed, `adops upgrade` backs the `Dockerfile` up, writes the installed Pin
+and says so. It refuses, changing nothing, outside a Project or when the Project pins a newer adops
+than the one installed. Starter files added in later releases come only with `adops init`; copy any
+you want from a fresh `adops init` by hand.
+
+`adops validate` and `adops run` print one warning line when the Project's Pin differs from the
+installed adops, or cannot be read. Commit the upgrade, open a pull request, and after it merges
+update the Server with [Upgrade a Server](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/playbooks/upgrade-a-server.md).
 
 ## Going further
 

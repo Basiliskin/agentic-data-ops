@@ -223,4 +223,6 @@ def _measure(result: dbtRunnerResult) -> TransformResult:
 
 def _tested_model(node: Any) -> str:
     owner = getattr(node, "attached_node", None) or next(iter(node.depends_on.nodes), "")
+    if owner.startswith("source."):
+        return owner.split(".")[3]
     return owner.split(".")[2] if owner else ""

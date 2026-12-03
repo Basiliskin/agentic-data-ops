@@ -24,9 +24,30 @@ refused on purpose:
   themselves.
 - `.github/` holds the GitHub workflows. Leave them as they are.
 
-dbt models exist only when the Project has a `dbt/` folder. A new Project that was not made from
-the demo has none: there, only the Pipeline files under `pipelines/` apply, and you skip every dbt
-step below unless the person asks for dbt and adds it to the Project themselves.
+dbt models live in the `dbt/` folder. A new Project starts with a Starter Pipeline:
+`pipelines/starter.yaml` has one transform Step that builds `dbt/models/starter.sql`, a model that
+reads no Source, so the Project runs green before it has any Source. It also ships two example
+files that adops and dbt ignore while they end in `.example`:
+
+- `pipelines/example_sync.yaml.example`: a Pipeline that Syncs two tables from a Source named
+  `app_db` and then builds the dbt models.
+- `dbt/models/sources.yml.example`: the dbt sources file those models read the Synced tables
+  through.
+
+When the person wants their first Sync, use these two files as the starting point: read them, and
+write their content with the person's Source and table names to `pipelines/<source>_sync.yaml`
+and `dbt/models/sources.yml`. The Source itself must exist in `adops.yaml` first, which the
+person adds, as the comment at the top of the example says. Then ask the person to delete
+`pipelines/starter.yaml`, `dbt/models/starter.sql` and the two `.example` files: the new Pipeline
+builds the same dbt project, so the Starter Pipeline is no longer needed.
+
+A Sync writes each table into the Warehouse schema `raw_<source>`. In `sources.yml`, always set
+a Source's schema through the variable, as the example does:
+`schema: "{{ var('adops_raw_schema_<source>', 'raw_<source>') }}"`, and have models read
+tables only as `{{ source('<source>', '<table>') }}`, never by writing `raw_<source>` in SQL. A
+Branch run sets that variable to the Branch's own copy of the raw tables. If the schema is
+written out as plain `raw_<source>`, the Branch run refuses to rebuild that Source
+(`BranchSourcesNotParameterizedError`) and says which line to change.
 
 ## 1. Look at the Project
 

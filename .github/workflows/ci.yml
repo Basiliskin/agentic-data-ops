@@ -63,6 +63,11 @@ jobs:
                       plain/.claude/skills/adops-share/SKILL.md \
                       plain/.claude/skills/adops-promote/SKILL.md \
                       plain/.claude/skills/adops-breaking-change/SKILL.md \
+                      plain/dbt/dbt_project.yml plain/dbt/models/starter.sql \
+                      plain/dbt/models/sources.yml.example \
+                      plain/pipelines/starter.yaml plain/pipelines/example_sync.yaml.example \
+                      plain/otel/collector.yaml plain/otel/grafana/provisioning/dashboards.yaml \
+                      plain/otel/grafana/dashboards/adops-runs.json \
                       server/Dockerfile server/workspace.yaml server/dagster.yaml \
                       github/workflows/adops-pull-request.yml github/workflows/adops-stage.yml \
                       github/workflows/adops-prod.yml; do

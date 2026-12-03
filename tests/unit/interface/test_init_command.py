@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 
 import adops
 from adops.domain.assistant_access import AssistantRefusal, refuse_shared_dev_connection
+from adops.domain.branch_environment import SchemaLayout, raw_schema_var, uses_raw_schema_var
 from adops.domain.loader import (
     ensure_sources_defined,
     ensure_targets_defined,
@@ -29,7 +30,8 @@ from adops.infrastructure import otel_export
 from adops.infrastructure.git_start import GitStart
 from adops.infrastructure.release_folders import prepare_release, switch_current
 from adops.interface import cli, init_command
-from adops.interface.run_command import DAGSTER_FILE
+from adops.interface.run_command import DAGSTER_FILE, pipeline_files
+from adops.interface.validate_command import validate_project
 
 runner = CliRunner()
 
@@ -113,6 +115,26 @@ def plain(tmp_path):
     result = runner.invoke(cli.app, ["init", "--no-git", str(target)])
     assert result.exit_code == 0, result.output
     return target
+
+
+def enable_sync_example(project: Path) -> None:
+    """Follows the steps written at the top of pipelines/example_sync.yaml.example."""
+    settings = yaml.safe_load((project / "adops.yaml").read_text())
+    settings["environments"]["dev"]["sources"] = {
+        "app_db": {
+            "type": "postgres",
+            "host": "localhost",
+            "port": 5432,
+            "database": "app",
+            "user": "app",
+            "password_env": "APP_DB_PASSWORD",
+        }
+    }
+    (project / "adops.yaml").write_text(yaml.safe_dump(settings))
+    (project / "pipelines/example_sync.yaml.example").rename(project / "pipelines/app_db_sync.yaml")
+    (project / "dbt/models/sources.yml.example").rename(project / "dbt/models/sources.yml")
+    (project / "pipelines/starter.yaml").unlink()
+    (project / "dbt/models/starter.sql").unlink()
 
 
 @pytest.fixture(params=["demo", "plain"])
@@ -350,6 +372,25 @@ def test_settings_ports_match_the_ports_compose_publishes(demo):
         assert environment["warehouse"]["port"] == int(env["WAREHOUSE_PORT"])
 
 
+def test_plain_dev_warehouse_is_the_compose_warehouse_service(plain):
+    env = dotenv_values(plain / ".env.example")
+    compose = yaml.safe_load((plain / "docker-compose.yml").read_text())
+    service = compose["services"]["warehouse"]
+    dev = yaml.safe_load((plain / "adops.yaml").read_text())["environments"]["dev"]["warehouse"]
+    password = dev["password_env"]
+
+    assert (dev["type"], dev["host"], dev["port"]) == ("postgres", "localhost", 5432)
+    assert int(env["WAREHOUSE_PORT"]) == dev["port"]
+    assert service["ports"] == ["127.0.0.1:${WAREHOUSE_PORT:?set WAREHOUSE_PORT in .env}:5432"]
+    assert service["environment"] == {
+        "POSTGRES_DB": dev["database"],
+        "POSTGRES_USER": dev["user"],
+        "POSTGRES_PASSWORD": f"${{{password}:?set {password} in .env}}",
+    }
+    assert service["volumes"] == ["warehouse_data:/var/lib/postgresql/data"]
+    assert "warehouse_data" in compose["volumes"]
+
+
 def test_demo_settings_hold_no_literal_password(demo):
     for name in ("adops.yaml", "pipelines/shop_sync.yaml"):
         assert not re.search(r"password:\s*[^ $]", (demo / name).read_text()), name
@@ -361,24 +402,30 @@ def test_demo_gitignore_keeps_secrets_and_local_state_out(demo):
     assert {".env", ".adops/"} <= set(ignored)
 
 
-def test_plain_gitignore_keeps_secrets_and_run_logs_out(plain):
-    assert (plain / ".gitignore").read_text().splitlines() == [".env", ".adops/"]
+def test_plain_gitignore_keeps_secrets_run_logs_and_dbt_output_out(plain):
+    assert (plain / ".gitignore").read_text().splitlines() == [
+        ".env",
+        ".adops/",
+        "dbt/target/",
+        "dbt/logs/",
+    ]
     subprocess.run(["git", "init", "--quiet", str(plain)], check=True)
+    paths = [".env", ".adops/logs/dev/x.log", "dbt/target/manifest.json", "dbt/logs/dbt.log"]
     ignored = subprocess.run(
-        ["git", "-C", str(plain), "check-ignore", ".env", ".adops/logs/dev/x.log"],
+        ["git", "-C", str(plain), "check-ignore", *paths],
         capture_output=True,
         text=True,
         check=True,
     )
 
-    assert ignored.stdout.splitlines() == [".env", ".adops/logs/dev/x.log"]
+    assert ignored.stdout.splitlines() == paths
 
 
 @pytest.mark.parametrize(
     ("mode", "databases", "optional"),
     [
         ("demo", {"shop", "warehouse", "dagster_meta"}, OTEL_SERVICES),
-        ("plain", {"dagster_meta"}, set()),
+        ("plain", {"warehouse", "dagster_meta"}, OTEL_SERVICES),
     ],
 )
 def test_compose_without_a_profile_starts_only_pinned_ready_checked_postgres(
@@ -461,12 +508,12 @@ STEP_METRIC_NAMES = {
 }
 
 
-def dashboard(demo):
-    return json.loads((demo / "otel/grafana/dashboards/adops-runs.json").read_text())
+def dashboard(project):
+    return json.loads((project / "otel/grafana/dashboards/adops-runs.json").read_text())
 
 
-def test_demo_grafana_profile_is_opt_in_and_published_only_on_localhost(demo):
-    services = compose_services(demo)
+def test_grafana_profile_is_opt_in_and_published_only_on_localhost(project):
+    services = compose_services(project)
     ports = {name: services[name]["ports"] for name in OTEL_SERVICES}
 
     assert {
@@ -480,8 +527,8 @@ def test_demo_grafana_profile_is_opt_in_and_published_only_on_localhost(demo):
         assert not OTEL_SERVICES & set(services[name]["depends_on"])
 
 
-def test_demo_otel_and_grafana_images_are_pinned_to_an_exact_version(demo):
-    services = compose_services(demo)
+def test_otel_and_grafana_images_are_pinned_to_an_exact_version(project):
+    services = compose_services(project)
 
     assert re.fullmatch(
         r"otel/opentelemetry-collector-contrib:\d+\.\d+\.\d+", services["otel_collector"]["image"]
@@ -489,8 +536,8 @@ def test_demo_otel_and_grafana_images_are_pinned_to_an_exact_version(demo):
     assert re.fullmatch(r"grafana/otel-lgtm:\d+\.\d+\.\d+", services["lgtm"]["image"])
 
 
-def test_demo_otel_collector_pipelines_name_only_defined_components(demo):
-    config = yaml.safe_load((demo / "otel/collector.yaml").read_text())
+def test_otel_collector_pipelines_name_only_defined_components(project):
+    config = yaml.safe_load((project / "otel/collector.yaml").read_text())
     pipelines = config["service"]["pipelines"]
 
     assert set(pipelines) == {"traces", "metrics", "logs"}
@@ -499,22 +546,24 @@ def test_demo_otel_collector_pipelines_name_only_defined_components(demo):
             assert set(pipeline[section]) <= set(config[section]), section
     assert config["receivers"]["otlp"]["protocols"] == {"http": {"endpoint": "0.0.0.0:4318"}}
     assert config["exporters"]["otlp_http/lgtm"] == {"endpoint": "http://lgtm:4318"}
-    assert "attributes/drop_table:" in (demo / "otel/collector.yaml").read_text()
+    assert "attributes/drop_table:" in (project / "otel/collector.yaml").read_text()
 
 
-def test_demo_env_example_sets_otel_ports_and_leaves_the_otlp_endpoint_off(demo):
-    text = (demo / ".env.example").read_text()
-    env = dotenv_values(demo / ".env.example")
+def test_env_example_sets_otel_ports_and_leaves_the_otlp_endpoint_off(project):
+    text = (project / ".env.example").read_text()
+    env = dotenv_values(project / ".env.example")
 
     assert env["ADOPS_OTLP_PORT"] == "4318"
     assert env["ADOPS_GRAFANA_PORT"] != env["DAGSTER_WEBSERVER_PORT"]
     assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in env
     assert "# OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318\n" in text
-    assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in (demo / "docker-compose.yml").read_text()
+    assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in (project / "docker-compose.yml").read_text()
 
 
-def test_demo_grafana_dashboard_queries_step_metrics_without_rate(demo):
-    exprs = [target["expr"] for panel in dashboard(demo)["panels"] for target in panel["targets"]]
+def test_grafana_dashboard_queries_step_metrics_without_rate(project):
+    exprs = [
+        target["expr"] for panel in dashboard(project)["panels"] for target in panel["targets"]
+    ]
 
     assert exprs
     for expr in exprs:
@@ -524,8 +573,8 @@ def test_demo_grafana_dashboard_queries_step_metrics_without_rate(demo):
     assert STEP_METRIC_NAMES <= set(re.findall(r"adops_[a-z_]+", " ".join(exprs)))
 
 
-def test_demo_grafana_dashboard_uses_the_lgtm_prometheus_datasource(demo):
-    parsed = dashboard(demo)
+def test_grafana_dashboard_uses_the_lgtm_prometheus_datasource(project):
+    parsed = dashboard(project)
     sources = [panel["datasource"] for panel in parsed["panels"]]
     sources += [target["datasource"] for panel in parsed["panels"] for target in panel["targets"]]
     sources += [variable["datasource"] for variable in parsed["templating"]["list"]]
@@ -535,11 +584,13 @@ def test_demo_grafana_dashboard_uses_the_lgtm_prometheus_datasource(demo):
     }
 
 
-def test_demo_grafana_provisioning_reads_the_folder_compose_mounts_the_dashboard_into(demo):
-    provisioning = yaml.safe_load((demo / "otel/grafana/provisioning/dashboards.yaml").read_text())
+def test_grafana_provisioning_reads_the_folder_compose_mounts_the_dashboard_into(project):
+    provisioning = yaml.safe_load(
+        (project / "otel/grafana/provisioning/dashboards.yaml").read_text()
+    )
     mounts = dict(
         volume.removesuffix(":ro").split(":", 1)
-        for volume in compose_services(demo)["lgtm"]["volumes"]
+        for volume in compose_services(project)["lgtm"]["volumes"]
     )
     folder = provisioning["providers"][0]["options"]["path"]
 
@@ -550,17 +601,35 @@ def test_demo_grafana_provisioning_reads_the_folder_compose_mounts_the_dashboard
     assert folder.startswith(f"{GRAFANA_DASHBOARDS}/")
 
 
-def test_demo_copies_the_otel_grafana_profile_files_unchanged(demo):
+def test_both_projects_copy_the_demo_otel_grafana_profile_files_unchanged(project):
     template = init_command.TEMPLATES / "demo"
 
     for name in OTEL_FILES:
-        assert (demo / name).read_bytes() == template.joinpath(name).read_bytes(), name
+        assert (project / name).read_bytes() == template.joinpath(name).read_bytes(), name
+
+
+def test_every_grafana_profile_bind_mount_source_exists_in_the_project(project):
+    services = compose_services(project)
+    sources = [
+        volume.split(":")[0]
+        for name in OTEL_SERVICES
+        for volume in services[name]["volumes"]
+        if volume.startswith("./")
+    ]
+
+    assert len(sources) == 3
+    for source in sources:
+        assert (project / source).exists(), source
+    assert "lgtm_data" in yaml.safe_load((project / "docker-compose.yml").read_text())["volumes"]
 
 
 def test_ci_checks_the_wheel_ships_every_otel_grafana_profile_file():
-    loop = CI_WORKFLOW.read_text().split("for file in .env.example")[1].split("; do")[0]
+    text = CI_WORKFLOW.read_text()
+    demo_loop = text.split("for file in .env.example")[1].split("; do")[0]
+    plain_loop = text.split("for file in plain/adops.yaml")[1].split("; do")[0]
 
-    assert OTEL_FILES <= set(loop.split())
+    assert OTEL_FILES <= set(demo_loop.split())
+    assert {f"plain/{name}" for name in OTEL_FILES} <= set(plain_loop.split())
 
 
 def test_prod_workflow_says_how_to_point_prod_at_its_machine_in_either_project(project):
@@ -705,7 +774,7 @@ def test_demo_seed_has_no_time_or_randomness_dependent_values(demo):
     assert not re.search(r"random\(|now\(|current_timestamp", seed, re.IGNORECASE)
 
 
-def test_plain_init_writes_settings_server_files_and_an_empty_pipelines_folder(plain):
+def test_plain_init_writes_settings_server_files_and_a_starter_pipeline(plain):
     assert listing(plain) == SERVER_FILES | WORKFLOW_FILES | {
         ".claude",
         ".claude/skills",
@@ -727,12 +796,58 @@ def test_plain_init_writes_settings_server_files_and_an_empty_pipelines_folder(p
         ".gitignore",
         ".mcp.json",
         "adops.yaml",
+        "dbt",
+        "dbt/dbt_project.yml",
+        "dbt/models",
+        "dbt/models/sources.yml.example",
+        "dbt/models/starter.sql",
         "docker-compose.yml",
+        "otel",
+        "otel/collector.yaml",
+        "otel/grafana",
+        "otel/grafana/dashboards",
+        "otel/grafana/dashboards/adops-runs.json",
+        "otel/grafana/provisioning",
+        "otel/grafana/provisioning/dashboards.yaml",
         "pipelines",
+        "pipelines/example_sync.yaml.example",
+        "pipelines/starter.yaml",
         "server",
     }
-    assert list((plain / "pipelines").iterdir()) == []
     load_project_settings((plain / "adops.yaml").read_text())
+
+
+def test_validate_and_run_all_ignore_the_plain_examples(plain):
+    report = validate_project(plain, None)
+
+    assert report.problems == []
+    assert [line.split(":")[0] for line in report.schedules] == ["starter"]
+    assert pipeline_files(plain) == [plain / "pipelines" / "starter.yaml"]
+
+
+def test_the_plain_sources_example_reads_raw_tables_through_the_raw_schema_var(plain):
+    [source] = yaml.safe_load((plain / "dbt/models/sources.yml.example").read_text())["sources"]
+
+    default = SchemaLayout.default().raw(source["name"])
+    assert source["schema"] == f"{{{{ var('{raw_schema_var(source['name'])}', '{default}') }}}}"
+
+
+def test_the_renamed_plain_examples_give_a_sync_pipeline_that_validates(plain):
+    enable_sync_example(plain)
+
+    report = validate_project(plain, None)
+
+    assert report.problems == []
+    pipeline = load_pipeline((plain / "pipelines" / "app_db_sync.yaml").read_text())
+    [sync, transform] = pipeline.steps
+    assert isinstance(sync, SyncStep) and sync.source == "app_db"
+    assert isinstance(transform, TransformStep) and transform.project == "dbt"
+    files = {
+        str(path.relative_to(plain / "dbt")): path.read_bytes()
+        for path in (plain / "dbt").rglob("*")
+        if path.is_file()
+    }
+    assert uses_raw_schema_var(files, sync.source)
 
 
 def test_mcp_json_registers_the_adops_mcp_server_launched_from_the_project(project):
@@ -1141,6 +1256,7 @@ def server_folder(path, project):
     (path / ".adops" / "dlt" / "stage" / "cursor").write_text("cursor")
     (path / ".env").write_text("WAREHOUSE_PASSWORD=secret\n")
     shutil.copy(project / "docker-compose.yml", path)
+    shutil.copy(project / "Dockerfile", path)
     shutil.copytree(project / "server", path / "server")
     prepare_release(path, project, "old")
     switch_current(path, "old")

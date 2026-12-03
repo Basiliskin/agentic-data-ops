@@ -1,0 +1,276 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-28-plain-scaffold-and-project-upgrade-roadmap.json",
+  "roadmapTask": "MAP #25: Full plain Project scaffold and an upgrade path for existing Projects — plain `adops init` gives a dbt project and starter Pipelines; an existing Project picks up a new release's Skills, workflows, Server config and `adops==` pin without hand edits",
+  "createdAt": "2026-12-03T06:55:30Z",
+  "updatedAt": "2026-12-03T08:22:17Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "plain-starter-pipeline-and-dbt-project",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-03T06:55:30Z",
+      "baseRef": "cdc7bd67b96be018cfaf1aa213c649e140b43312",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/{decisions,discoveries,state}.md, horizon-28 roadmap .json/.md (untracked). Changed: templates/plain/{dbt/dbt_project.yml, dbt/models/starter.sql, pipelines/starter.yaml (new), docker-compose.yml (+warehouse service, warehouse_data volume), .env.example (+WAREHOUSE_PORT=5432), gitignore (+dbt/target/, dbt/logs/)}, adops-setup SKILL.md step 6 (plain+demo, byte-identical), init_command.py (mkdir removed, plain/demo branches merged), ci.yml plain wheel loop, test_init_command.py, new test_plain_starter.py, discoveries.md (2 first-PR entries marked resolved by h19). Plain init now gives a dbt project + transform-only Starter Pipeline that runs green via run --all on empty DuckDB and Postgres.",
+      "unplannedFiles": [],
+      "gateRun": "ruff check: pass; ADOPS_TEST_POSTGRES_DSN=… pytest tests/unit --cov (fail_under 100): pass, 2874 passed, 100%; uv build --wheel + plain wheel loop for new files: pass; docker compose config on a fresh plain init: pass (services dagster_meta, warehouse)",
+      "completedAt": "2026-12-03T07:05:15Z",
+      "gradeResult": {
+        "phaseId": "plain-starter-pipeline-and-dbt-project",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "starter-runs-green-on-empty-warehouses",
+            "score": 10,
+            "pass": true,
+            "evidence": "init (no --demo) + validate + real-CLI run --all on fresh DuckDB and fresh Postgres DB; reads back exact rows from analytics.starter; asserts No Pipelines absent."
+          },
+          {
+            "dimensionId": "zero-setup-compose-warehouse",
+            "score": 10,
+            "pass": true,
+            "evidence": "Full plain warehouse service; new test ties compose port/env/volume to adops.yaml dev and WAREHOUSE_PORT; Skill pair byte-identical."
+          },
+          {
+            "dimensionId": "init-output-hygiene",
+            "score": 9,
+            "pass": true,
+            "evidence": "Exact listing and gitignore asserted, mkdir gone, CI wheel loop updated; no commit-after-dbt-run test."
+          },
+          {
+            "dimensionId": "starter-pipeline-shape",
+            "score": 10,
+            "pass": true,
+            "evidence": "Test parses starter.yaml: one TransformStep, name != transform, dbt_project.yml exists, no stale_after, sources {}."
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "plain-sync-example-and-raw-schema-var",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-03T07:07:27Z",
+      "baseRef": "cdc7bd67b96be018cfaf1aa213c649e140b43312",
+      "baseDirty": true,
+      "notes": "Already dirty at start (phase 1 uncommitted + memory): .github/workflows/ci.yml,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/interface/init_command.py,src/adops/templates/demo/.claude/skills/adops-setup/SKILL.md,src/adops/templates/plain/.claude/skills/adops-setup/SKILL.md,src/adops/templates/plain/.env.example,src/adops/templates/plain/docker-compose.yml,src/adops/templates/plain/gitignore,tests/unit/interface/test_init_command.py,docs/roadmaps/agentic-dataops/horizons/horizon-28-plain-scaffold-and-project-upgrade-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-28-plain-scaffold-and-project-upgrade-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-28-plain-scaffold-and-project-upgrade-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-28-plain-scaffold-and-project-upgrade-roadmap.status.last_good.json,src/adops/templates/plain/dbt/,src/adops/templates/plain/pipelines/,tests/unit/interface/test_plain_starter.py. Changed: dbt_transform.py (_tested_model: source. owners -> split[3]), test_dbt_transform.py (real-dbt source test, Source shop with 2 tables), templates/plain/pipelines/example_sync.yaml.example + dbt/models/sources.yml.example (new), adops-build SKILL.md plain+demo (byte-identical; starter + examples + Raw Schema Var + BranchSourcesNotParameterizedError), README Start your own Project, test_init_command.py (listing + 3 tests: ignored by validate/pipeline_files, var matches raw_schema_var, renamed examples validate), ci.yml plain wheel loop, blockers.md h1+h3 resolved.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-03T07:16:19Z",
+      "gradeResult": {
+        "phaseId": "plain-sync-example-and-raw-schema-var",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "source-test-reported-under-table",
+            "score": 10,
+            "pass": true,
+            "evidence": "Real dbt run: Source shop with 2 tables, failing source not_null on customers, passing source test on orders and model unique test; asserts table names and evaluate_dbt_tests table/message. Beyond a 9: index [2] gives 'shop' and fails."
+          },
+          {
+            "dimensionId": "examples-inert-until-enabled",
+            "score": 10,
+            "pass": true,
+            "evidence": "Listing has both .example files; validate_project and pipeline_files see only starter; test_plain_starter passes; ci.yml loop. Beyond a 9: enable_sync_example renames+fills them and validate passes with Sync+transform."
+          },
+          {
+            "dimensionId": "raw-schema-var-taught-correctly",
+            "score": 10,
+            "pass": true,
+            "evidence": "var('adops_raw_schema_app_db','raw_app_db') matches raw_schema_var(); SKILL.md copies identical; skill tests pass. Beyond a 9: test builds expected string from raw_schema_var()/SchemaLayout; Skill names BranchSourcesNotParameterizedError."
+          }
+        ]
+      },
+      "gateRun": "ruff check: pass; ADOPS_TEST_POSTGRES_DSN=… pytest tests/unit --cov (fail_under 100): pass, 2878 passed, 100%; uv build --wheel + plain wheel list incl. both .example files: pass; no dbt import outside dbt_transform.py: pass"
+    },
+    {
+      "phaseId": "plain-grafana-profile",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-03T07:18:04Z",
+      "baseRef": "cdc7bd67b96be018cfaf1aa213c649e140b43312",
+      "baseDirty": true,
+      "notes": "already dirty at start: .github/workflows/ci.yml README.md docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md src/adops/infrastructure/dbt_transform.py src/adops/interface/init_command.py src/adops/templates/demo/.claude/skills/adops-build/SKILL.md src/adops/templates/demo/.claude/skills/adops-setup/SKILL.md src/adops/templates/plain/.claude/skills/adops-build/SKILL.md src/adops/templates/plain/.claude/skills/adops-setup/SKILL.md src/adops/templates/plain/.env.example src/adops/templates/plain/docker-compose.yml src/adops/templates/plain/gitignore tests/unit/infrastructure/test_dbt_transform.py tests/unit/interface/test_init_command.py docs/roadmaps/agentic-dataops/horizons/horizon-28-plain-scaffold-and-project-upgrade-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-28-plain-scaffold-and-project-upgrade-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-28-plain-scaffold-and-project-upgrade-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-28-plain-scaffold-and-project-upgrade-roadmap.status.last_good.json src/adops/templates/plain/dbt/ src/adops/templates/plain/pipelines/ tests/unit/interface/test_plain_starter.py  | changed: src/adops/templates/plain/otel/{collector.yaml,grafana/provisioning/dashboards.yaml,grafana/dashboards/adops-runs.json} (new, copied from demo), src/adops/templates/plain/docker-compose.yml, src/adops/templates/plain/.env.example, .github/workflows/ci.yml, tests/unit/interface/test_init_command.py (all four were already dirty from phases 1-2). Plain gets the opt-in grafana profile (otel_collector, lgtm, lgtm_data), its .env.example vars and the 3 otel files; demo-only otel tests now run for both Projects plus a bind-mount-source test.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-03T07:24:50Z",
+      "gateRun": "ruff check: pass; pytest tests/unit --cov (fail_under=100): pass; ci.yml wheel-list script on fresh uv build --wheel: pass",
+      "gradeResult": {
+        "phaseId": "plain-grafana-profile",
+        "dimensions": [
+          {
+            "dimensionId": "otel-files-identical-to-demo",
+            "score": 10,
+            "minScore": 8,
+            "pass": true,
+            "evidence": "diff -r empty; byte-equality test runs for demo and plain; wheel-list test checks the plain loop, so drift or a dropped path fails CI"
+          },
+          {
+            "dimensionId": "grafana-profile-opt-in-only",
+            "score": 10,
+            "minScore": 8,
+            "pass": true,
+            "evidence": "default {warehouse,dagster_meta} and grafana {otel_collector,lgtm} asserted exactly; new test checks all 3 bind-mount sources exist and lgtm_data is declared"
+          },
+          {
+            "dimensionId": "otel-env-vars-documented",
+            "score": 10,
+            "minScore": 7,
+            "pass": true,
+            "evidence": "6-line block matches demo word for word; endpoint commented, on HTTP 4318 = ADOPS_OTLP_PORT default, pinned by a test running for both Projects"
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "server-release-upgrade-a-server-playbook",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-03T07:28:45Z",
+      "baseRef": "cdc7bd67b96be018cfaf1aa213c649e140b43312",
+      "baseDirty": true,
+      "notes": "already dirty at start (phases 1-3, uncommitted): .github/workflows/ci.yml,README.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/infrastructure/dbt_transform.py,src/adops/interface/init_command.py,src/adops/templates/demo/.claude/skills/adops-build/SKILL.md,src/adops/templates/demo/.claude/skills/adops-setup/SKILL.md,src/adops/templates/plain/.claude/skills/adops-build/SKILL.md,src/adops/templates/plain/.claude/skills/adops-setup/SKILL.md,src/adops/templates/plain/.env.example,src/adops/templates/plain/docker-compose.yml,src/adops/templates/plain/gitignore,tests/unit/infrastructure/test_dbt_transform.py,tests/unit/interface/test_init_command.py,docs/roadmaps/agentic-dataops/horizons/horizon-28-plain-scaffold-and-project-upgrade-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-28-plain-scaffold-and-project-upgrade-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-28-plain-scaffold-and-project-upgrade-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-28-plain-scaffold-and-project-upgrade-roadmap.status.last_good.json,src/adops/templates/plain/dbt/,src/adops/templates/plain/otel/,src/adops/templates/plain/pipelines/,tests/unit/interface/test_plain_starter.py || Changed: src/adops/interface/release_command.py, tests/unit/interface/test_release_command.py, docs/playbooks/promotion.md, docs/playbooks/upgrade-a-server.md (new), tests/unit/interface/test_init_command.py (server_folder fixture also copies the Dockerfile, as a real Server folder has). server-release now compares Dockerfile byte for byte with docker-compose.yml and server/*.yaml; the config stop names \"Rebuild the Server at the merged commit\" in docs/playbooks/upgrade-a-server.md; promotion.md hand-edit sections point at adops upgrade + the new playbook. decisions.md h17-amend line was already written by PLAN (unchanged). Gates: ruff clean; unit 2894 passed, coverage 100%. e2e not run locally: checked statically that conftest copies the Dockerfile into the release folder the e2e checkout is copied from.",
+      "unplannedFiles": [
+        "tests/unit/interface/test_init_command.py"
+      ],
+      "failures": [
+        {
+          "at": "2026-12-03T07:41:03Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "gate",
+          "gate": "uv run pytest tests/unit --cov",
+          "detail": "FAILED tests/unit/interface/test_init_command.py::test_release_step_switch_keeps_the_server_env_and_adops_state[stage|prod]: This commit changes the Server config: Dockerfile",
+          "resolvedBy": "gate-fix",
+          "resolution": "server_folder test fixture now copies the Dockerfile to the Server folder root, as a real Server folder (promotion.md step 4) and the e2e conftest do"
+        }
+      ],
+      "gateRun": [
+        "uv run ruff check: pass",
+        "ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov: pass (2894 passed, coverage 100%) after 1 gate-fix",
+        "e2e (g4): not run locally; static check of tests/e2e/conftest.py SERVER_FOLDER_FILES + test_server.py checkout copy"
+      ],
+      "completedAt": "2026-12-03T07:42:10Z",
+      "gradeResult": {
+        "phaseId": "server-release-upgrade-a-server-playbook",
+        "dimensionScores": [
+          {
+            "dimensionId": "pin-only-change-stops-deploy",
+            "score": 9,
+            "pass": true,
+            "evidence": "Pin-only change refused via assert_refused_unchanged; identical Dockerfile with pipeline/dbt changes deploys; missing Dockerfile on either side refused without crash; raw byte compare; e2e static evidence ok; 9 not 10 since the CI e2e job was not run."
+          },
+          {
+            "dimensionId": "stop-message-points-at-real-playbook",
+            "score": 10,
+            "pass": true,
+            "evidence": "Above a 9: a parametrized test parses every see \"<section>\" in <playbook> pair from the real stderr and checks each against that playbook's ## headings, so renaming either side fails it; also covers the promotion.md stops."
+          },
+          {
+            "dimensionId": "playbook-steps-are-runnable",
+            "score": 9,
+            "pass": true,
+            "evidence": "Ordered on-Server steps: git restore at <commit>, COMPOSE_PROFILES=server docker compose up -d --build --wait, ps/adops --version check, re-run; links resolve; promotion.md hand-edits replaced. Not 10: run-in-progress and re-run checks are UI-only; move step 5 still hand-edits ADOPS_PROJECT on the Server."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "project-upgrade-owned-files-and-pin",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-03T07:56:58Z",
+      "baseRef": "cdc7bd67b96be018cfaf1aa213c649e140b43312",
+      "baseDirty": true,
+      "notes": "already dirty at start: .github/workflows/ci.yml,README.md,docs/playbooks/promotion.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/infrastructure/dbt_transform.py,src/adops/interface/init_command.py,src/adops/interface/release_command.py,src/adops/templates/demo/.claude/skills/adops-build/SKILL.md,src/adops/templates/demo/.claude/skills/adops-setup/SKILL.md,src/adops/templates/plain/.claude/skills/adops-build/SKILL.md,src/adops/templates/plain/.claude/skills/adops-setup/SKILL.md,src/adops/templates/plain/.env.example,src/adops/templates/plain/docker-compose.yml,src/adops/templates/plain/gitignore,tests/unit/infrastructure/test_dbt_transform.py,tests/unit/interface/test_init_command.py,tests/unit/interface/test_release_command.py,docs/playbooks/upgrade-a-server.md,docs/roadmaps/agentic-dataops/horizons/horizon-28-plain-scaffold-and-project-upgrade-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-28-plain-scaffold-and-project-upgrade-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-28-plain-scaffold-and-project-upgrade-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-28-plain-scaffold-and-project-upgrade-roadmap.status.last_good.json,src/adops/templates/plain/dbt/,src/adops/templates/plain/otel/,src/adops/templates/plain/pipelines/,tests/unit/interface/test_plain_starter.py | Changed: src/adops/interface/{project_files.py (new: adops_owned_files() -> {path: bytes}), project_pin.py (new: read_pin, is_newer, pin_warning/warn_about_pin), upgrade_command.py (new), init_command.py (writes adops_owned_files bytes), cli.py, validate_command.py + run_command.py (one stderr Pin warning in typer wrappers)}, README.md (Upgrade a Project section), tests: test_upgrade_command.py (new), test_validate_command.py, test_run_command.py. Interpretation: no Pin warning when the Project has no Dockerfile at all (test fixtures/ad-hoc folders); a Dockerfile with a missing or unreadable Pin line warns. decisions.md not edited: the h12-superseding line was already written at planning (dedupe). UPGRADE_PLAYBOOK constant reused from release_command. | compensation known: rename *.before-upgrade back or git checkout the files; not needed.",
+      "gateRun": [
+        "ruff check src tests: pass",
+        "pytest tests/unit --cov (fail_under=100, branch): pass, 2935 passed, 100%",
+        "smoke: real adops init/upgrade/validate in a temp folder: pass",
+        "e2e (Docker) and connector suites: not run locally — tests/e2e and connectors untouched; init-made Projects pin the installed version, so no warning appears there; CI runs them"
+      ],
+      "completedAt": "2026-12-03T08:08:38Z",
+      "gradeResult": {
+        "phaseId": "project-upgrade-owned-files-and-pin",
+        "dimensionScores": [
+          {
+            "dimensionId": "upgrade-idempotent-after-init",
+            "score": 10,
+            "pass": true,
+            "evidence": "One renderer (project_files.adops_owned_files) for init and upgrade; plain+demo init-then-upgrade tests snapshot bytes and st_mtime_ns of every file — above 9: mtime-level snapshot catches identical-byte rewrites."
+          },
+          {
+            "dimensionId": "backups-and-user-files-safe",
+            "score": 10,
+            "pass": true,
+            "evidence": "Backup written before overwrite; exact backup bytes, user Skill/workflow/pipelines/dbt/adops.yaml/.env/.gitignore/.adops untouched, only Pin line changes, missing owned files recreated without backup — above 9: exact full output line list asserted and CRLF Dockerfile covered."
+          },
+          {
+            "dimensionId": "refusals-write-nothing",
+            "score": 10,
+            "pass": true,
+            "evidence": "Both refusals before any write, exit 1 on stderr; 0.10.0 vs 0.9.0 integer compare; wheel-path and missing-line unreadable Pins backed up and re-pinned with one line; README documents it — above 9: mtime snapshots on refusal and exact insertion positions pinned."
+          },
+          {
+            "dimensionId": "pin-warning-one-line-cli-only",
+            "score": 9,
+            "pass": true,
+            "evidence": "warn_about_pin only in typer validate/run wrappers, once before --all loop; 4 cases tested for both commands with stderr separate; validate_project returns [] on mismatch. Gaps: no-Dockerfile folder prints no warning (unrequested reading); run tests assert fixed exit codes rather than a baseline comparison."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "project-upgrade-compose-server-services",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-03T08:11:02Z",
+      "baseRef": "cdc7bd67b96be018cfaf1aa213c649e140b43312",
+      "baseDirty": true,
+      "notes": "Already dirty at start: the uncommitted h28 phases 1-5 work (see git status at start). Changed: src/adops/interface/compose_blocks.py (new), src/adops/interface/upgrade_command.py, src/adops/interface/project_files.py (COMPOSE_FILE, compose_template by seed/01_shop.sql), tests/unit/interface/test_compose_blocks.py (new), tests/unit/interface/test_upgrade_command.py, tests/unit/interface/fixtures/compose/ (4 files from git 16d53c2 + 0b7b70e, plus plain-user-edited.yml derived from plain-before-h26), README.md (upgrade paragraph). Change: adops upgrade replaces x-logging + dagster_meta/daemon/webserver blocks by text-block replace from the Project's own template, backs up, refuses unclean files (missing/duplicate key, no single services:, different service indent, undefined alias, invalid YAML), prints one line for ADOPS_PROJECT: /project. Gates: ruff check pass; unit 2977 passed, coverage 100%. Compensation: rename docker-compose.yml.before-upgrade back to docker-compose.yml; not needed.",
+      "unplannedFiles": [
+        "src/adops/interface/project_files.py",
+        "tests/unit/interface/test_upgrade_command.py",
+        "README.md"
+      ],
+      "gateRun": [
+        "uv run ruff check: pass",
+        "ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov: pass (2977, 100%)",
+        "e2e/connector CI jobs not run locally: phase touches no e2e or connector path"
+      ],
+      "completedAt": "2026-12-03T08:22:17Z",
+      "gradeResult": {
+        "phaseId": "project-upgrade-compose-server-services",
+        "dimensionScores": [
+          {
+            "dimensionId": "only-four-blocks-change",
+            "score": 9,
+            "pass": true,
+            "evidence": "Real git-history fixtures (diff-verified), line-by-line outside-block comparison on 5 fixtures, comment above dagster_meta kept, blank line inside a service, second run no-op. Not 10: inserted x-logging separates a user comment from `services:`."
+          },
+          {
+            "dimensionId": "unclean-files-refused-untouched",
+            "score": 9,
+            "pass": true,
+            "evidence": "One test per refusal reason; anchor check walks yaml.parse events; upgrade-level test shows byte-unchanged file, no backup, reason printed, Skill still upgraded. Not 10: on-disk checks only for two refusal reasons."
+          },
+          {
+            "dimensionId": "template-matches-project-origin",
+            "score": 10,
+            "pass": true,
+            "evidence": "Origin by seed/01_shop.sql; fresh plain/demo init upgrade is a byte+mtime no-op; demo fixtures get demo blocks with *pg_ready; 10 over 9: ADOPS_PROJECT: /project in a user service is tested not to trigger the old-layout line."
+          }
+        ],
+        "overallPass": true
+      }
+    }
+  ]
+}

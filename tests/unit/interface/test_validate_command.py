@@ -3,6 +3,7 @@ import socket
 import pytest
 from typer.testing import CliRunner
 
+from adops import __version__
 from adops.infrastructure import dbt_transform
 from adops.interface import cli, run_command, validate_command
 
@@ -717,3 +718,60 @@ def test_the_cli_fails_on_a_bad_record(recorded, monkeypatch):
 
     assert result.exit_code == 1
     assert "pipelines/accepted/r1.yaml: pipeline: no Pipeline with this name" in result.output
+
+
+PIN_CASES = {
+    "matching": (f"ARG ADOPS_PACKAGE=adops=={__version__}\n", None),
+    "differing": ("ARG ADOPS_PACKAGE=adops==0.0.1\n", "pins adops==0.0.1"),
+    "unreadable": ("ARG ADOPS_PACKAGE=/build/adops-0.0.1-py3-none-any.whl\n", "no readable"),
+    "missing": ("RUN echo hi\n", "no readable"),
+}
+
+
+def write_dockerfile(project, pin_text):
+    (project / "Dockerfile").write_text(f"FROM python:3.12-slim\n{pin_text}")
+
+
+def warning_lines(result):
+    return [line for line in result.stderr.splitlines() if line.startswith("Warning:")]
+
+
+@pytest.mark.parametrize("valid", [True, False])
+@pytest.mark.parametrize("case", PIN_CASES)
+def test_validate_warns_once_on_stderr_when_the_pin_differs(project, case, valid):
+    write_pipeline(project, "orders", pipeline_yaml("orders", table_yaml("orders")))
+    if not valid:
+        write_pipeline(project, "broken", "name: broken\n")
+    baseline = validate("--project", str(project))
+    pin_text, expected = PIN_CASES[case]
+    write_dockerfile(project, pin_text)
+
+    result = validate("--project", str(project))
+
+    assert result.exit_code == baseline.exit_code == (0 if valid else 1)
+    assert result.stdout == baseline.stdout
+    warnings = warning_lines(result)
+    if expected is None:
+        assert warnings == []
+    else:
+        assert len(warnings) == 1
+        assert expected in warnings[0]
+        assert "adops upgrade" in warnings[0]
+
+
+def test_a_differing_pin_is_never_a_validate_problem(project):
+    write_pipeline(project, "orders", pipeline_yaml("orders", table_yaml("orders")))
+    write_dockerfile(project, PIN_CASES["differing"][0])
+
+    report = validate_command.validate_project(project, None)
+
+    assert report.problems == []
+
+
+def test_validate_without_a_dockerfile_prints_no_pin_warning(project):
+    write_pipeline(project, "orders", pipeline_yaml("orders", table_yaml("orders")))
+
+    result = validate("--project", str(project))
+
+    assert result.exit_code == 0
+    assert warning_lines(result) == []

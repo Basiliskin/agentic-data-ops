@@ -25,7 +25,12 @@ from adops.application.ports import (
 from adops.application.run_pipeline import StepError, run_pipeline
 from adops.domain.pipeline import SyncStep
 from adops.domain.schema_snapshot import TableShape
-from adops.domain.transform import DbtTestFacts, DbtTestStatus, TransformStep
+from adops.domain.transform import (
+    DbtTestFacts,
+    DbtTestStatus,
+    TransformStep,
+    evaluate_dbt_tests,
+)
 from adops.infrastructure.connection_probe import DriverConnectionProbe
 from adops.infrastructure.dagster_orchestrator import DagsterOrchestrator
 from adops.infrastructure.dbt_transform import (
@@ -229,6 +234,53 @@ def test_failing_test_reports_the_exact_number_of_failing_rows(
     assert facts["not_null_orders_status"].status is DbtTestStatus.FAIL
     assert facts["not_null_orders_status"].failures == 3
     assert facts["not_null_orders_id"].status is DbtTestStatus.PASS
+
+
+SOURCE_TESTS = """
+version: 2
+sources:
+  - name: shop
+    schema: raw_shop
+    tables:
+      - name: customers
+        columns:
+          - name: email
+            data_tests: [not_null]
+      - name: orders
+        columns:
+          - name: id
+            data_tests: [not_null]
+models:
+  - name: orders
+    columns:
+      - name: id
+        data_tests: [unique]
+"""
+
+
+def test_a_failing_source_test_is_reported_under_its_table_not_its_source(
+    root: Path, transform: DbtTransform, duck: ResolvedDuckDb
+):
+    with duckdb.connect(duck.path) as connection:
+        connection.execute("CREATE SCHEMA raw_shop")
+        connection.execute("CREATE TABLE raw_shop.customers AS SELECT NULL::VARCHAR AS email")
+        connection.execute("CREATE TABLE raw_shop.orders AS SELECT 1 AS id")
+    write_dbt_project(
+        root,
+        {"orders": "select id from {{ source('shop', 'orders') }}"},
+        schema=SOURCE_TESTS,
+    )
+
+    result = transform.run(STEP, duck)
+
+    assert sorted((f.name, f.table, f.status) for f in result.tests) == [
+        ("source_not_null_shop_customers_email", "customers", DbtTestStatus.FAIL),
+        ("source_not_null_shop_orders_id", "orders", DbtTestStatus.PASS),
+        ("unique_orders_id", "orders", DbtTestStatus.PASS),
+    ]
+    checks = {check.check: check for check in evaluate_dbt_tests(result.tests)}
+    assert checks["source_not_null_shop_customers_email"].table == "customers"
+    assert checks["source_not_null_shop_customers_email"].message.startswith("customers: ")
 
 
 def test_severity_warn_test_reports_warn_with_its_failing_rows(

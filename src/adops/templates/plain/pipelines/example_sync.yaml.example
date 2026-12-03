@@ -1,0 +1,44 @@
+# An example Sync Pipeline. adops ignores this file until you rename it to app_db_sync.yaml.
+#
+# To use it:
+#   1. Add a Source named app_db to each Environment in adops.yaml, for example:
+#        sources:
+#          app_db:
+#            type: postgres
+#            host: localhost
+#            port: 5432
+#            database: app
+#            user: app
+#            password_env: APP_DB_PASSWORD
+#      and set APP_DB_PASSWORD in .env.
+#   2. Rename this file to app_db_sync.yaml, and dbt/models/sources.yml.example to sources.yml.
+#   3. Replace app_db, customers and orders below with your Source and tables.
+#   4. Delete pipelines/starter.yaml and dbt/models/starter.sql: this Pipeline's transform Step
+#      builds the same dbt project.
+#   5. Run `adops validate`, then `adops run app_db_sync`.
+#
+# Each Sync copies the listed tables into the Warehouse schema raw_app_db. dbt models read
+# them through sources.yml, never by naming raw_app_db directly.
+name: app_db_sync
+# Runs on the stage and prod Servers; dev runs only when you run it.
+schedule: daily at 06:00
+steps:
+  - name: sync_app_db
+    source: app_db
+    tables:
+      # full_refresh copies the whole table on every run.
+      - name: customers
+        mode: full_refresh
+        primary_key: id
+        checks:
+          - {type: not_null, column: email}
+      # incremental copies only rows whose cursor column moved past the last run's value.
+      - name: orders
+        mode: incremental
+        primary_key: id
+        cursor: updated_at
+        checks:
+          - {type: min_rows, count: 1}
+  - name: transform_app_db
+    type: transform
+    project: dbt

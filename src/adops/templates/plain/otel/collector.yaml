@@ -1,0 +1,35 @@
+receivers:
+  otlp:
+    protocols:
+      http:
+        # Inside the container only; compose publishes it on 127.0.0.1.
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch:
+  # To drop an attribute before it leaves this machine, define a processor like this one and add
+  # it to each pipeline's processors list below:
+  # attributes/drop_table:
+  #   actions:
+  #     - key: table
+  #       action: delete
+
+exporters:
+  # To send to your own backend instead, point this at it (or add a second exporter).
+  otlp_http/lgtm:
+    endpoint: http://lgtm:4318
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlp_http/lgtm]
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlp_http/lgtm]
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlp_http/lgtm]
