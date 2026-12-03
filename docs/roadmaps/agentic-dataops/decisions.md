@@ -207,13 +207,13 @@
 - 2026-12-02 | horizon 27 | Each new Source is proven by one shared Connector Test Suite (tests/connectors) in its own CI job with a real database service; no Dagster Server, dbt or demo e2e there; e2e matrix untouched — user choice
 - 2026-12-02 | horizon 27 | The MySQL connector job also runs against MariaDB 11.4, so MariaDB support is tested, not just claimed — user choice
 - 2026-12-02 | horizon 27 | Horizon 27 phase 5 may push a feature branch and open a draft PR to prove the connector jobs on GitHub; nothing is merged — user choice
-2026-12-02 | horizon 28 | Plain adops init ships a Starter Pipeline that runs green with no Source, plus a renamable Sync example (.example files) — user choice
-2026-12-02 | horizon 28 | adops upgrade overwrites adops-owned files and saves a <file>.before-upgrade backup of each changed one; no merge — user choice
-2026-12-02 | horizon 28 | Servers pick up an upgrade only via PR -> merge; deploy stop names docs/playbooks/upgrade-a-server.md (rebuild, restart, re-run) — user choice
-2026-12-02 | horizon 28 | adops upgrade replaces only x-logging + dagster_meta/daemon/webserver blocks in docker-compose.yml by text-block replace; refuses unclean files — user choice
-2026-12-02 | horizon 28 | Pin = installed adops version written to Dockerfile ARG + workflow default; validate/run (CLI only) print one warning line on mismatch — user choice
-2026-12-02 | horizon 28 | Plain Project compose gets a pinned Postgres warehouse service matching adops.yaml dev — user choice
-2026-12-02 | horizon 28 | h28 also closes blockers h1 (raw-table sources via Raw Schema Var) and h3 (source test named by table), adds plain grafana profile, rechecks first-PR discoveries — user choice
-2026-12-02 | horizon 28 | Supersedes h12: existing Projects get Server-config fixes via adops upgrade, not re-running init or hand edits — user choice
-2026-12-02 | horizon 28 | Amends h17: server-release also compares the Dockerfile, so a Pin-only change stops the deploy too — user choice
-2026-12-02 | horizon 28 | adops upgrade with an unreadable Pin proceeds: backs up the Dockerfile, writes the installed Pin, prints one line — planner decision, unconfirmed
+- 2026-12-02 | horizon 28 | Plain adops init ships a Starter Pipeline that runs green with no Source, plus a renamable Sync example (.example files) — user choice
+- 2026-12-02 | horizon 28 | adops upgrade overwrites adops-owned files and saves a <file>.before-upgrade backup of each changed one; no merge — user choice
+- 2026-12-02 | horizon 28 | Servers pick up an upgrade only via PR -> merge; deploy stop names docs/playbooks/upgrade-a-server.md (rebuild, restart, re-run) — user choice
+- 2026-12-02 | horizon 28 | adops upgrade replaces only x-logging + dagster_meta/daemon/webserver blocks in docker-compose.yml by text-block replace; refuses unclean files — user choice
+- 2026-12-02 | horizon 28 | Pin = installed adops version written to Dockerfile ARG + workflow default; validate/run (CLI only) print one warning line on mismatch — user choice
+- 2026-12-02 | horizon 28 | Plain Project compose gets a pinned Postgres warehouse service matching adops.yaml dev — user choice
+- 2026-12-02 | horizon 28 | h28 also closes blockers h1 (raw-table sources via Raw Schema Var) and h3 (source test named by table), adds plain grafana profile, rechecks first-PR discoveries — user choice
+- 2026-12-02 | horizon 28 | Supersedes h12: existing Projects get Server-config fixes via adops upgrade, not re-running init or hand edits — user choice
+- 2026-12-02 | horizon 28 | Amends h17: server-release also compares the Dockerfile, so a Pin-only change stops the deploy too — user choice
+- 2026-12-02 | horizon 28 | adops upgrade with an unreadable Pin proceeds: backs up the Dockerfile, writes the installed Pin, prints one line — planner decision, unconfirmed

@@ -55,5 +55,5 @@
 - 2026-12-02 | horizon 26 | completed, 6 phases, 2 amendments, 1 override (switch e2e: plain switch does not reproduce the soak bug) — run liveness, History Purge, Warehouse Identity; uncommitted phases 4-6
 - 2026-12-02 | horizon 27 | planned | 5 phases (Source connection types, MySQL type cleanup, Sync engines per Source, Source probe, Connector Test Suite + CI jobs); gate passed (0 blockers, 0 majors)
 - 2026-12-02 | horizon 27 | completed | 5 phases, 0 amendments, 0 overrides; MySQL/MariaDB + SQL Server Sources, Connector Test Suite + 3 Connector Jobs (44-52 s); branch h27-sql-sources, draft PR #2, not merged
-2026-12-02 | horizon 28 | planned | 6 phases (Starter Pipeline + dbt project + dev warehouse, Sync example + source-test name fix, plain grafana profile, deploy stops on Dockerfile + upgrade-a-server playbook, adops upgrade + Pin warning, compose Server-service replace); gate passed after heal (0 blockers, 3 majors healed)
-2026-12-03 | horizon 28 | completed | 6 phases, 0 amendments, 0 overrides | plain scaffold (starter Pipeline, dbt, Sync example, grafana) + adops upgrade (owned files, Pin, compose Server blocks)
+- 2026-12-02 | horizon 28 | planned | 6 phases (Starter Pipeline + dbt project + dev warehouse, Sync example + source-test name fix, plain grafana profile, deploy stops on Dockerfile + upgrade-a-server — see horizon-28 roadmap.md
+- 2026-12-03 | horizon 28 | completed | 6 phases, 0 amendments, 0 overrides | plain scaffold (starter Pipeline, dbt, Sync example, grafana) + adops upgrade (owned files, Pin, compose Server blocks)
