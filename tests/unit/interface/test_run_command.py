@@ -3388,8 +3388,9 @@ def test_a_warehouse_switch_prints_one_line_with_the_kept_folder_only(project):
     assert switch == [
         f"Warehouse changed for dev: old dlt state kept at .adops/dlt/{moved.name}; starting fresh"
     ]
+    without_timestamped_folder = switch[0].replace(moved.name, "")
     for leak in ("localhost", "5433", "6543", "user", SENTINEL, str(project)):
-        assert leak not in switch[0]
+        assert leak not in without_timestamped_folder
     assert (moved / "cursor.json").read_text() == "old"
     assert not (state / "cursor.json").exists()
 
