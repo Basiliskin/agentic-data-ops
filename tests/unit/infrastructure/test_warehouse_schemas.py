@@ -192,6 +192,33 @@ def test_list_schemas_returns_every_schema_in_the_warehouse(warehouses):
     assert set(listed) == warehouses.warehouse.schemas()
 
 
+def test_none_exist_is_true_only_when_every_raw_table_is_absent(warehouses):
+    warehouses.create({"raw_shop", "raw_crm_other", "analytics"})
+    admin = warehouses.admin()
+    absent = {("shop", "customers"), ("crm", "orders"), ("events", "orders")}
+
+    assert admin.none_exist(warehouses.connection, absent) is True
+    assert admin.none_exist(warehouses.connection, absent | {("shop", "orders")}) is False
+
+
+def test_none_exist_is_false_for_no_tables(warehouses):
+    assert warehouses.admin().none_exist(warehouses.connection, set()) is False
+
+
+def test_none_exist_finds_a_table_by_the_name_dlt_loads_it_under(warehouses):
+    warehouses.warehouse.execute(
+        "CREATE SCHEMA raw_shop", "CREATE TABLE raw_shop.order_items (id INTEGER)"
+    )
+
+    assert warehouses.admin().none_exist(warehouses.connection, {("shop", "OrderItems")}) is False
+
+
+def test_none_exist_leaves_no_state_folder_behind(warehouses):
+    warehouses.admin().none_exist(warehouses.connection, {("shop", "orders")})
+
+    assert not (warehouses.project / ".adops").exists()
+
+
 def test_dropping_a_schema_that_is_gone_succeeds(warehouses):
     warehouses.create({"analytics"})
     admin = warehouses.admin()
@@ -243,11 +270,13 @@ def assert_holds_no_driver_text(error: Exception) -> None:
 def call(admin: WarehouseSchemaAdmin, method: str, warehouse) -> None:
     if method == "list":
         admin.list_schemas(warehouse)
+    elif method == "none_exist":
+        admin.none_exist(warehouse, {("shop", "orders")})
     else:
         admin.drop(warehouse, "br_feat__analytics")
 
 
-@pytest.mark.parametrize("method", ["list", "drop"])
+@pytest.mark.parametrize("method", ["list", "drop", "none_exist"])
 def test_an_unreachable_postgres_raises_warehouse_unreachable_without_driver_text(tmp_path, method):
     with pytest.raises(WarehouseUnreachable) as raised:
         call(WarehouseSchemaAdmin(tmp_path, "postgres", STAGE_IDENTITY), method, UNREACHABLE)
@@ -255,7 +284,7 @@ def test_an_unreachable_postgres_raises_warehouse_unreachable_without_driver_tex
     assert_holds_no_driver_text(raised.value)
 
 
-@pytest.mark.parametrize("method", ["list", "drop"])
+@pytest.mark.parametrize("method", ["list", "drop", "none_exist"])
 def test_a_duckdb_file_locked_by_another_process_is_unreachable(
     tmp_path, duckdb_held_by_another_process, method
 ):

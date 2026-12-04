@@ -639,6 +639,7 @@ class ReleaseServer:
         load_history,
         telemetry,
         resume_from,
+        segment,
     ) -> RunResult:
         self.resumes.append(resume_from)
         env, transform, fingerprinting = args[1], args[6], args[8]

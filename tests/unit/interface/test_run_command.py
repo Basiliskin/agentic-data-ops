@@ -42,6 +42,7 @@ from adops.application.ports import (
 )
 from adops.application.run_pipeline import (
     InOrderOrchestrator,
+    Segment,
     StepFingerprinting,
     current_fingerprints,
 )
@@ -67,7 +68,8 @@ from adops.infrastructure.dbt_transform import (
     render_postgres_profile,
 )
 from adops.infrastructure.deploy_state_store import WarehouseDeployStateStore
-from adops.infrastructure.dlt_sync import DltSync
+from adops.infrastructure.dlt_state_folder import IDENTITY_FILE
+from adops.infrastructure.dlt_sync import DltSync, _resource, source_engine
 from adops.infrastructure.load_history_store import LOAD_HISTORY_TABLE, WarehouseLoadHistoryStore
 from adops.infrastructure.otel_export import OtlpRunTelemetry
 from adops.infrastructure.postgres_reverse_sync import PostgresReverseSync
@@ -526,8 +528,9 @@ def test_adops_run_goes_through_run_in_environment_with_the_built_orchestrator(
         telemetry: object,
         rewind: object,
         assistant_run: bool,
+        segment: Segment,
     ) -> RunResult:
-        calls.append((*args, lock_timeout, changed, telemetry, rewind, assistant_run))
+        calls.append((*args, lock_timeout, changed, telemetry, rewind, assistant_run, segment))
         return RunResult("shop_sync", "dev", ())
 
     monkeypatch.setattr(run_command, "run_in_environment", capture)
@@ -544,6 +547,7 @@ def test_adops_run_goes_through_run_in_environment_with_the_built_orchestrator(
             None,
             None,
             False,
+            Segment.WHOLE,
         )
     ]
 
@@ -818,6 +822,194 @@ def test_run_on_duckdb_loads_the_project_warehouse_under_the_real_orchestrator(
     assert "step sync_shop: passed — customers 3 rows" in result.output
     with duckdb.connect(str(project / "warehouse.duckdb"), read_only=True) as connection:
         assert connection.execute("SELECT count(*) FROM raw_shop.customers").fetchone() == (3,)
+
+
+INCREMENTAL_SHOP_SYNC = """
+name: shop_sync
+steps:
+  - name: sync_shop
+    source: shop
+    tables:
+      - {name: customers, mode: full_refresh, primary_key: id}
+      - {name: orders, mode: incremental, primary_key: id, cursor: id}
+"""
+
+INCREMENTAL_EVENTS_SYNC = """
+name: events_sync
+steps:
+  - name: sync_events
+    source: clicks
+    tables:
+      - {name: events, mode: incremental, primary_key: id, cursor: id}
+"""
+
+
+CLICKS_SOURCE = """      clicks: {{type: postgres, host: unused, port: 5432, database: "{source}",
+               user: s, password_env: ADOPS_TEST_SHOP_PASSWORD}}
+"""
+
+
+def add_source_rows(project: Path, *statements: str) -> None:
+    with sqlite3.connect(project / "shop.db") as connection:
+        for statement in statements:
+            connection.execute(statement)
+
+
+def warehouse_counts(project: Path, path: str, *tables: str) -> list[int]:
+    with duckdb.connect(str(project / path), read_only=True) as connection:
+        return [connection.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in tables]
+
+
+def unstamp(project: Path) -> None:
+    """Make the dev dlt State Folder look like one made before Warehouse identity stamps."""
+    (project / ".adops" / "dlt" / "dev" / IDENTITY_FILE).unlink()
+
+
+def leave_an_unfinished_orders_load(project: Path, warehouse_path: str) -> None:
+    """What a run killed after extracting orders, before its load finished, leaves behind."""
+    step = load_pipeline(INCREMENTAL_SHOP_SYNC).steps[0]
+    adapter = DltSync(
+        project, "shop_sync", environment="dev", source_kind="sqlite", warehouse_kind="duckdb"
+    )
+    pipeline = adapter._warehouse_pipeline(step, ResolvedDuckDb(warehouse_path))
+    source = ResolvedConnection("unused", 0, str(project / "shop.db"), "", "")
+    engine = source_engine("sqlite", source)
+    try:
+        pipeline.extract(_resource(engine, step.tables[1]))
+        pipeline.normalize()
+    finally:
+        engine.dispose()
+    assert pipeline.has_pending_data
+
+
+def test_an_upgraded_project_switched_to_a_new_duckdb_file_loads_every_source_row(
+    project, duckdb_project
+):
+    duckdb_project("a.duckdb")
+    add_source_rows(
+        project,
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER)",
+        "INSERT INTO orders VALUES (10, 1), (11, 1), (12, 2)",
+        "CREATE TABLE events (id INTEGER PRIMARY KEY, customer_id INTEGER)",
+        "INSERT INTO events VALUES (20, 1), (21, 3)",
+    )
+    (project / "pipelines" / "shop_sync.yaml").write_text(INCREMENTAL_SHOP_SYNC)
+    (project / "pipelines" / "events_sync.yaml").write_text(
+        INCREMENTAL_EVENTS_SYNC.replace("source: clicks", "source: shop")
+    )
+    assert invoke_all(project).exit_code == 0
+    unstamp(project)
+    add_source_rows(project, "INSERT INTO orders VALUES (13, 3)")
+    leave_an_unfinished_orders_load(project, "a.duckdb")
+    add_source_rows(project, "INSERT INTO orders VALUES (14, 3)")
+    duckdb_project("b.duckdb")
+
+    result = invoke_all(project)
+
+    assert result.exit_code == 0, result.output
+    assert warehouse_counts(
+        project, "b.duckdb", "raw_shop.customers", "raw_shop.orders", "raw_shop.events"
+    ) == [3, 5, 2]
+    [moved] = list((project / ".adops" / "dlt").glob("dev.moved-*"))
+    assert (
+        f"Warehouse changed for dev: old dlt state kept at .adops/dlt/{moved.name}; starting fresh"
+        in result.output
+    )
+
+
+def test_an_unstamped_folder_moved_aside_for_one_pipeline_keeps_the_others_cursor(
+    project, duckdb_project
+):
+    duckdb_project("warehouse.duckdb")
+    clicks = CLICKS_SOURCE.format(source=project / "shop.db")
+    (project / "adops.yaml").write_text((project / "adops.yaml").read_text() + clicks)
+    add_source_rows(
+        project,
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER)",
+        "INSERT INTO orders VALUES (10, 1), (11, 1)",
+        "CREATE TABLE events (id INTEGER PRIMARY KEY, customer_id INTEGER)",
+        "INSERT INTO events VALUES (20, 1), (21, 3)",
+    )
+    (project / "pipelines" / "shop_sync.yaml").write_text(INCREMENTAL_SHOP_SYNC)
+    (project / "pipelines" / "events_sync.yaml").write_text(INCREMENTAL_EVENTS_SYNC)
+    assert invoke_all(project).exit_code == 0
+    unstamp(project)
+    with duckdb.connect(str(project / "warehouse.duckdb")) as connection:
+        connection.execute("DROP SCHEMA raw_shop CASCADE")
+    add_source_rows(project, "INSERT INTO events VALUES (22, 2)")
+
+    shop = invoke(project)
+    events = runner.invoke(cli.app, ["run", "events_sync", "--project", str(project)])
+
+    assert shop.exit_code == 0, shop.output
+    assert len(list((project / ".adops" / "dlt").glob("dev.moved-*"))) == 1
+    assert events.exit_code == 0, events.output
+    assert "events 1 rows" in events.output
+    counts = warehouse_counts(
+        project,
+        "warehouse.duckdb",
+        "raw_shop.customers",
+        "raw_shop.orders",
+        "raw_clicks.events",
+        "(SELECT DISTINCT id FROM raw_clicks.events)",
+    )
+    assert counts == [3, 2, 3, 3]
+
+
+SOAK_SHOP_SYNC = """
+name: shop_sync
+steps:
+  - name: sync_shop
+    source: shop
+    tables:
+      - {name: customers, mode: full_refresh, primary_key: id}
+      - {name: orders, mode: full_refresh, primary_key: id}
+  - name: transform_shop
+    type: transform
+    project: dbt
+"""
+
+SOAK_MODELS = {
+    "customer_stats": "select c.id as customer_id, count(o.id) as order_count"
+    " from {{ source('raw_shop', 'customers') }} c"
+    " left join {{ source('raw_shop', 'orders') }} o on o.customer_id = c.id group by c.id",
+    "events_per_customer": "select customer_id, count(*) as event_count"
+    " from {{ source('raw_shop', 'events') }} group by customer_id",
+}
+
+
+def test_run_all_passes_the_soak_shape_on_a_fresh_duckdb_warehouse_the_first_time(
+    project, duckdb_project
+):
+    duckdb_project("warehouse.duckdb")
+    with sqlite3.connect(project / "shop.db") as connection:
+        connection.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER)")
+        connection.execute("INSERT INTO orders VALUES (10, 1), (11, 1), (12, 2)")
+        connection.execute("CREATE TABLE events (id INTEGER PRIMARY KEY, customer_id INTEGER)")
+        connection.execute("INSERT INTO events VALUES (20, 1), (21, 3)")
+    (project / "pipelines" / "events_sync.yaml").write_text(EVENTS_SYNC)
+    (project / "pipelines" / "shop_sync.yaml").write_text(SOAK_SHOP_SYNC)
+    write_dbt_sources(project, SHOP_SOURCES_YML)
+    (project / "dbt" / "dbt_project.yml").write_text("name: shop\nversion: '1.0'\nprofile: adops\n")
+    for name, sql in SOAK_MODELS.items():
+        (project / "dbt" / "models" / f"{name}.sql").write_text(sql + "\n")
+
+    result = invoke_all(project)
+
+    assert result.exit_code == 0, result.output
+    ran = [line.split(":")[0] for line in step_lines(result) if "earlier try" not in line]
+    assert ran == [
+        "step sync_events",
+        "step sync_shop",
+        "step transform_events",
+        "step transform_shop",
+    ]
+    assert "step sync_events: passed in an earlier try" in result.output
+    with duckdb.connect(str(project / "warehouse.duckdb"), read_only=True) as connection:
+        stats = "SELECT customer_id, order_count FROM analytics.customer_stats ORDER BY 1"
+        assert connection.execute(stats).fetchall() == [(1, 2), (2, 1), (3, 0)]
+        events = "SELECT count(*) FROM analytics.events_per_customer"
+        assert connection.execute(events).fetchone() == (2,)
 
 
 def test_unopenable_duckdb_file_fails_with_the_dedicated_message(project, duckdb_project):
@@ -1392,14 +1584,19 @@ ALL_PIPELINES = ("c_pipe", "a_pipe", "b_pipe")
 
 
 @pytest.fixture
-def run_project_calls(project, monkeypatch):
+def segment_calls() -> list[tuple[str, Segment]]:
+    return []
+
+
+@pytest.fixture
+def run_project_calls(project, monkeypatch, segment_calls):
     for name in ALL_PIPELINES:
         (project / "pipelines" / f"{name}.yaml").write_text(PIPELINE)
     (project / "pipelines" / "shop_sync.yaml").unlink()
     (project / "pipelines" / "README.md").write_text("not a Pipeline")
     (project / "pipelines" / "old.yml").write_text(PIPELINE)
     calls: list[tuple[Path, str, str, str | None]] = []
-    failing: set[str] = set()
+    failing: set[object] = set()
 
     def fake_run_project(
         project_dir: Path,
@@ -1409,9 +1606,12 @@ def run_project_calls(project, monkeypatch):
         *,
         changed: bool = False,
         rewind: object = None,
+        segment: Segment = Segment.WHOLE,
     ) -> RunResult:
         calls.append((project_dir, pipeline, environment, branch))
-        status = StepStatus.FAILED if pipeline in failing else StepStatus.PASSED
+        segment_calls.append((pipeline, segment))
+        failed = pipeline in failing or (pipeline, segment) in failing
+        status = StepStatus.FAILED if failed else StepStatus.PASSED
         return RunResult(pipeline, branch or environment, (StepReport("sync_shop", status),))
 
     monkeypatch.setattr(run_command, "run_project", fake_run_project)
@@ -1425,15 +1625,179 @@ def invoke_all(project, *args):
     return runner.invoke(cli.app, ["run", "--all", "--project", str(project), *args], env=WIDE)
 
 
-def test_run_all_runs_every_pipeline_in_name_order(project, run_project_calls):
+CRM_SYNC = """
+name: NAME
+steps:
+  - name: sync_crm
+    source: crm
+    tables:
+      - {name: contacts, mode: full_refresh, primary_key: id}
+"""
+
+CRM_SOURCES_YML = """
+sources:
+  - name: crm
+    schema: "{{ var('adops_raw_schema_crm', 'raw_crm') }}"
+    tables:
+      - name: contacts
+"""
+
+SHOP_SOURCES_YML = """
+sources:
+  - name: raw_shop
+    schema: "{{ var('adops_raw_schema_shop', 'raw_shop') }}"
+    tables:
+      - name: customers
+      - name: orders
+      - name: events
+"""
+
+EVENTS_SYNC = """
+name: events_sync
+steps:
+  - name: sync_events
+    source: shop
+    tables:
+      - {name: events, mode: full_refresh, primary_key: id}
+  - name: transform_events
+    type: transform
+    project: dbt
+"""
+
+SHOP_SYNC = PIPELINE + TRANSFORM_STEP
+
+
+def write_dbt_sources(project: Path, text: str, dbt_project: str = "dbt") -> None:
+    (project / dbt_project / "models").mkdir(parents=True, exist_ok=True)
+    (project / dbt_project / "models" / "sources.yml").write_text(text)
+
+
+def write_soak_pipelines(project: Path) -> None:
+    """events_sync and shop_sync share one dbt project that reads both their tables."""
+    for name in ALL_PIPELINES:
+        (project / "pipelines" / f"{name}.yaml").unlink(missing_ok=True)
+    (project / "pipelines" / "events_sync.yaml").write_text(EVENTS_SYNC)
+    (project / "pipelines" / "shop_sync.yaml").write_text(SHOP_SYNC)
+    write_dbt_sources(project, SHOP_SOURCES_YML)
+
+
+def test_run_all_runs_each_pipeline_after_the_ones_it_reads_with_name_order_breaking_ties(
+    project, run_project_calls, segment_calls
+):
+    calls, _ = run_project_calls
+    (project / "pipelines" / "a_pipe.yaml").write_text(
+        PIPELINE.replace("shop_sync", "a_pipe") + TRANSFORM_STEP
+    )
+    (project / "pipelines" / "c_pipe.yaml").write_text(CRM_SYNC.replace("NAME", "c_pipe"))
+    write_dbt_sources(project, CRM_SOURCES_YML)
+
+    result = invoke_all(project)
+
+    assert result.exit_code == 0, result.output
+    assert [pipeline for _, pipeline, _, _ in calls] == ["b_pipe", "c_pipe", "a_pipe"]
+    assert {segment for _, segment in segment_calls} == {Segment.WHOLE}
+    for name in ("a_pipe", "b_pipe", "c_pipe"):
+        assert f"Pipeline {name} passed in Environment dev." in result.output
+
+
+def test_run_all_with_no_dependencies_keeps_name_order(project, run_project_calls):
     calls, _ = run_project_calls
 
     result = invoke_all(project)
 
     assert result.exit_code == 0, result.output
     assert [pipeline for _, pipeline, _, _ in calls] == ["a_pipe", "b_pipe", "c_pipe"]
-    for name in ("a_pipe", "b_pipe", "c_pipe"):
-        assert f"Pipeline {name} passed in Environment dev." in result.output
+
+
+def test_a_dependency_cycle_loads_every_member_before_any_member_builds(
+    project, run_project_calls, segment_calls
+):
+    write_soak_pipelines(project)
+    (project / "pipelines" / "z_crm.yaml").write_text(CRM_SYNC.replace("NAME", "z_crm"))
+
+    result = invoke_all(project)
+
+    assert result.exit_code == 0, result.output
+    assert segment_calls == [
+        ("events_sync", Segment.LOADS),
+        ("shop_sync", Segment.LOADS),
+        ("events_sync", Segment.BUILDS),
+        ("shop_sync", Segment.BUILDS),
+        ("z_crm", Segment.WHOLE),
+    ]
+
+
+def test_a_cycle_member_that_starts_with_its_transform_has_no_loads_part(
+    project, run_project_calls, segment_calls
+):
+    write_soak_pipelines(project)
+    transform_first = EVENTS_SYNC.replace(
+        "steps:\n", "steps:" + TRANSFORM_STEP.replace("transform_shop", "build_first")
+    ).replace("  - name: transform_events\n    type: transform\n    project: dbt\n", "")
+    (project / "pipelines" / "events_sync.yaml").write_text(transform_first)
+
+    result = invoke_all(project)
+
+    assert result.exit_code == 0, result.output
+    assert segment_calls == [
+        ("shop_sync", Segment.LOADS),
+        ("events_sync", Segment.BUILDS),
+        ("shop_sync", Segment.BUILDS),
+    ]
+
+
+def test_run_all_reads_a_shared_dbt_project_once(project, run_project_calls, monkeypatch):
+    write_soak_pipelines(project)
+    reads: list[str] = []
+
+    @dataclass
+    class CountingTree:
+        tree: ProjectTree
+
+        def read_tree(self, relative_dir: str) -> Mapping[str, bytes]:
+            reads.append(relative_dir)
+            return self.tree.read_tree(relative_dir)
+
+    monkeypatch.setattr(
+        run_command, "build_project_files", lambda root: CountingTree(ProjectTree(root))
+    )
+
+    assert invoke_all(project).exit_code == 0
+    assert reads == ["dbt"]
+
+
+def test_a_failed_loads_part_stops_before_any_builds_part(
+    project, run_project_calls, segment_calls
+):
+    _, failing = run_project_calls
+    write_soak_pipelines(project)
+    failing.add(("events_sync", Segment.LOADS))
+
+    result = invoke_all(project)
+
+    assert result.exit_code == 1
+    assert segment_calls == [("events_sync", Segment.LOADS)]
+    assert "Pipeline events_sync failed in Environment dev." in result.output
+
+
+def test_run_all_refuses_an_invalid_pipeline_before_running_any(project, run_project_calls):
+    calls, _ = run_project_calls
+    (project / "pipelines" / "b_pipe.yaml").write_text("name: b_pipe\nsteps: []\n")
+
+    result = invoke_all(project)
+
+    assert result.exit_code == 1
+    assert result.output.startswith("pipelines/b_pipe.yaml: steps: List should have at least 1")
+    assert calls == []
+
+
+def test_a_single_pipeline_run_is_one_whole_run(project, run_project_calls, segment_calls):
+    write_soak_pipelines(project)
+
+    result = runner.invoke(cli.app, ["run", "events_sync", "--project", str(project)])
+
+    assert result.exit_code == 0, result.output
+    assert segment_calls == [("events_sync", Segment.WHOLE)]
 
 
 def test_run_all_stops_at_the_first_failed_pipeline(project, run_project_calls):
@@ -1612,17 +1976,25 @@ def test_the_lock_is_keyed_by_the_pipelines_yaml_name_not_its_file_name(project,
     assert lock.pipelines == ["shop_sync"]
 
 
-@pytest.mark.usefixtures("sync", "orchestrator")
+@pytest.mark.usefixtures("sync", "orchestrator", "transform")
 def test_run_all_takes_one_lock_per_pipeline_under_its_own_name(project, lock):
-    (project / "pipelines" / "shop_sync.yaml").unlink()
+    write_soak_pipelines(project)
     for name in ALL_PIPELINES:
         pipeline = PIPELINE.replace("name: shop_sync", f"name: {name}")
         (project / "pipelines" / f"{name}.yaml").write_text(pipeline)
+    (project / "pipelines" / "shop_sync.yaml").write_text(SHOP_SYNC)
+    # FakeSync knows only customers and orders; the cycle needs only two distinct Pipelines.
+    (project / "pipelines" / "events_sync.yaml").write_text(
+        SHOP_SYNC.replace("name: shop_sync", "name: events_sync")
+    )
 
     result = invoke_all(project)
 
     assert result.exit_code == 0, result.output
-    assert lock.pipelines == sorted(ALL_PIPELINES)
+    cycle = ["events_sync", "shop_sync"]
+    assert lock.pipelines == [*sorted(ALL_PIPELINES), *cycle, *cycle]
+    assert [lock.pipelines.count(name) for name in ALL_PIPELINES] == [1, 1, 1]
+    assert [lock.pipelines.count(name) for name in cycle] == [2, 2]
 
 
 @pytest.mark.usefixtures("sync")
@@ -2021,6 +2393,18 @@ def test_a_step_prints_each_applied_record_under_its_status_line():
         "step sync_shop: passed",
         "  Applied accepted-change record r1 in stage",
     ]
+
+
+def test_a_step_prints_a_dropped_unfinished_load_under_its_status_line():
+    note = (
+        "Dropped an unfinished load for orders: its tables are not in this Warehouse; "
+        "the rows will be read again"
+    )
+    passed = StepReport("sync_shop", StepStatus.PASSED, notes=(note,))
+
+    lines = run_command.result_lines(RunResult("shop_sync", "stage", (passed,)))
+
+    assert lines[:2] == ["step sync_shop: passed", f"  {note}"]
 
 
 def test_a_step_that_passed_in_an_earlier_try_says_so():
@@ -2533,6 +2917,51 @@ def test_a_deploy_failing_at_push_stats_forgets_it_so_the_next_deploy_starts_the
     ]
     assert step_lines(next_deploy)[2].startswith("step push_stats: passed")
     assert fingerprint_store.saved["shop_sync"] == current
+
+
+def test_a_failed_loads_part_of_a_deploy_saves_no_marker(
+    project, run_project_calls, segment_calls, deploy_store, monkeypatch
+):
+    (project / "adops.yaml").write_text(DEPLOY_SETTINGS)
+    monkeypatch.setenv("ADOPS_TEST_STAGE_PASSWORD", STAGE_SECRET)
+    _, failing = run_project_calls
+    write_soak_pipelines(project)
+    failing.add(("shop_sync", Segment.LOADS))
+
+    result = invoke_changed(project, "--env", "stage")
+
+    assert result.exit_code == 1
+    assert segment_calls == [("events_sync", Segment.LOADS), ("shop_sync", Segment.LOADS)]
+    assert deploy_store.markers_saved == []
+
+
+REPORT_PIPELINE = """
+name: report
+steps:
+  - name: transform_report
+    type: transform
+    project: report_dbt
+"""
+
+
+def test_a_deploy_skips_an_unchanged_upstream_and_still_runs_its_dependent(
+    deploy_project, fingerprint_store, deploy_store, sync
+):
+    deployed(deploy_project, fingerprint_store, deploy_store, "stage")
+    (deploy_project / "pipelines" / "report.yaml").write_text(REPORT_PIPELINE)
+    write_dbt_sources(deploy_project, SHOP_SOURCES_YML, "report_dbt")
+
+    result = invoke_changed(deploy_project, "--env", "stage")
+
+    assert result.exit_code == 0, result.output
+    assert step_lines(result) == [
+        *(f"step {step}: unchanged in stage" for step in DEPLOY_STEPS),
+        "step transform_report: passed",
+    ]
+    assert "Pipeline shop_sync unchanged, nothing rerun in stage." in result.output
+    assert "Pipeline report passed in Environment stage." in result.output
+    assert sync.sources == []
+    assert deploy_store.markers_saved == [marker_for("stage")]
 
 
 def test_one_failing_pipeline_of_all_saves_no_marker(project, run_project_calls, deploy_store):
@@ -3327,7 +3756,7 @@ def identity_checks(monkeypatch):
     events: list[str] = []
     checks: list[tuple[Path, str]] = []
 
-    def check(state_dir: Path, identity: str) -> None:
+    def check(state_dir: Path, identity: str, *, tables_absent=None) -> None:
         events.append("check")
         checks.append((state_dir, identity))
 
@@ -3358,19 +3787,38 @@ def test_a_server_run_checks_the_warehouse_identity_first(project, identity_chec
 
 
 def test_a_branch_folder_is_checked_with_stages_warehouse(project, branch_project, monkeypatch):
-    checks: list[tuple[Path, str]] = []
+    checks: list[tuple[Path, str, object]] = []
     monkeypatch.setattr(
         run_command,
         "ensure_warehouse_identity",
-        lambda state_dir, identity: checks.append((state_dir, identity)),
+        lambda state_dir, identity, *, tables_absent: checks.append(
+            (state_dir, identity, tables_absent)
+        ),
     )
 
     result = invoke(project, "--branch", "feat")
 
     assert result.exit_code == 0, result.output
     assert checks == [
-        (project / ".adops" / "dlt" / "br_feat", warehouse_identity(STAGE_WAREHOUSE_BLOCK))
+        (project / ".adops" / "dlt" / "br_feat", warehouse_identity(STAGE_WAREHOUSE_BLOCK), None)
     ]
+
+
+def test_a_branch_run_adopts_an_unstamped_branch_folder(project, branch_project, monkeypatch):
+    def no_probe(*_):
+        raise AssertionError("a Branch run probed the Warehouse")
+
+    monkeypatch.setattr(run_command.WarehouseSchemaAdmin, "none_exist", no_probe)
+    state = project / ".adops" / "dlt" / "br_feat"
+    state.mkdir(parents=True)
+    (state / "cursor.json").write_text("branch cursor")
+
+    result = invoke(project, "--branch", "feat")
+
+    assert result.exit_code == 0, result.output
+    assert (state / "cursor.json").read_text() == "branch cursor"
+    assert (state / IDENTITY_FILE).exists()
+    assert list(state.parent.glob("br_feat.moved-*")) == []
 
 
 @pytest.mark.usefixtures("sync", "orchestrator")
@@ -3393,6 +3841,39 @@ def test_a_warehouse_switch_prints_one_line_with_the_kept_folder_only(project):
         assert leak not in without_timestamped_folder
     assert (moved / "cursor.json").read_text() == "old"
     assert not (state / "cursor.json").exists()
+
+
+@pytest.mark.usefixtures("sync", "orchestrator")
+def test_an_unreachable_warehouse_during_the_table_probe_fails_the_run_and_keeps_the_folder(
+    project, monkeypatch
+):
+    def unreachable(*_):
+        raise WarehouseUnreachable()
+
+    monkeypatch.setattr(run_command.WarehouseSchemaAdmin, "none_exist", unreachable)
+    state = project / ".adops" / "dlt" / "dev"
+    state.mkdir(parents=True)
+    (state / "cursor.json").write_text("old")
+
+    result = invoke(project)
+
+    assert result.exit_code != 0
+    assert "Pipeline shop_sync, Step sync_shop: Warehouse is unreachable" in result.output
+    assert (state / "cursor.json").read_text() == "old"
+    assert not (state / IDENTITY_FILE).exists()
+
+
+def test_a_pipeline_without_a_sync_step_never_reaches_the_warehouse_to_probe(project):
+    transform_only = load_pipeline(
+        "name: build\nsteps:\n  - name: transform_shop\n    type: transform\n    project: dbt\n"
+    )
+    dev = load_project_settings(SETTINGS).environments["dev"]
+
+    unreachable = ResolvedConnection("127.0.0.1", 1, "w", "w", "unused")
+
+    probe = run_command.raw_tables_absent(project, dev, unreachable, transform_only)
+
+    assert probe() is False
 
 
 @pytest.mark.usefixtures("sync", "orchestrator")

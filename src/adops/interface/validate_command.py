@@ -15,6 +15,7 @@ from adops.domain.loader import (
     load_project_settings,
 )
 from adops.domain.pipeline import Pipeline, SyncStep
+from adops.domain.pipeline_dependency import synced_tables
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.transform import TransformStep
 from adops.interface.project_pin import warn_about_pin
@@ -90,22 +91,13 @@ def _check_shared_tables(
     relative: Path, pipeline: Pipeline, earlier: Iterable[Pipeline], report: Report
 ) -> None:
     """Two Pipelines that Sync one Source table would race on its raw table when run at once."""
-    tables = _synced_tables(pipeline)
+    tables = synced_tables(pipeline)
     for other in earlier:
         report.problems.extend(
             f"{relative}: Pipelines {other.name} and {pipeline.name} both sync table {table} "
             f"from Source {source}"
-            for source, table in sorted(tables & _synced_tables(other))
+            for source, table in sorted(tables & synced_tables(other))
         )
-
-
-def _synced_tables(pipeline: Pipeline) -> set[tuple[str, str]]:
-    return {
-        (step.source, table.name)
-        for step in pipeline.steps
-        if isinstance(step, SyncStep)
-        for table in step.tables
-    }
 
 
 def _check_records(

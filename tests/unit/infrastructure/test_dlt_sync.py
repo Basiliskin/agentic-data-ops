@@ -5,10 +5,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import duckdb
 import pytest
 import sqlalchemy as sa
+from dlt.common.destination.exceptions import SchemaUpdateTerminalError
+from dlt.pipeline.exceptions import PipelineStepFailed
 
 from adops.application.ports import (
     ResolvedConnection,
@@ -39,12 +42,15 @@ from adops.domain.warehouse_identity import warehouse_identity
 from adops.infrastructure import dlt_sync
 from adops.infrastructure.dlt_state_folder import ensure_warehouse_identity
 from adops.infrastructure.dlt_sync import (
+    SCHEMA_RACE_ATTEMPTS,
     CursorRewind,
     DltSync,
     UnknownConnectionKindError,
     _resource,
+    _run,
     _silence_dlt_logger,
     duckdb_file,
+    should_replay,
     source_engine,
     warehouse_destination,
 )
@@ -221,9 +227,12 @@ def test_a_finished_load_also_removes_packages_kept_by_an_older_version(shop):
     assert loaded_packages(shop, "adops_shop_orders") == []
 
 
-def leave_an_unfinished_load(shop: Shop, sync_step: SyncStep) -> None:
+def leave_an_unfinished_load(
+    shop: Shop, sync_step: SyncStep, adapter: DltSync | None = None, warehouse=None
+) -> None:
     """What a run killed after extracting, before its load finished, leaves behind."""
-    pipeline = shop.adapter()._warehouse_pipeline(sync_step, shop.warehouse)
+    adapter = adapter or shop.adapter()
+    pipeline = adapter._warehouse_pipeline(sync_step, warehouse or shop.warehouse)
     engine = source_engine("sqlite", shop.source)
     try:
         pipeline.extract(_resource(engine, sync_step.tables[0]))
@@ -233,13 +242,93 @@ def leave_an_unfinished_load(shop: Shop, sync_step: SyncStep) -> None:
     assert pipeline.has_pending_data
 
 
+DROPPED_ORDERS = (
+    "Dropped an unfinished load for orders: its tables are not in this Warehouse; "
+    "the rows will be read again",
+)
+
+
 def test_an_incremental_sync_after_a_killed_run_loads_its_rows_and_the_new_ones(shop):
     orders = step(INCREMENTAL_ORDERS)
+    shop.sync(orders)
+    shop.execute("INSERT INTO orders VALUES (4, 4, 40)")
     leave_an_unfinished_load(shop, orders)
+    shop.execute("INSERT INTO orders VALUES (5, 5, 50)")
+
+    result = shop.sync(orders)
+
+    assert result.rows_loaded == {"orders": 1}
+    assert result.notes == ()
+    assert shop.warehouse_rows("SELECT id FROM raw_shop.orders ORDER BY id") == [
+        (1,),
+        (2,),
+        (3,),
+        (4,),
+        (5,),
+    ]
+    assert result.load_facts["orders"].warehouse_rows_before == 4
+    assert result.load_facts["orders"].cursor_max_after == 5
+
+
+def test_a_load_pending_across_a_release_switch_is_replayed_when_its_tables_exist(shop):
+    orders = step(INCREMENTAL_ORDERS)
+    shop.sync(orders)
+    shop.execute("INSERT INTO orders VALUES (4, 4, 40)")
+    leave_an_unfinished_load(shop, orders)
+    release = shop.project / "releases" / "next"
+    release.mkdir(parents=True)
+    (release / ".adops").symlink_to(shop.project / ".adops")
+    shop.execute("INSERT INTO orders VALUES (5, 5, 50)")
+    adapter = DltSync(
+        release, "shop", environment="dev", source_kind="sqlite", warehouse_kind="duckdb"
+    )
+
+    result = adapter.sync(orders, shop.source, shop.warehouse)
+
+    assert result.notes == ()
+    assert shop.warehouse_rows("SELECT count(*) FROM raw_shop.orders") == [(5,)]
+    assert shop.warehouse_rows(
+        "SELECT count(*) FROM (SELECT id FROM raw_shop.orders GROUP BY id HAVING count(*) > 1)"
+    ) == [(0,)]
+
+
+def test_a_load_pending_for_tables_a_new_warehouse_lacks_is_dropped_and_its_rows_read_again(
+    shop,
+):
+    shop_step = step(FULL_REFRESH_CUSTOMERS, INCREMENTAL_ORDERS, name="shop")
+    leave_an_unfinished_load(shop, step(INCREMENTAL_ORDERS, name="shop"))
+    shop.execute("INSERT INTO orders VALUES (4, 4, 40)")
+    shop.warehouse_path = shop.project / "new.duckdb"
+    shop.warehouse = ResolvedDuckDb(str(shop.warehouse_path))
+
+    result = shop.sync(shop_step)
+    again = shop.sync(shop_step)
+
+    assert result.notes == DROPPED_ORDERS
+    assert result.rows_loaded == {"customers": 3, "orders": 4}
+    assert again.notes == ()
+    assert shop.warehouse_rows("SELECT count(*) FROM raw_shop.customers") == [(3,)]
+    assert shop.warehouse_rows("SELECT id FROM raw_shop.orders ORDER BY id") == [
+        (1,),
+        (2,),
+        (3,),
+        (4,),
+    ]
+
+
+def test_a_load_pending_whose_only_missing_tables_are_dlt_tables_is_replayed(shop):
+    orders = step(INCREMENTAL_ORDERS)
+    leave_an_unfinished_load(shop, orders)
+    shop.warehouse_execute(
+        "CREATE SCHEMA raw_shop",
+        "CREATE TABLE raw_shop.orders (id BIGINT, updated_at BIGINT, amount BIGINT, "
+        "_dlt_load_id VARCHAR NOT NULL, _dlt_id VARCHAR NOT NULL)",
+    )
     shop.execute("INSERT INTO orders VALUES (4, 4, 40)")
 
     result = shop.sync(orders)
 
+    assert result.notes == ()
     assert result.rows_loaded == {"orders": 1}
     assert shop.warehouse_rows("SELECT id FROM raw_shop.orders ORDER BY id") == [
         (1,),
@@ -247,8 +336,30 @@ def test_an_incremental_sync_after_a_killed_run_loads_its_rows_and_the_new_ones(
         (3,),
         (4,),
     ]
-    assert result.load_facts["orders"].warehouse_rows_before == 3
-    assert result.load_facts["orders"].cursor_max_after == 4
+
+
+def test_an_unreachable_warehouse_during_the_pending_load_check_is_reported_as_such(shop):
+    orders = step(INCREMENTAL_ORDERS)
+    leave_an_unfinished_load(shop, orders)
+    shop.warehouse = ResolvedDuckDb(str(shop.project / "missing" / "warehouse.duckdb"))
+
+    with pytest.raises(WarehouseUnreachable):
+        shop.sync(orders)
+
+
+@pytest.mark.parametrize(
+    ("package_tables", "existing", "expected"),
+    [
+        ({"orders", "_dlt_pipeline_state"}, {"orders", "_dlt_pipeline_state"}, True),
+        ({"orders", "customers"}, {"orders"}, False),
+        ({"orders", "_dlt_pipeline_state", "_dlt_loads"}, {"orders"}, True),
+        (set(), set(), True),
+    ],
+)
+def test_a_pending_load_is_replayed_only_when_every_data_table_exists(
+    package_tables, existing, expected
+):
+    assert should_replay(package_tables, existing) is expected
 
 
 def duckdb_identity(path: str) -> str:
@@ -1087,14 +1198,26 @@ def raw_schemas(names) -> set[str]:
 
 
 @pytest.mark.parametrize(
-    ("kind", "connection"),
-    [("postgres", unreachable_postgres()), ("duckdb", ResolvedDuckDb("wh.duckdb"))],
+    ("kind", "connection", "params"),
+    [
+        ("postgres", unreachable_postgres(), {"credentials", "replace_strategy"}),
+        ("duckdb", ResolvedDuckDb("wh.duckdb"), {"credentials"}),
+    ],
 )
-def test_shared_schemas_build_the_destination_with_only_its_credentials(kind, connection, tmp_path):
-    assert set(warehouse_destination(kind, connection, tmp_path).config_params) == {"credentials"}
-    assert set(
-        warehouse_destination(kind, connection, tmp_path, branch_schemas=False).config_params
-    ) == {"credentials"}
+def test_shared_schemas_build_the_destination_with_only_its_credentials(
+    kind, connection, params, tmp_path
+):
+    assert set(warehouse_destination(kind, connection, tmp_path).config_params) == params
+    assert (
+        set(warehouse_destination(kind, connection, tmp_path, branch_schemas=False).config_params)
+        == params
+    )
+
+
+def test_a_postgres_full_refresh_replaces_its_table_from_staging_in_one_transaction(tmp_path):
+    destination = warehouse_destination("postgres", unreachable_postgres(), tmp_path)
+
+    assert destination.config_params["replace_strategy"] == "insert-from-staging"
 
 
 @pytest.mark.parametrize(
@@ -1266,6 +1389,42 @@ def test_a_full_refresh_after_losing_local_state_ends_equal_to_the_source(shop, 
     assert sorted(postgres_warehouse.rows("SELECT id, email FROM raw_shop.customers")) == sorted(
         shop.source_rows("SELECT id, email FROM customers")
     )
+
+
+def test_a_load_pending_for_tables_a_new_postgres_warehouse_lacks_is_dropped_and_read_again(
+    shop, postgres_warehouse
+):
+    orders = step(INCREMENTAL_ORDERS)
+    adapter = postgres_adapter(shop)
+    leave_an_unfinished_load(shop, orders, adapter, postgres_warehouse.connection)
+    shop.execute("INSERT INTO orders VALUES (4, 4, 40)")
+
+    result = adapter.sync(orders, shop.source, postgres_warehouse.connection)
+    again = adapter.sync(orders, shop.source, postgres_warehouse.connection)
+
+    assert result.notes == DROPPED_ORDERS
+    assert result.rows_loaded == {"orders": 4}
+    assert again.notes == ()
+    assert postgres_warehouse.rows("SELECT id FROM raw_shop.orders ORDER BY id") == [
+        (1,),
+        (2,),
+        (3,),
+        (4,),
+    ]
+
+
+def test_a_load_pending_on_postgres_whose_tables_exist_is_replayed(shop, postgres_warehouse):
+    orders = step(INCREMENTAL_ORDERS)
+    adapter = postgres_adapter(shop)
+    adapter.sync(orders, shop.source, postgres_warehouse.connection)
+    shop.execute("INSERT INTO orders VALUES (4, 4, 40)")
+    leave_an_unfinished_load(shop, orders, adapter, postgres_warehouse.connection)
+    shop.execute("INSERT INTO orders VALUES (5, 5, 50)")
+
+    result = adapter.sync(orders, shop.source, postgres_warehouse.connection)
+
+    assert result.notes == ()
+    assert postgres_warehouse.rows("SELECT count(*) FROM raw_shop.orders") == [(5,)]
 
 
 def test_a_branch_after_losing_local_state_resumes_from_its_own_cursor_not_the_mains(
@@ -1513,3 +1672,71 @@ def test_a_rewind_of_a_non_date_cursor_fails_with_a_fixed_message(shop, column_t
 
     assert str(raised.value) == f"plain: {NOT_A_DATE}"
     assert str(shop.project) not in str(raised.value)
+
+
+SCHEMA_RACE = SchemaUpdateTerminalError("shop", [], RuntimeError("raw_shop already exists"))
+OTHER_FAILURE = RuntimeError("disk full")
+
+
+class ScriptedPipeline:
+    """Each run or load ends as scripted: None passes, an exception fails it as dlt would."""
+
+    has_pending_data = True
+    pipeline_name = "adops_shop_orders"
+
+    def __init__(self, *outcomes: Exception | None) -> None:
+        self.outcomes = list(outcomes)
+        self.calls: list[str] = []
+        self.last_trace = SimpleNamespace(
+            last_normalize_info=SimpleNamespace(row_counts={"orders": 3})
+        )
+
+    def run(self, data: object) -> None:
+        self._step("run")
+
+    def load(self) -> None:
+        self._step("load")
+
+    def _step(self, name: str) -> None:
+        self.calls.append(name)
+        outcome = self.outcomes.pop(0)
+        if outcome is None:
+            return
+        try:
+            raise outcome
+        except Exception as cause:
+            raise PipelineStepFailed(self, "load", None, cause) from cause
+
+
+@pytest.mark.parametrize(
+    "outcomes, calls",
+    [
+        ((None,), ["run"]),
+        ((SCHEMA_RACE, None), ["run", "load"]),
+        ((SCHEMA_RACE, SCHEMA_RACE, None), ["run", "load", "load"]),
+    ],
+    ids=["no race", "one race", "two races"],
+)
+def test_a_load_that_lost_a_schema_race_is_loaded_again(outcomes, calls):
+    pipeline = ScriptedPipeline(*outcomes)
+
+    assert _run(pipeline, data=[]) == {"orders": 3}
+    assert pipeline.calls == calls
+
+
+@pytest.mark.parametrize(
+    "outcomes, calls",
+    [
+        ((OTHER_FAILURE,), ["run"]),
+        ((SCHEMA_RACE, OTHER_FAILURE), ["run", "load"]),
+        ((SCHEMA_RACE,) * SCHEMA_RACE_ATTEMPTS, ["run"] + ["load"] * (SCHEMA_RACE_ATTEMPTS - 1)),
+    ],
+    ids=["another failure", "another failure on the retry", "a race on every attempt"],
+)
+def test_a_load_failure_that_is_not_a_lost_schema_race_is_raised(outcomes, calls):
+    pipeline = ScriptedPipeline(*outcomes)
+
+    with pytest.raises(PipelineStepFailed):
+        _run(pipeline, data=[])
+
+    assert pipeline.calls == calls

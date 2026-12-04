@@ -58,7 +58,9 @@ def test_run_help_shows_the_all_option():
 
     assert result.exit_code == 0
     assert "--all" in result.output
-    assert "Run every Pipeline in name order; stop at the first failure." in result.output
+    assert "Run every Pipeline after the Pipelines whose tables its Transform" in result.output
+    assert "(name order breaks ties); stop at the first failure." in result.output
+    assert "in name order;" not in result.output
 
 
 def test_help_lists_the_server_commands():

@@ -85,6 +85,7 @@ class WriteFailed(Exception):
 class SyncResult:
     rows_loaded: Mapping[str, int]
     load_facts: Mapping[str, LoadFacts]
+    notes: tuple[str, ...] = ()
 
 
 @runtime_checkable

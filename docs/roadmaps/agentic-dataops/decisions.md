@@ -53,7 +53,7 @@
 - 2026-11-21 | horizon 8 | Fork PRs get only adops validate on a GitHub-hosted runner with no secrets; GitHub's fork-approval setting, not the job condition, is the security boundary — user choice
 - 2026-11-21 | horizon 8 | Merge/release workflows validate a fresh checkout, then update the Server Project folder by local git fetch, reload Dagster's code location, then run --all; replaces ADR-0014 Git polling — user choice
 - 2026-11-21 | horizon 8 | Every Warehouse-touching run takes a Warehouse lock per Pipeline run (Postgres advisory lock, flock on <duckdb file>.lock), waits a fixed 30 min, then fails without retry — user choice
-- 2026-11-21 | horizon 8 | adops run --all runs every Pipeline in name order and stops at the first failure; merge→stage runs every Pipeline, not only changed ones — user choice
+- 2026-11-21 | horizon 8 | adops run --all runs every Pipeline in name order and stops at the first failure; merge→stage runs every Pipeline, not only changed ones — user choice — 'name order' superseded h32 (dependency order)
 - 2026-11-21 | horizon 8 | Release→prod runs on adops-prod behind GitHub environment prod with required reviewers; templates ship a commented prod block; workflows are verified by parsing generated YAML — user choice
 - 2026-11-21 | horizon 8 | Workflow jobs on a Server run adops inside the Server image via docker compose run --rm; only the fork validate job installs adops, from ADOPS_PACKAGE (default adops==<version>) — user choice
 - 2026-11-21 | horizon 8 | A Server must be a Linux host, because flock is not reliably shared through a Docker Desktop for macOS bind mount — needed for the DuckDB Warehouse lock
@@ -198,7 +198,7 @@
 - 2026-12-02 | horizon 26 | server-recover skips adops/liveness-tagged runs whose Run Liveness Lock is still held; untagged STARTED runs are still failed as in h12
 - 2026-12-02 | horizon 26 | Dagster run history retention = ADOPS_RUN_HISTORY_DAYS in .env (default 30), outside adops.yaml and the Settings Marker — user choice
 - 2026-12-02 | horizon 26 | History Purge is an hourly Server sensor (no Dagster run, max 200 runs per tick) deleting finished runs by end_time with their event logs, compute logs and schedule ticks; server/dagster.yaml unchanged
-- 2026-12-02 | horizon 26 | On a Warehouse Switch adops moves .adops/dlt/<env> aside to <env>.moved-<UTC ts> (kept, never auto-deleted), prints one line and starts dlt state fresh; an unstamped folder is adopted — user choice
+- 2026-12-02 | horizon 26 | On a Warehouse Switch adops moves .adops/dlt/<env> aside to <env>.moved-<UTC ts> (kept, never auto-deleted), prints one line and starts fresh; unstamped: adopted if a raw table exists (h32) — user choice
 - 2026-12-02 | horizon 26 | Warehouse Identity = sha256 of the Warehouse block without user/password_env; DuckDB paths hashed as written (not resolved), so a new release does not change it
 - 2026-12-02 | horizon 26 | Proof for h26 is unit tests plus two e2e cases, no new AWS soak; if the DuckDB e2e job lacks time, unit tests + the Postgres kill e2e suffice for DuckDB — user-confirmed assumption
 - 2026-12-02 | horizon 27 | New Source types: mysql (MySQL and MariaDB, via PyMySQL) and mssql (SQL Server, via pymssql); always-installed runtime deps, no extras, no ODBC driver, Server Dockerfile unchanged — user choice
@@ -243,3 +243,10 @@
 - 2026-12-04 | horizon 31 | Hero animation is a built-in player replaying a hand-recorded real demo transcript as text (no GIF, no CDN); site prices are sourced with link + 'as of' date, never guessed — user choice
 - 2026-12-04 | horizon 31 | The website horizon ends by releasing adops 0.8.1 so PyPI shows Homepage/Documentation links to the site — user choice
 - 2026-12-04 | horizon 31 | Comparison leads with a star scorecard (adops vs mature SaaS, maintainer-scored and dated) with a one-line reason per area; the vendor table moves into a collapsed section — user choice
+- 2026-12-04 | horizon 32 | adops run --all orders Pipelines by Pipeline Dependency (a dbt project's sources mapped to the Sync that loads them), name order breaking ties; supersedes h8 'name order'; still stops — see horizon-32 roadmap.md
+- 2026-12-04 | horizon 32 | Pipelines in a dependency cycle (e.g. sharing one dbt project) run loads first, then builds: each member's Steps before its first Transform, then the rest, each part its own locked — see horizon-32 roadmap.md
+- 2026-12-04 | horizon 32 | A Pending Load Package is replayed only if the current Warehouse has all its non-_dlt_ tables; otherwise dlt abort_packages() drops it, one line is printed and the rows are read again — user choice
+- 2026-12-04 | horizon 32 | An unstamped dlt State Folder is moved aside like a Warehouse Switch only when none of its Pipeline's raw tables exist in the current Warehouse; amends h26 'an unstamped folder is adopted' — user choice
+- 2026-12-04 | horizon 32 | Each open h24 concurrency question gets a local Postgres unit-tier test (subprocesses, forced overlap); only what fails is fixed; answers go in docs/playbooks/promotion.md — user choice
+- 2026-12-04 | horizon 32 | Only adops run --all gets dependency order; Server schedules keep firing independently — user choice
+- 2026-12-04 | horizon 32 | Horizon 32 keeps 6 phases over the 5-phase soft target so all three soak gaps land together — user choice

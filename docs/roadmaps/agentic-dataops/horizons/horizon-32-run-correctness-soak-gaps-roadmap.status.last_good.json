@@ -1,0 +1,287 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-32-run-correctness-soak-gaps-roadmap.json",
+  "roadmapRevision": 0,
+  "createdAt": "2026-12-04T14:10:21Z",
+  "updatedAt": "2026-12-04T17:13:33Z",
+  "phases": [
+    {
+      "phaseId": "add-pipeline-dependency-order",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-04T14:10:21Z",
+      "baseRef": "4de47d7015c1b56bf942a0ea4a301368edd7bfea",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/{decisions,discoveries,state}.md, horizon-32 roadmap .json/.md (planning output). Changed: src/adops/domain/pipeline_dependency.py (new), src/adops/interface/validate_command.py, tests/unit/domain/test_pipeline_dependency.py (new). Adds synced_tables (moved from validate_command), first_transform_index, dbt_source_reads and run_all_order (Tarjan SCC + smallest-stem topological order; cycles become loads_first RunGroups); validate_command now calls the domain synced_tables.",
+      "unplannedFiles": [],
+      "gateRun": "uv run ruff check; ADOPS_TEST_POSTGRES_DSN=postgresql://postgres:adops@localhost:55432/postgres uv run pytest tests/unit --cov --cov-report=term-missing",
+      "failures": [
+        {
+          "kind": "gate",
+          "at": "2026-12-04T14:18:57Z",
+          "gate": "uv run ruff check",
+          "detail": "E501 line too long (101>100) tests/unit/domain/test_pipeline_dependency.py:25",
+          "resolvedBy": "gate-fix",
+          "resolution": "Wrapped the over-long test line; ruff clean on re-run.",
+          "by": "execute",
+          "attempt": 1
+        }
+      ],
+      "completedAt": "2026-12-04T14:24:46Z",
+      "gradeResult": {
+        "phaseId": "add-pipeline-dependency-order",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "dbt-source-mapping-covers-real-shapes",
+            "score": 10,
+            "pass": true,
+            "evidence": "All schema shapes tested; all three shipped sources files (demo, soak, plain example) asserted to exact sets; var name built via raw_schema_var."
+          },
+          {
+            "dimensionId": "order-is-deterministic-and-cycle-aware",
+            "score": 10,
+            "pass": true,
+            "evidence": "Exact tuples for chain, soak cycle, independent, stems; plus 3-member cycle with a downstream dependent sorting before it, proving SCC-level topological sort."
+          },
+          {
+            "dimensionId": "domain-module-stays-pure",
+            "score": 10,
+            "pass": true,
+            "evidence": "Only stdlib/yaml/adops.domain imports, no I/O; private _synced_tables removed; purity and validate tests green; 100% branch coverage."
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "add-step-window-to-pipeline-runs",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-04T15:20:52Z",
+      "baseRef": "4de47d7015c1b56bf942a0ea4a301368edd7bfea",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/{decisions,discoveries,state}.md, horizon-32 roadmap files, phase-1 files (src/adops/domain/pipeline_dependency.py, src/adops/interface/validate_command.py, tests/unit/domain/test_pipeline_dependency.py). Amendment 1 (user choice): LOADS leaves out the Steps from the first Transform on instead of reporting them SKIPPED. Changed: src/adops/application/run_pipeline.py, tests/unit/application/test_run_pipeline.py. Adds Segment (WHOLE/LOADS/BUILDS) to run_pipeline and _build_plan, split at domain first_transform_index; LOADS results list only Steps before the split; BUILDS starts at max(split, deploy/Branch/resume start) with skipped earlier Steps PASSED_EARLIER; seen records marked only after passing WHOLE/BUILDS (an empty BUILDS too); Load Records only for Steps the segment ran.",
+      "amendments": [
+        {
+          "at": "2026-12-04T15:20:52Z",
+          "by": "execute",
+          "reason": "The contract asks LOADS to report later Steps as StepStatus.SKIPPED and to return a passing result; in ports.py SKIPPED is not in SUCCEEDED, so RunResult.succeeded/retryable/resume_from would treat every LOADS result as failed.",
+          "grounding": "src/adops/application/ports.py:250-252 SUCCEEDED and :311-313 RunResult.succeeded; user chose \"Leave them out\" when asked on 2026-12-04.",
+          "before": {
+            "changes": [
+              "With Segment.LOADS, plan only the Steps before the split point (after the usual first index). Report later Steps as not run in this segment using the existing not-run/skipped StepReport status; do not invent a new status if one exists. An empty LOADS segment returns a passing result without starting the orchestrator."
+            ]
+          },
+          "after": {
+            "changes": [
+              "With Segment.LOADS, plan only the Steps before the split point (after the usual first index). The result lists only the Steps before the split point; Steps from the split point on are left out of the LOADS result (no StepReport, no Load Record), because StepStatus.SKIPPED is outside SUCCEEDED and would make every LOADS result fail. An empty LOADS segment returns a passing result without starting the orchestrator."
+            ]
+          }
+        }
+      ],
+      "unplannedFiles": [],
+      "gateRun": "ruff (g2): pass; unit+coverage (g1, g12): pass; no-pragma (g11): pass",
+      "completedAt": "2026-12-04T15:34:12Z",
+      "gradeResult": {
+        "phaseId": "add-step-window-to-pipeline-runs",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "segment-split-is-exact",
+            "score": 10,
+            "pass": true,
+            "evidence": "Every boundary (no Transform, Transform first, Transform last, Sync after Transform) asserted by Step name and status; empty segments never start the orchestrator; WHOLE equals the default call. SKIPPED criterion graded against amendment 1."
+          },
+          {
+            "dimensionId": "segment-composes-with-deploy-and-branch",
+            "score": 10,
+            "pass": true,
+            "evidence": "Deploy start 0/1/3, UNCHANGED deploy for both segments, Branch first_changed 0/1, LOADS with Branch and with deploy after the split, and the unchanged resume refusal all asserted."
+          },
+          {
+            "dimensionId": "fingerprints-and-seen-records-follow-segments",
+            "score": 10,
+            "pass": true,
+            "evidence": "LOADS forgets all 5 Step fingerprints; seen records checked per Segment, failed BUILDS saves none, empty BUILDS still saves; Load Records only for Steps the segment ran."
+          },
+          {
+            "dimensionId": "application-layer-boundary",
+            "score": 9,
+            "pass": true,
+            "evidence": "Only run_pipeline.py and its test changed; defaulted keyword, no framework import, domain first_transform_index reused. 9: ruff format reflowed three unrelated existing tests."
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "order-run-all-by-pipeline-dependency",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-04T15:42:46Z",
+      "baseRef": "4de47d7015c1b56bf942a0ea4a301368edd7bfea",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/{decisions,discoveries,state}.md, horizon-32 roadmap files, phase-1/2 files (src/adops/domain/pipeline_dependency.py, src/adops/interface/validate_command.py, tests/unit/domain/test_pipeline_dependency.py, src/adops/application/run_pipeline.py, tests/unit/application/test_run_pipeline.py). Changed: src/adops/interface/run_command.py, tests/unit/interface/test_run_command.py, scripts/soak/setup.sh, GLOSSARY.md, docs/roadmaps/agentic-dataops/decisions.md (h8 line marked superseded), plus test fakes updated for the new segment keyword in tests/unit/interface/test_cli.py, test_backfill_command.py, test_server.py. run --all now loads every Pipeline up front (an invalid file fails before any run, naming the file), reads each dbt project once, orders by run_all_order; a loads_first group runs each member LOADS (skipped when its first Step is a Transform) then each member BUILDS, each its own run_project call/lock; segment threaded run_one -> run_project -> run_in_environment/_run_branch -> run_pipeline. Help text, pipeline_files docstring, GLOSSARY Run all + new Pipeline Dependency entry; soak load_both_once is one run --all --env stage.",
+      "unplannedFiles": [
+        "tests/unit/interface/test_cli.py",
+        "tests/unit/interface/test_backfill_command.py",
+        "tests/unit/interface/test_server.py"
+      ],
+      "completedAt": "2026-12-04T16:02:30Z",
+      "gateRun": "ruff (g2): pass; unit+coverage 100% (g1, g12): pass, 3383 passed; identifier guard (g3/g4): pass; no-pragma (g11): pass; e2e (g6) and connectors (g7) not run (Docker/CI only, untouched)",
+      "gradeResult": {
+        "phaseId": "order-run-all-by-pipeline-dependency",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "soak-first-run-passes",
+            "score": 10,
+            "pass": true,
+            "evidence": "Real CLI run --all on fresh DuckDB with shared dbt project: exit 0, exact Step order, Syncs passed-earlier in BUILDS, customer_stats rows and events_per_customer count asserted; soak setup is one run --all."
+          },
+          {
+            "dimensionId": "locks-failures-and-changed-preserved",
+            "score": 10,
+            "pass": true,
+            "evidence": "Real lock path: singletons locked once, cycle members exactly twice; LOADS failure under --changed stops before BUILDS and saves no marker; UNCHANGED upstream skipped, dependent runs; single Pipeline is one WHOLE call."
+          },
+          {
+            "dimensionId": "interface-only-wiring",
+            "score": 10,
+            "pass": true,
+            "evidence": "No YAML parsing or graph code in run_command.py; test proves a shared dbt tree is read once; help text and pipeline_files docstring updated."
+          },
+          {
+            "dimensionId": "glossary-describes-new-order",
+            "score": 10,
+            "pass": true,
+            "evidence": "Run all names dependency order with name tie-break; Pipeline Dependency entry covers cycles load-then-build and the Branch shared-Source limit; Identifier Guard passes."
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "drop-stale-pending-load-packages",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-04T16:04:00Z",
+      "baseRef": "4de47d7015c1b56bf942a0ea4a301368edd7bfea",
+      "baseDirty": true,
+      "notes": "already dirty at start (phases 1-3 of h32, uncommitted): GLOSSARY.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md scripts/soak/setup.sh src/adops/application/run_pipeline.py src/adops/interface/run_command.py src/adops/interface/validate_command.py tests/unit/application/test_run_pipeline.py tests/unit/interface/test_backfill_command.py tests/unit/interface/test_cli.py tests/unit/interface/test_run_command.py tests/unit/interface/test_server.py docs/roadmaps/agentic-dataops/horizons/horizon-32-run-correctness-soak-gaps-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-32-run-correctness-soak-gaps-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-32-run-correctness-soak-gaps-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-32-run-correctness-soak-gaps-roadmap.status.last_good.json src/adops/domain/pipeline_dependency.py tests/unit/domain/test_pipeline_dependency.py  || Changed: src/adops/infrastructure/dlt_sync.py, src/adops/application/ports.py, src/adops/application/run_pipeline.py (dirty at start; one return line changed), tests/unit/infrastructure/test_dlt_sync.py, tests/unit/application/test_run_pipeline.py (dirty; 2 tests added), tests/unit/application/fakes.py (RecordingSync.notes), tests/unit/interface/test_run_command.py (dirty; 1 CLI line test added), GLOSSARY.md (dirty; Pending Load Package entry + dlt State Folder line), docs/playbooks/promotion.md (answer 3). Change: _finish_pending_load replays a Pending Load Package only when should_replay(package tables, information_schema tables of the dataset) holds, else pipeline.abort_packages() and returns a note; SyncResult.notes carries it; run_pipeline appends it after the applied-record notes. The existing killed-run incremental test now syncs once first (a first-ever killed run into an empty Warehouse is now dropped, not replayed). Case (d) uses a pre-made data table without _dlt_ tables; dropping a _dlt_ table from a Warehouse whose dlt schema is stored makes the replay fail (recorded in discoveries.md). promotion.md:499 trial row left as written: it records what that trial did; answer 3 carries the tested behaviour. Connector (MySQL/MSSQL) and Docker e2e suites not run locally (no DSNs); CI runs them. || Compensation: revert dlt_sync.py _finish_pending_load to always replay; no data migration. Post-grade: removed one stray blank line in test_dlt_sync.py.",
+      "unplannedFiles": [
+        "tests/unit/application/fakes.py",
+        "tests/unit/interface/test_run_command.py"
+      ],
+      "completedAt": "2026-12-04T16:19:55Z",
+      "gateRun": "unit+coverage (g1,g12): pass; ruff (g2): pass; identifier guard (g3,g4): pass; uv sync --locked (g8): pass; connector suite (g7): not run locally (no MySQL/MSSQL DSNs) — CI must confirm; e2e (g6): not run, no e2e paths touched",
+      "gradeResult": {
+        "phaseId": "drop-stale-pending-load-packages",
+        "dimensionScores": [
+          {
+            "dimensionId": "replay-or-abort-matches-warehouse",
+            "score": 9,
+            "pass": true,
+            "evidence": "Cases (a)-(e) assert exact row counts on DuckDB and Postgres; not 10: (d)/(e) DuckDB only and no extract-only package test"
+          },
+          {
+            "dimensionId": "drop-note-reaches-the-user",
+            "score": 10,
+            "pass": true,
+            "evidence": "run_pipeline tests assert the note alone and after the applied-record note; a CLI result_lines test asserts the printed line (the rubric 10 bar)"
+          },
+          {
+            "dimensionId": "layering-and-public-dlt-api",
+            "score": 10,
+            "pass": true,
+            "evidence": "should_replay tested directly on all four rubric cases; no dlt import in application/domain; public dlt API only; 100% coverage"
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "treat-unstamped-folder-as-warehouse-switch",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-04T16:21:46Z",
+      "baseRef": "4de47d7015c1b56bf942a0ea4a301368edd7bfea",
+      "baseDirty": true,
+      "notes": "Already dirty at start (phases 1-4 of this horizon, uncommitted): GLOSSARY.md, docs/playbooks/promotion.md, decisions.md, discoveries.md, state.md, scripts/soak/setup.sh, application/ports.py, run_pipeline.py, dlt_sync.py, run_command.py, validate_command.py, tests (fakes, test_run_pipeline, test_dlt_sync, test_backfill_command, test_cli, test_run_command, test_server), domain/pipeline_dependency.py, tests/unit/domain/test_pipeline_dependency.py || Changed: src/adops/infrastructure/dlt_state_folder.py (ensure_warehouse_identity takes tables_absent probe, called only for an unstamped existing folder, inside the lock), src/adops/infrastructure/warehouse_schemas.py (WarehouseSchemaAdmin.none_exist), src/adops/interface/run_command.py (raw_tables_absent; Environment path passes the probe, unreachable probe -> Warehouse unreachable; Branch passes none), tests (test_dlt_state_folder, test_warehouse_schemas, test_run_command incl. DuckDB in-place switch reproduction with two Pipelines on one Source, which fails without the change), GLOSSARY Warehouse Switch, promotion.md big-bug brief status, decisions.md h26 line amended, blockers.md h26 upgrade+switch resolved, discoveries.md one line. Phase-only diff (against the dirty start): scratchpad phase5.diff. Contract note: tables_absent defaults to None rather than lambda: False (same behaviour). || Compensation: rename .adops/dlt/<env>.moved-<ts> back to <env> to restore old state; revert the phase to restore plain adoption.",
+      "unplannedFiles": [
+        "docs/roadmaps/agentic-dataops/discoveries.md"
+      ],
+      "completedAt": "2026-12-04T16:40:56Z",
+      "gradeResult": {
+        "phaseId": "treat-unstamped-folder-as-warehouse-switch",
+        "dimensionScores": [
+          {
+            "dimensionId": "probe-decides-only-for-unstamped",
+            "score": 10,
+            "pass": true,
+            "evidence": "All four branches tested plus moved folder byte-for-byte; also probe-inside-lock, corrupt stamp and missing folder never probe."
+          },
+          {
+            "dimensionId": "none-exist-checks-the-right-schema",
+            "score": 10,
+            "pass": true,
+            "evidence": "DuckDB and postgres_warehouse: all-absent, one-present, empty set and mixed-case OrderItems; unreachable raises without driver text."
+          },
+          {
+            "dimensionId": "soak-switch-reproduced-with-full-rows",
+            "score": 9,
+            "pass": true,
+            "evidence": "Reproduction asserts exit 0, per-table counts [3,5,2] and the Warehouse changed line; uses run --all with two Pipelines on one Source (dlt wipes state itself otherwise)."
+          },
+          {
+            "dimensionId": "branch-and-stage-paths-unchanged",
+            "score": 10,
+            "pass": true,
+            "evidence": "Branch and _pipeline pass no probe; new test proves an unstamped Branch folder is adopted with contents kept."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": [
+        {
+          "name": "g1 unit+coverage",
+          "pass": true
+        },
+        {
+          "name": "g2 ruff",
+          "pass": true
+        },
+        {
+          "name": "g3/g4 identifier guard",
+          "pass": true
+        },
+        {
+          "name": "g11 no pragma",
+          "pass": true
+        },
+        {
+          "name": "g6 e2e",
+          "pass": true,
+          "note": "not run: tests/e2e unchanged"
+        },
+        {
+          "name": "g7 connectors",
+          "pass": true,
+          "note": "not run: dlt_sync.py unchanged this phase"
+        }
+      ]
+    },
+    {
+      "phaseId": "test-h24-concurrency-questions-on-postgres",
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "startedAt": "2026-12-04T16:42:46Z",
+      "baseRef": "4de47d7015c1b56bf942a0ea4a301368edd7bfea",
+      "baseDirty": true,
+      "notes": "Already dirty at start: phases 1-5 of horizon 32 (uncommitted), incl. GLOSSARY.md, docs/playbooks/promotion.md, blockers.md, dlt_sync.py, test_dlt_sync.py. This phase: NEW tests/unit/infrastructure/test_parallel_runs_postgres.py (5 tests, spawn subprocesses, Barriers/Events, overlap asserted); src/adops/infrastructure/dlt_sync.py (two fixes, each from a failing test: _run/_load_after_schema_race retry a load that lost the first-creation race, up to 5 attempts, via dlt retry_schema_update; Postgres destination replace_strategy=insert-from-staging so a full refresh is atomic); tests/unit/infrastructure/test_dlt_sync.py (retry branch tests, destination params test updated); docs/playbooks/promotion.md (answers 1, 7, 8, soak-row Not tried clause, lock section paragraph); GLOSSARY.md (Pipeline Lock, dbt Lock, Warehouse lock); blockers.md (:76, :83 resolved, :82 note); discoveries.md (2 lines). Test results: Q1 failed before fix (pg_namespace duplicate), Q2 full refresh read 0 rows before fix, incremental passed; Q3 passed with no change.",
+      "unplannedFiles": [
+        "src/adops/infrastructure/dlt_sync.py",
+        "tests/unit/infrastructure/test_dlt_sync.py",
+        "docs/roadmaps/agentic-dataops/discoveries.md"
+      ]
+    }
+  ],
+  "roadmapTask": "Fix the run-correctness gaps the soak left behind: run --all orders Pipelines by cross-Pipeline Transform dependencies; upgrade + Warehouse switch and a pending dlt package across a release switch no longer break the first Sync; settle the open h24 concurrency questions"
+}

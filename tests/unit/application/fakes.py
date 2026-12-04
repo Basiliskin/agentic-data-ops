@@ -165,6 +165,7 @@ class RecordingSync:
     calls: list[tuple[str, str]] = field(default_factory=list)
     connections: list[ResolvedWarehouse] = field(default_factory=list)
     nullable: list[tuple[str, str, tuple[str, ...]]] = field(default_factory=list)
+    notes: tuple[str, ...] = ()
 
     def preflight(self, step: SyncStep, source: ResolvedConnection) -> Mapping[str, SourceFacts]:
         self.calls.append(("preflight", step.name))
@@ -191,6 +192,7 @@ class RecordingSync:
         return SyncResult(
             rows_loaded={name: fact.warehouse_rows_after for name, fact in facts.items()},
             load_facts=facts,
+            notes=self.notes,
         )
 
     def make_columns_nullable(

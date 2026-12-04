@@ -1,6 +1,6 @@
 import re
 import shutil
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,6 +16,7 @@ from adops.domain.branch_environment import BRANCH_PREFIX, STAGE
 from adops.infrastructure.dlt_state_folder import ensure_warehouse_identity
 from adops.infrastructure.dlt_sync import (
     DEFAULT_LAYOUT,
+    NAMING,
     local_state_dir,
     warehouse_client,
     warehouse_destination,
@@ -85,6 +86,38 @@ class WarehouseSchemaAdmin:
 
     def drop(self, warehouse: ResolvedWarehouse, schema: str) -> None:
         self._in_warehouse(warehouse, lambda client: _drop_schema(client, schema))
+
+    def none_exist(
+        self, warehouse: ResolvedWarehouse, tables: Collection[tuple[str, str]]
+    ) -> bool:
+        """True when the Warehouse has none of the (Source, table) raw tables; False for none.
+
+        Table names are compared as dlt loads them (snake_case).
+        """
+        if not tables:
+            return False
+        wanted = {
+            (DEFAULT_LAYOUT.raw(source), NAMING.normalize_table_identifier(table))
+            for source, table in tables
+        }
+        schemas = sorted({schema for schema, _ in wanted})
+        try:
+            with scratch_client(
+                "adops_table_probe",
+                warehouse_destination(self._warehouse_kind, warehouse, self._project),
+                DEFAULT_LAYOUT.adops,
+                environment="probe",
+            ) as client:
+                rows = client.execute_sql(
+                    "SELECT table_schema, table_name FROM information_schema.tables "
+                    f"WHERE table_schema IN ({', '.join(['%s'] * len(schemas))})",
+                    *schemas,
+                )
+                return wanted.isdisjoint((schema, name) for schema, name in rows)
+        except Exception:
+            pass
+        # Driver text can hold the DSN or the file path, so none is kept.
+        raise WarehouseUnreachable()
 
     def _in_warehouse[T](
         self, warehouse: ResolvedWarehouse, work: Callable[[SqlClientBase[Any]], T]

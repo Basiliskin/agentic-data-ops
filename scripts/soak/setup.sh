@@ -176,17 +176,13 @@ adops_in_server() {
   compose --profile server run --rm --no-deps -T dagster_daemon adops "$@" --project /project/current
 }
 
-# Both Transform Steps build every model of the shared dbt project, so neither passes until both
-# Syncs have loaded once. The first events_sync loads raw_shop.events, then fails its Transform.
 load_both_once() {
   local query loaded
   query="SELECT to_regclass('analytics.events') IS NOT NULL"
   query+=" AND to_regclass('analytics.customer_stats') IS NOT NULL"
   loaded=$(compose exec -T warehouse psql -tA -U warehouse -d warehouse_stage -c "$query")
   [[ "$loaded" == t ]] && return 0
-  adops_in_server run events_sync --env stage || say "first events_sync Transform failed as expected"
-  adops_in_server run shop_sync --env stage
-  adops_in_server run events_sync --env stage
+  adops_in_server run --all --env stage
 }
 
 start_server() {

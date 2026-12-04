@@ -18,22 +18,34 @@ def _utc_now() -> datetime:
 
 
 def ensure_warehouse_identity(
-    state_dir: Path, identity: str, now: Callable[[], datetime] = _utc_now
+    state_dir: Path,
+    identity: str,
+    now: Callable[[], datetime] = _utc_now,
+    *,
+    tables_absent: Callable[[], bool] | None = None,
 ) -> Path | None:
     """Make `state_dir` a dlt State Folder of the Warehouse with `identity`.
 
     A folder stamped for another Warehouse is renamed aside, kept, and its path returned;
-    a fresh folder takes its place. An unstamped folder is adopted as it is.
+    a fresh folder takes its place. An unstamped folder (made before stamps existed) is moved
+    aside the same way when `tables_absent` says the Warehouse has none of its tables, and is
+    adopted as it is otherwise or without a `tables_absent`.
     """
     state_dir.parent.mkdir(parents=True, exist_ok=True)
     with _folder_lock(state_dir):
         recorded = _recorded_identity(state_dir)
         if recorded == identity:
             return None
-        moved = None if recorded is None else _move_aside(state_dir, now())
+        moved = None
+        if recorded is not None or _unloaded(state_dir, tables_absent):
+            moved = _move_aside(state_dir, now())
         state_dir.mkdir(exist_ok=True)
         _stamp(state_dir, identity)
         return moved
+
+
+def _unloaded(state_dir: Path, tables_absent: Callable[[], bool] | None) -> bool:
+    return tables_absent is not None and state_dir.is_dir() and tables_absent()
 
 
 @contextmanager

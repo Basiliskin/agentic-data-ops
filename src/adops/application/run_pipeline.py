@@ -2,6 +2,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
+from enum import StrEnum
 from typing import assert_never
 from uuid import uuid4
 
@@ -77,6 +78,7 @@ from adops.domain.loader import (
     load_project_settings,
 )
 from adops.domain.pipeline import Pipeline, Step, SyncStep, SyncTable
+from adops.domain.pipeline_dependency import first_transform_index
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.reverse_sync_diff import Diff, compute_diff, preview_sample, writes_allowed
 from adops.domain.schema_snapshot import (
@@ -92,6 +94,18 @@ URL_PATTERN = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
 SNAPSHOT_STORE = "schema snapshot store"
 CRASHED = TransformResult(tests=(), crashed=True, failed_models=())
 _RECORD_HINT = " — add an accepted-change record for {table} to the PR"
+
+
+class Segment(StrEnum):
+    """The part of a Pipeline one run covers, split at its first Transform Step.
+
+    LOADS is every Step before that Transform (the whole Pipeline when it has none); BUILDS is
+    the Transform and every Step after it.
+    """
+
+    WHOLE = "whole"
+    LOADS = "loads"
+    BUILDS = "builds"
 
 
 class StepError(Exception):
@@ -340,7 +354,9 @@ class PlannedStep:
             for found in accepted.values()
             for record_id in found.record_ids
         )
-        return StepOutcome(tuple(checks), dict(result.rows_loaded), notes=applied)
+        return StepOutcome(
+            tuple(checks), dict(result.rows_loaded), notes=(*applied, *result.notes)
+        )
 
     def _accept_breaking(self, shapes: Mapping[str, TableShape]) -> dict[str, AcceptedChanges]:
         """The changes records accept, per table; raises if any change is still breaking."""
@@ -625,6 +641,7 @@ def run_pipeline(
     load_history: LoadHistory | None = None,
     telemetry: RunTelemetry | None = None,
     resume_from: str | None = None,
+    segment: Segment = Segment.WHOLE,
 ) -> RunResult:
     """Run a Pipeline; a Branch run uses stage's settings under the Branch Environment's name.
 
@@ -634,6 +651,8 @@ def run_pipeline(
     A stage or prod run given a `load_history` records a Load Record for every Step it ran,
     and hands the same records to `telemetry`. A run given `resume_from` starts at that Step,
     reporting every earlier one as passed in an earlier try; an unknown name starts at Step 1.
+    A LOADS `segment` runs and reports only the Steps before the first Transform; a BUILDS one
+    starts no earlier than that Transform, reporting the Steps it skips as passed earlier.
     """
     if branch is not None and deploy is not None:
         raise ValueError("a run is either a Branch run or a deploy run, not both")
@@ -656,11 +675,22 @@ def run_pipeline(
     not_rerun = (
         _unchanged if deploy is not None else _deferred if branch is not None else _passed_earlier
     )
+    end = _segment_end(pipeline, segment)
     if first is None:
-        return RunResult(pipeline.name, environment_name, not_rerun(pipeline.steps))
+        return RunResult(pipeline.name, environment_name, not_rerun(pipeline.steps[:end]))
+    start = _segment_start(pipeline, segment, first)
+    earlier = not_rerun(pipeline.steps[: min(first, end)]) + _passed_earlier(
+        pipeline.steps[first:start]
+    )
     pipeline_records = (
         () if environment_name == DEV else [r for r in records if r.pipeline == pipeline.name]
     )
+    seen_store = deploy.store if deploy is not None and segment is not Segment.LOADS else None
+    record_ids = [r.id for r in pipeline_records]
+    if start >= end:
+        return _marking_seen(
+            RunResult(pipeline.name, environment_name, earlier), seen_store, record_ids
+        )
     plan = _build_plan(
         pipeline,
         environment_name,
@@ -670,8 +700,9 @@ def run_pipeline(
         clock,
         transform,
         reverse_sync,
-        first,
+        start,
         pipeline_records,
+        segment,
     )
     if fingerprinting is not None and saves_stage_fingerprint(environment_name):
         plan = _saving_fingerprints(plan, pipeline, fingerprinting)
@@ -680,11 +711,11 @@ def run_pipeline(
     if history is not None:
         plan = _timed(plan, clock, times)
     executed = (orchestrator or InOrderOrchestrator()).execute(plan, sync)
-    result = RunResult(
-        executed.pipeline, executed.environment, not_rerun(pipeline.steps[:first]) + executed.steps
+    result = _marking_seen(
+        RunResult(executed.pipeline, executed.environment, earlier + executed.steps),
+        seen_store,
+        record_ids,
     )
-    if deploy is not None and result.succeeded:
-        result = _saving_seen_records(result, deploy.store, [r.id for r in pipeline_records])
     if history is not None:
         return _recording_loads(result, pipeline, history, telemetry, times)
     return result
@@ -760,6 +791,14 @@ def load_records(
         else:
             records.append(base)
     return tuple(records)
+
+
+def _marking_seen(
+    result: RunResult, store: DeployStateStore | None, record_ids: Sequence[str]
+) -> RunResult:
+    if store is None or not result.succeeded:
+        return result
+    return _saving_seen_records(result, store, record_ids)
 
 
 def _saving_seen_records(
@@ -849,6 +888,18 @@ def _passed_earlier(steps: Sequence[Step]) -> tuple[StepReport, ...]:
     return tuple(StepReport(step.name, StepStatus.PASSED_EARLIER) for step in steps)
 
 
+def _segment_start(pipeline: Pipeline, segment: Segment, first: int) -> int:
+    if segment is not Segment.BUILDS:
+        return first
+    split = first_transform_index(pipeline)
+    return len(pipeline.steps) if split is None else max(first, split)
+
+
+def _segment_end(pipeline: Pipeline, segment: Segment) -> int:
+    split = first_transform_index(pipeline) if segment is Segment.LOADS else None
+    return len(pipeline.steps) if split is None else split
+
+
 def _resume_index(pipeline: Pipeline, resume_from: str | None) -> int:
     names = [step.name for step in pipeline.steps]
     return names.index(resume_from) if resume_from in names else 0
@@ -890,8 +941,9 @@ def _build_plan(
     reverse_sync: ReverseSync | None,
     first: int = 0,
     records: Sequence[AcceptedChangeRecord] = (),
+    segment: Segment = Segment.WHOLE,
 ) -> RunPlan:
-    running = pipeline.steps[first:]
+    running = pipeline.steps[first : _segment_end(pipeline, segment)]
     sources = [environment.sources[step.source] for step in running if isinstance(step, SyncStep)]
     targets = [
         environment.targets[step.target] for step in running if isinstance(step, ReverseSyncStep)

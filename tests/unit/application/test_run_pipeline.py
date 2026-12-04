@@ -80,6 +80,7 @@ from adops.application.run_pipeline import (
     PlannedTransformStep,
     ReverseSyncTargetUnreachableError,
     ReverseSyncWriteFailedError,
+    Segment,
     SourceUnreachableError,
     StepError,
     StepFingerprinting,
@@ -1286,8 +1287,10 @@ def test_the_engine_reads_from_the_selected_environments_own_warehouse_and_targe
     assert stage_warehouse == ResolvedConnection(
         "warehouse-stage.internal", 5432, "warehouse_stage", "adops", STAGE_WAREHOUSE_PASSWORD
     )
-    assert dev_target == stage_target == ResolvedConnection(
-        "crm.internal", 5440, "crm", "crm_writer", TARGET_PASSWORD
+    assert (
+        dev_target
+        == stage_target
+        == ResolvedConnection("crm.internal", 5440, "crm", "crm_writer", TARGET_PASSWORD)
     )
     assert stage.applied[0][1] == stage_target
 
@@ -1783,8 +1786,7 @@ def test_a_branch_run_without_a_stage_environment_is_rejected_by_name():
         run_branch(store_matching(files, build="old"), files, settings=NO_STAGE_SETTINGS)
 
     assert raised.value.problems == (
-        "environments.stage: a Branch run needs a stage Environment in adops.yaml, "
-        "and none is set",
+        "environments.stage: a Branch run needs a stage Environment in adops.yaml, and none is set",
     )
 
 
@@ -1865,8 +1867,10 @@ def test_a_fingerprint_store_failure_fails_the_step_without_its_text():
     assert result.steps[0].error == "Step customers: step fingerprint store: RuntimeError"
 
 
-PROD_SETTINGS = BRANCH_SETTINGS + "  prod:\n" + BRANCH_SETTINGS.split("  stage:\n")[1].replace(
-    "stage.duckdb", "prod.duckdb"
+PROD_SETTINGS = (
+    BRANCH_SETTINGS
+    + "  prod:\n"
+    + BRANCH_SETTINGS.split("  stage:\n")[1].replace("stage.duckdb", "prod.duckdb")
 )
 
 
@@ -2286,6 +2290,34 @@ def test_a_record_covering_the_change_lets_the_step_sync_and_saves_its_id_with_t
     assert store.shapes[("shop", "shop", "order_items")] == TableShape({"id": "integer"})
     assert result.steps[1].notes == ("Applied accepted-change record r1 in stage",)
     assert result.steps[0].notes == ()
+
+
+DROPPED_NOTE = (
+    "Dropped an unfinished load for order_items: its tables are not in this Warehouse; "
+    "the rows will be read again"
+)
+
+
+def test_a_note_from_the_sync_reaches_the_step_report():
+    sync = RecordingSync(notes=(DROPPED_NOTE,))
+
+    result = run_with_records(sync, baseline_store(), [])
+
+    assert result.succeeded
+    assert result.steps[1].notes == (DROPPED_NOTE,)
+
+
+def test_a_sync_note_is_reported_after_the_applied_records():
+    sync = RecordingSync(source_facts={"order_items": ORDER_ID_DROPPED}, notes=(DROPPED_NOTE,))
+
+    records = [record("r1", "order_items", "order_id dropped")]
+
+    result = run_with_records(sync, baseline_store(), records)
+
+    assert result.steps[1].notes == (
+        "Applied accepted-change record r1 in stage",
+        DROPPED_NOTE,
+    )
 
 
 def test_covered_dropped_columns_are_made_nullable_before_the_sync_and_retypes_are_not():
@@ -3191,3 +3223,324 @@ P, F, S, E = StepStatus.PASSED, StepStatus.FAILED, StepStatus.SKIPPED, StepStatu
 )
 def test_resume_from_picks_the_failed_step_and_never_moves_back(result, previous, expected):
     assert result.resume_from(previous) == expected
+
+
+SEGMENT_PIPELINE = """
+name: shop
+steps:
+  - name: customers
+    source: shop
+    tables:
+      - {name: customers, mode: full_refresh, primary_key: id}
+  - name: orders
+    source: shop
+    tables:
+      - {name: orders, mode: full_refresh, primary_key: id}
+  - {name: build, type: transform, project: dbt}
+  - type: reverse_sync
+    name: push_stats
+    model: customer_stats
+    target: crm
+    target_table: customer_stats
+    key: customer_id
+    mapping:
+      order_count: orders
+  - name: products
+    source: shop
+    tables:
+      - {name: products, mode: full_refresh, primary_key: sku}
+"""
+LOADS_NAMES = ["customers", "orders"]
+BUILDS_NAMES = ["build", "push_stats", "products"]
+SYNCS_ONLY = SEGMENT_PIPELINE.split("  - {name: build")[0]
+TRANSFORM_FIRST = """
+name: shop
+steps:
+  - {name: build, type: transform, project: dbt}
+  - name: products
+    source: shop
+    tables:
+      - {name: products, mode: full_refresh, primary_key: sku}
+"""
+TRANSFORM_LAST = SYNCS_ONLY + "  - {name: build, type: transform, project: dbt}\n"
+
+
+@dataclass
+class SegmentRun:
+    sync: RecordingSync = field(default_factory=RecordingSync)
+    orchestrator: CountingOrchestrator = field(default_factory=CountingOrchestrator)
+    transform: FakeTransform = field(default_factory=FakeTransform)
+
+    def __call__(
+        self,
+        segment: Segment,
+        pipeline: str = SEGMENT_PIPELINE,
+        environment: str = STAGE,
+        **options,
+    ) -> RunResult:
+        return run_pipeline(
+            pipeline,
+            PROD_SETTINGS,
+            environment,
+            BRANCH_ENV,
+            self.sync,
+            FakeSnapshotStore(),
+            FixedClock(),
+            self.orchestrator,
+            self.transform,
+            FakeReverseSync(),
+            segment=segment,
+            **options,
+        )
+
+    @property
+    def planned(self) -> list[list[str]]:
+        return [[task.name for task in plan.steps] for plan in self.orchestrator.plans]
+
+
+def segment_fingerprints(files: ProjectFiles) -> dict[str, str]:
+    return dict(current_fingerprints(load_pipeline(SEGMENT_PIPELINE).steps, files))
+
+
+def test_a_loads_segment_runs_and_reports_only_the_syncs_before_the_first_transform():
+    run = SegmentRun()
+
+    result = run(Segment.LOADS)
+
+    assert run.planned == [LOADS_NAMES]
+    assert run.sync.calls == [("preflight", "customers"), ("sync", "customers")] + [
+        ("preflight", "orders"),
+        ("sync", "orders"),
+    ]
+    assert run.transform.calls == []
+    assert statuses(result) == [(name, StepStatus.PASSED) for name in LOADS_NAMES]
+    assert result.succeeded
+
+
+def test_a_builds_segment_reports_earlier_syncs_passed_earlier_and_runs_every_later_step():
+    run = SegmentRun()
+
+    result = run(Segment.BUILDS)
+
+    assert run.planned == [BUILDS_NAMES]
+    assert run.sync.calls == [("preflight", "products"), ("sync", "products")]
+    assert [name for name, _ in run.transform.calls] == ["build"]
+    assert statuses(result) == [(name, StepStatus.PASSED_EARLIER) for name in LOADS_NAMES] + [
+        (name, StepStatus.PASSED) for name in BUILDS_NAMES
+    ]
+    assert result.succeeded
+
+
+def test_the_whole_segment_is_the_default_and_runs_every_step():
+    default, whole = SegmentRun(), SegmentRun()
+
+    result = whole(Segment.WHOLE)
+    default_result = run_pipeline(
+        SEGMENT_PIPELINE,
+        PROD_SETTINGS,
+        STAGE,
+        BRANCH_ENV,
+        default.sync,
+        FakeSnapshotStore(),
+        FixedClock(),
+        default.orchestrator,
+        default.transform,
+        FakeReverseSync(),
+    )
+
+    assert whole.planned == default.planned == [LOADS_NAMES + BUILDS_NAMES]
+    assert statuses(result) == statuses(default_result)
+    assert [status for _, status in statuses(result)] == [StepStatus.PASSED] * 5
+
+
+@pytest.mark.parametrize(
+    ("pipeline", "segment", "planned", "expected"),
+    [
+        (SYNCS_ONLY, Segment.LOADS, [LOADS_NAMES], [("customers", P), ("orders", P)]),
+        (SYNCS_ONLY, Segment.BUILDS, [], [("customers", E), ("orders", E)]),
+        (TRANSFORM_FIRST, Segment.LOADS, [], []),
+        (TRANSFORM_FIRST, Segment.BUILDS, [["build", "products"]], [("build", P), ("products", P)]),
+        (TRANSFORM_LAST, Segment.LOADS, [LOADS_NAMES], [("customers", P), ("orders", P)]),
+        (
+            TRANSFORM_LAST,
+            Segment.BUILDS,
+            [["build"]],
+            [("customers", E), ("orders", E), ("build", P)],
+        ),
+    ],
+    ids=[
+        "no transform: loads is whole",
+        "no transform: builds is empty",
+        "transform first: loads is empty",
+        "transform first: builds is whole",
+        "transform last: loads",
+        "transform last: builds",
+    ],
+)
+def test_segments_split_exactly_at_the_first_transform(pipeline, segment, planned, expected):
+    run = SegmentRun()
+
+    result = run(segment, pipeline)
+
+    assert run.planned == planned
+    assert statuses(result) == expected
+    assert result.succeeded
+
+
+@pytest.mark.parametrize(
+    ("start", "expected"),
+    [
+        (0, [("customers", E), ("orders", E)]),
+        (1, [("customers", StepStatus.UNCHANGED), ("orders", E)]),
+    ],
+)
+def test_a_builds_deploy_starting_before_the_transform_starts_at_the_transform(start, expected):
+    run = SegmentRun()
+
+    result = run(Segment.BUILDS, deploy=DeployRun(start, FakeDeployStateStore()))
+
+    assert run.planned == [BUILDS_NAMES]
+    assert statuses(result) == expected + [(name, P) for name in BUILDS_NAMES]
+
+
+def test_a_builds_deploy_starting_after_the_transform_starts_at_the_deploys_step():
+    run = SegmentRun()
+
+    result = run(Segment.BUILDS, deploy=DeployRun(3, FakeDeployStateStore()))
+
+    assert run.planned == [["push_stats", "products"]]
+    assert run.transform.calls == []
+    assert statuses(result) == [
+        (name, StepStatus.UNCHANGED) for name in [*LOADS_NAMES, "build"]
+    ] + [("push_stats", P), ("products", P)]
+
+
+@pytest.mark.parametrize(
+    ("segment", "names"),
+    [(Segment.LOADS, LOADS_NAMES), (Segment.BUILDS, LOADS_NAMES + BUILDS_NAMES)],
+)
+def test_an_unchanged_deploy_runs_no_segment(segment, names):
+    run, store = SegmentRun(), FakeDeployStateStore()
+
+    result = run(segment, deploy=DeployRun(None, store), records=(shop_record("r1"),))
+
+    assert run.planned == [] and run.sync.calls == []
+    assert statuses(result) == [(name, StepStatus.UNCHANGED) for name in names]
+    assert result.succeeded
+    assert store.seen_saves == []
+
+
+def test_a_loads_deploy_starting_after_the_transform_runs_nothing():
+    run, store = SegmentRun(), FakeDeployStateStore()
+
+    result = run(Segment.LOADS, deploy=DeployRun(3, store), records=(shop_record("r1"),))
+
+    assert run.planned == []
+    assert statuses(result) == [(name, StepStatus.UNCHANGED) for name in LOADS_NAMES]
+    assert result.succeeded
+    assert store.seen_saves == []
+
+
+@pytest.mark.parametrize(
+    ("first_changed", "expected"),
+    [
+        (0, [("customers", E), ("orders", E)]),
+        (1, [("customers", StepStatus.DEFERRED), ("orders", E)]),
+    ],
+)
+def test_a_builds_branch_run_changed_before_the_transform_starts_at_it(first_changed, expected):
+    run = SegmentRun()
+
+    result = run(Segment.BUILDS, environment=BRANCH, branch=BranchRun(BRANCH, {}, first_changed))
+
+    assert run.planned == [BUILDS_NAMES]
+    assert statuses(result) == expected + [(name, P) for name in BUILDS_NAMES]
+
+
+def test_a_loads_branch_run_defers_unchanged_syncs_and_runs_the_changed_ones():
+    run = SegmentRun()
+
+    result = run(Segment.LOADS, environment=BRANCH, branch=BranchRun(BRANCH, {}, 1))
+
+    assert run.planned == [["orders"]]
+    assert statuses(result) == [("customers", StepStatus.DEFERRED), ("orders", P)]
+
+
+def test_a_segment_does_not_let_a_deploy_run_resume():
+    with pytest.raises(ValueError, match="can resume"):
+        SegmentRun()(
+            Segment.BUILDS, deploy=DeployRun(0, FakeDeployStateStore()), resume_from="build"
+        )
+
+
+def test_a_loads_segment_forgets_the_fingerprints_of_every_later_step():
+    files = dbt_files()
+    store = FakeFingerprintStore({"shop": segment_fingerprints(files)})
+
+    SegmentRun()(
+        Segment.LOADS,
+        deploy=DeployRun(0, FakeDeployStateStore()),
+        fingerprinting=StepFingerprinting(store, files),
+    )
+
+    assert store.calls[0] == ("forget", *LOADS_NAMES, *BUILDS_NAMES)
+    assert set(store.load("shop")) == set(LOADS_NAMES)
+
+
+def test_a_builds_segment_saves_the_fingerprints_of_the_steps_it_ran():
+    files = dbt_files()
+    store = FakeFingerprintStore({"shop": segment_fingerprints(files)})
+
+    SegmentRun()(Segment.BUILDS, fingerprinting=StepFingerprinting(store, files))
+
+    assert store.saves == [("shop", name) for name in BUILDS_NAMES]
+    assert store.load("shop") == segment_fingerprints(files)
+
+
+def test_records_are_marked_seen_only_after_a_passing_builds_or_whole_deploy():
+    seen: dict[Segment, list[tuple[str, tuple[str, ...]]]] = {}
+    for segment in Segment:
+        store = FakeDeployStateStore()
+        SegmentRun()(segment, deploy=DeployRun(0, store), records=(shop_record("r1"),))
+        seen[segment] = store.seen_saves
+
+    assert seen == {
+        Segment.WHOLE: [("shop", ("r1",))],
+        Segment.LOADS: [],
+        Segment.BUILDS: [("shop", ("r1",))],
+    }
+
+
+def test_a_failed_builds_deploy_marks_no_record_seen():
+    store = FakeDeployStateStore()
+    run = SegmentRun(
+        transform=FakeTransform(transform_result(dbt_test("unique_id", status="fail")))
+    )
+
+    result = run(Segment.BUILDS, deploy=DeployRun(0, store), records=(shop_record("r1"),))
+
+    assert not result.succeeded
+    assert store.seen_saves == []
+
+
+def test_an_empty_builds_deploy_still_marks_its_records_seen():
+    store = FakeDeployStateStore()
+
+    result = SegmentRun()(
+        Segment.BUILDS, SYNCS_ONLY, deploy=DeployRun(0, store), records=(shop_record("r1"),)
+    )
+
+    assert result.succeeded
+    assert store.seen_saves == [("shop", ("r1",))]
+
+
+@pytest.mark.parametrize(
+    ("segment", "steps"),
+    [(Segment.LOADS, ["customers", "orders"]), (Segment.BUILDS, BUILDS_NAMES)],
+)
+def test_a_segment_writes_load_records_only_for_the_steps_it_ran(segment, steps):
+    history = FakeLoadHistory()
+
+    SegmentRun()(segment, load_history=history)
+
+    assert [record.step for record in history.records] == steps

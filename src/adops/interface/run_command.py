@@ -37,6 +37,7 @@ from adops.application.ports import (
 )
 from adops.application.run_pipeline import (
     DeployRun,
+    Segment,
     StepFingerprinting,
     WarehouseUnreachableError,
     current_fingerprints,
@@ -72,6 +73,14 @@ from adops.domain.environment import Environment
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_pipeline, load_project_settings
 from adops.domain.pipeline import Pipeline
+from adops.domain.pipeline_dependency import (
+    RunGroup,
+    SourceTable,
+    dbt_source_reads,
+    first_transform_index,
+    run_all_order,
+    synced_tables,
+)
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.reverse_sync_diff import Diff
 from adops.domain.run_log import is_plain_name
@@ -95,6 +104,7 @@ from adops.infrastructure.warehouse_lock import (
     warehouse_lock,
     warehouse_lock_file,
 )
+from adops.infrastructure.warehouse_schemas import WarehouseSchemaAdmin
 from adops.interface import project_secrets
 from adops.interface.project_pin import warn_about_pin
 
@@ -323,7 +333,11 @@ def run(
     ] = None,
     run_all: Annotated[
         bool,
-        typer.Option("--all", help="Run every Pipeline in name order; stop at the first failure."),
+        typer.Option(
+            "--all",
+            help="Run every Pipeline after the Pipelines whose tables its Transform reads "
+            "(name order breaks ties); stop at the first failure.",
+        ),
     ] = False,
     env: Annotated[
         str | None, typer.Option("--env", help="Environment from adops.yaml [default: dev].")
@@ -367,19 +381,62 @@ def run(
             raise typer.BadParameter(
                 "cannot be combined with a Pipeline name", param_hint="'--all'"
             )
-        names = [path.stem for path in pipeline_files(root)]
-        if not names:
+        pipelines = _pipelines_by_stem(root)
+        if not pipelines:
             fail(f"No Pipelines in {PIPELINES_DIR}/")
+        for group in run_all_order(pipelines, _dbt_reads(root, pipelines)):
+            _run_group(root, group, pipelines, env or "dev", branch, changed)
     elif pipeline is None:
         raise typer.BadParameter(
             "give a Pipeline name, or --all to run every Pipeline", param_hint="'PIPELINE'"
         )
     else:
-        names = [pipeline]
-    for name in names:
-        run_one(root, name, env or "dev", branch, changed)
+        run_one(root, pipeline, env or "dev", branch, changed)
     if changed and env is not None:
         _save_settings_marker_or_fail(root, env)
+
+
+def _pipelines_by_stem(project: Path) -> dict[str, Pipeline]:
+    return {path.stem: _load_pipeline_file(project, path) for path in pipeline_files(project)}
+
+
+def _load_pipeline_file(project: Path, path: Path) -> Pipeline:
+    relative = _relative(project, path)
+    try:
+        return load_pipeline(_read(project, Path(relative)))
+    except PipelineValidationError as error:
+        fail(*(f"{relative}: {problem}" for problem in error.problems))
+
+
+def _dbt_reads(project: Path, pipelines: Mapping[str, Pipeline]) -> dict[str, set[SourceTable]]:
+    files = build_project_files(project)
+    dbt_projects = {
+        step.project
+        for pipeline in pipelines.values()
+        for step in pipeline.steps
+        if isinstance(step, TransformStep)
+    }
+    return {name: dbt_source_reads(files.read_tree(name)) for name in sorted(dbt_projects)}
+
+
+def _run_group(
+    project: Path,
+    group: RunGroup,
+    pipelines: Mapping[str, Pipeline],
+    env: str,
+    branch: str | None,
+    changed: bool,
+) -> None:
+    """A cycle loads every member before any member builds, each part its own locked run."""
+    if not group.loads_first:
+        for stem in group.stems:
+            run_one(project, stem, env, branch, changed)
+        return
+    for stem in group.stems:
+        if first_transform_index(pipelines[stem]) != 0:
+            run_one(project, stem, env, branch, changed, segment=Segment.LOADS)
+    for stem in group.stems:
+        run_one(project, stem, env, branch, changed, segment=Segment.BUILDS)
 
 
 def _refuse_changed_misuse(
@@ -427,7 +484,7 @@ def save_settings_marker(
 
 
 def pipeline_files(project: Path) -> list[Path]:
-    """pipelines/*.yaml in name order: the order `adops run --all` and the Server both use."""
+    """pipelines/*.yaml in name order."""
     return sorted((project / PIPELINES_DIR).glob("*.yaml"))
 
 
@@ -469,9 +526,12 @@ def run_one(
     changed: bool,
     *,
     rewind: CursorRewind | None = None,
+    segment: Segment = Segment.WHOLE,
 ) -> None:
     try:
-        result = run_project(project, pipeline, env, branch, changed=changed, rewind=rewind)
+        result = run_project(
+            project, pipeline, env, branch, changed=changed, rewind=rewind, segment=segment
+        )
     except RUN_ERRORS as error:
         fail(*error_lines(error))
     except Exception as error:
@@ -494,6 +554,7 @@ def run_project(
     rewind: CursorRewind | None = None,
     assistant_run: bool = False,
     run_log_written: Callable[[str], None] = lambda _: None,
+    segment: Segment = Segment.WHOLE,
 ) -> RunResult:
     """Run a Pipeline, waiting up to `lock_timeout` seconds for its Warehouse lock.
 
@@ -504,6 +565,7 @@ def run_project(
     telemetry when the Project sets an OTLP endpoint. An `assistant_run` sees only its own
     Environment's Secret References: stage's for a Branch, otherwise the run's Environment.
     `run_log_written` gets the name of the Run Log the run wrote, if it wrote one.
+    A `segment` other than WHOLE runs only the Steps before, or from, the first Transform.
     """
     telemetry = None if branch is not None else build_otel_export(project_env(project), environment)
     try:
@@ -518,6 +580,7 @@ def run_project(
             rewind,
             assistant_run,
             run_log_written,
+            segment,
         )
     except Exception:
         _shut_down(telemetry)
@@ -537,6 +600,7 @@ def _run_and_log(
     rewind: CursorRewind | None,
     assistant_run: bool,
     run_log_written: Callable[[str], None],
+    segment: Segment,
 ) -> RunResult:
     try:
         result = _run_project(
@@ -549,6 +613,7 @@ def _run_and_log(
             telemetry,
             rewind,
             assistant_run,
+            segment,
         )
     except RUN_ERRORS as error:
         # A Run Log problem never changes the run's outcome.
@@ -580,6 +645,7 @@ def _run_project(
     telemetry: RunTelemetry | None,
     rewind: CursorRewind | None,
     assistant_run: bool,
+    segment: Segment,
 ) -> RunResult:
     own_environment = (environment if branch is None else STAGE) if assistant_run else None
     environ = {**os.environ, **_dagster_environ(project)}
@@ -595,6 +661,7 @@ def _run_project(
                 telemetry=telemetry,
                 rewind=rewind,
                 assistant_run=assistant_run,
+                segment=segment,
             )
         settings_text, pipeline_text = read_project_files(project, pipeline)
         return _run_branch(
@@ -606,6 +673,7 @@ def _run_project(
             _own_env(project, own_environment, project_env(project)),
             lock_timeout,
             assistant_run=assistant_run,
+            segment=segment,
         )
 
 
@@ -703,6 +771,7 @@ def run_in_environment(
     resume_from: str | None = None,
     rewind: CursorRewind | None = None,
     assistant_run: bool = False,
+    segment: Segment = Segment.WHOLE,
 ) -> RunResult:
     """Run a Pipeline in a named Environment, holding its Warehouse lock for the whole run.
 
@@ -710,7 +779,8 @@ def run_in_environment(
     fingerprints and Deploy State. The Project files and .env are read at call time.
     `telemetry` gets the Load Records the run writes. `resume_from` starts at that Step.
     `rewind` reloads one Incremental table from its start. An `assistant_run` sees only the
-    Environment's own Secret References.
+    Environment's own Secret References. `segment` picks the Steps before, or from, the first
+    Transform.
     """
     settings_text, pipeline_text = read_project_files(project, pipeline)
     settings = load_project_settings(settings_text)
@@ -722,7 +792,16 @@ def run_in_environment(
     warehouse = resolve_environment_warehouse(chosen, env)
 
     def run() -> RunResult:
-        check_state_folder(project, environment, chosen)
+        loaded_by = load_pipeline(pipeline_text)
+        try:
+            check_state_folder(
+                project,
+                environment,
+                chosen,
+                tables_absent=raw_tables_absent(project, chosen, warehouse, loaded_by),
+            )
+        except WarehouseUnreachable:
+            return _warehouse_unreachable(pipeline_text, environment)
         records = load_project_records(project)
         fingerprinting = _fingerprinting(project, environment, kind, warehouse)
         deploy = None
@@ -766,6 +845,7 @@ def run_in_environment(
             load_history=build_load_history_store(project, environment, kind, warehouse),
             telemetry=telemetry,
             resume_from=resume_from,
+            segment=segment,
         )
 
     return _holding_lock(
@@ -773,16 +853,37 @@ def run_in_environment(
     )
 
 
-def check_state_folder(project: Path, state_environment: str, warehouse_owner: Environment) -> None:
-    """Start the dlt State Folder afresh, keeping the old one, when its Warehouse changed."""
+def check_state_folder(
+    project: Path,
+    state_environment: str,
+    warehouse_owner: Environment,
+    *,
+    tables_absent: Callable[[], bool] | None = None,
+) -> None:
+    """Start the dlt State Folder afresh, keeping the old one, when its Warehouse changed.
+
+    An unstamped folder counts as changed only when `tables_absent` is given and says so.
+    """
     state_dir = local_state_dir(project, state_environment)
-    moved = ensure_warehouse_identity(state_dir, warehouse_identity(warehouse_owner.warehouse))
+    moved = ensure_warehouse_identity(
+        state_dir, warehouse_identity(warehouse_owner.warehouse), tables_absent=tables_absent
+    )
     if moved is not None:
         kept = moved.relative_to(project)
         typer.echo(
             f"Warehouse changed for {state_environment}: old dlt state kept at {kept}; "
             "starting fresh"
         )
+
+
+def raw_tables_absent(
+    project: Path, owner: Environment, warehouse: ResolvedWarehouse, pipeline: Pipeline
+) -> Callable[[], bool]:
+    """Whether the Warehouse has none of the raw tables the Pipeline's Sync Steps load."""
+    schemas = WarehouseSchemaAdmin(
+        project, owner.warehouse.type, warehouse_identity(owner.warehouse)
+    )
+    return lambda: schemas.none_exist(warehouse, synced_tables(pipeline))
 
 
 def _run_sync(
@@ -846,6 +947,7 @@ def _run_branch(
     lock_timeout: float,
     *,
     assistant_run: bool = False,
+    segment: Segment = Segment.WHOLE,
 ) -> RunResult:
     stage = stage_environment(load_project_settings(settings_text).environments)
     name = stage_branch_name(stage, branch)
@@ -865,6 +967,7 @@ def _run_branch(
             env,
             lock_timeout,
             assistant_run=assistant_run,
+            segment=segment,
         )
 
     # A Branch Environment lives in stage's Warehouse, so it shares stage's lock.
@@ -883,6 +986,7 @@ def _run_branch_locked(
     lock_timeout: float,
     *,
     assistant_run: bool = False,
+    segment: Segment = Segment.WHOLE,
 ) -> RunResult:
     kind = stage.warehouse.type
     fingerprinting = _fingerprinting(project, STAGE, kind, warehouse)
@@ -923,6 +1027,7 @@ def _run_branch_locked(
         fingerprinting,
         plan,
         records=load_project_records(project),
+        segment=segment,
     )
 
 

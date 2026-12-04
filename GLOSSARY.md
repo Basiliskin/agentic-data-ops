@@ -23,8 +23,12 @@ GitHub's runner program installed on a Server machine, labelled `adops-stage` or
 _Avoid_: agent, CI worker, Server (the Server is the machine and its Dagster)
 
 **Run all**:
-`adops run --all`: running every Pipeline of the Project one after another, in name order, stopping at the first failure. Branch runs and stage/prod deploys use it.
+`adops run --all`: running every Pipeline of the Project one after another, each after the Pipelines it has a **Pipeline Dependency** on (name order breaks ties), stopping at the first failure. Branch runs and stage/prod deploys use it.
 _Avoid_: full run, run everything, batch
+
+**Pipeline Dependency**:
+Pipeline X waits for Pipeline Y in **Run all** when a dbt project used by X's Transform reads a Source table that Y's Sync loads. Pipelines that depend on each other (a cycle, e.g. two Pipelines sharing one dbt project) load first, then build: every member's Steps before its first Transform run, then the rest, each part as its own locked run. Only Run all follows it; Server schedules do not. It does not make a Branch `run --all` of two Pipelines that share one Source correct.
+_Avoid_: pipeline order, upstream pipeline
 
 **Step**:
 One unit of work inside a Pipeline: a Sync, a Transform, or a Reverse Sync.
@@ -161,8 +165,16 @@ A pull request whose branch lives in a copy of the repository under another acco
 _Avoid_: external PR, untrusted PR
 
 **Warehouse lock**:
-The lock every Warehouse-writing run takes on one Warehouse, per Pipeline, so two runs never write to it at once. A run waits up to 30 minutes for it, then fails without retry. Branch runs and Drop use stage's lock.
+The lock every Warehouse-writing run takes on one Warehouse before it writes. On DuckDB it is one lock per Warehouse file, so one run at a time. On Postgres a run of one Pipeline takes that Pipeline's **Pipeline Lock**, and runs of different Pipelines go on at once; `adops drop-branch` and saving the Settings Marker take it for the whole Warehouse and wait for every running Pipeline. A run waits up to 30 minutes for it, then fails without retry. Branch runs and Drop use stage's lock.
 _Avoid_: mutex, run lock, concurrency limit
+
+**Pipeline Lock**:
+The Postgres form of the Warehouse lock for one Pipeline, known by its `name:`: two runs of the same Pipeline (a Branch run included, in stage's Warehouse) never hold it at once, while other Pipelines keep running. A run waits up to 30 minutes for it, then fails without retry.
+_Avoid_: pipeline mutex, per-pipeline lock
+
+**dbt Lock**:
+The one lock per Postgres Warehouse a Transform Step holds while dbt builds, taken after its run's Pipeline Lock, so only one Transform builds the dbt project at a time; Syncs of other Pipelines keep running. A Transform waits up to 30 minutes for it, then fails with TransformBusyError (`another Transform is building the dbt project on this Warehouse; try again when it finishes`), not retried. DuckDB needs none.
+_Avoid_: transform lock, build lock
 
 **Run Liveness Lock**:
 A lock an `adops run` or `adops backfill` holds in the Server's Dagster database for as long as its process lives, so the Server can tell a live run from one whose process was killed. Only runs on a Postgres-backed Dagster database take it; those runs are tagged `adops/liveness`.
@@ -193,15 +205,19 @@ The one alert the stage and prod Server sends through its alert webhook when the
 _Avoid_: disk warning, storage alarm, low-space alert
 
 **dlt State Folder**:
-The local folder `.adops/dlt/<env>` where dlt keeps an Environment's state, the Incremental cursors included. A Branch Environment has its own (`.adops/dlt/br_<branch>`), stamped with stage's Warehouse.
+The local folder `.adops/dlt/<env>` where dlt keeps an Environment's state, the Incremental cursors included. A Branch Environment has its own (`.adops/dlt/br_<branch>`), stamped with stage's Warehouse. A Pending Load Package left in it is replayed or dropped by the next Sync; a drop prints `Dropped an unfinished load for <table>: …` under the Step.
 _Avoid_: dlt cache, pipeline folder
+
+**Pending Load Package**:
+The rows a Sync killed before its load finished leaves in the dlt State Folder, with the Incremental cursor already moved past them. The next Sync of that Step replays it when the current Warehouse has every one of its tables (dlt's own `_dlt_` tables aside). Otherwise it drops it with dlt's abort, which moves the cursor back, prints `Dropped an unfinished load for <table>: its tables are not in this Warehouse; the rows will be read again`, and reads those rows from the Source again.
+_Avoid_: leftover load, stuck package
 
 **Warehouse Identity**:
 A hash of where an Environment's Warehouse is: its type, host, port and database, or its DuckDB path as written. The user and the password variable are left out, and a DuckDB path is not resolved, so a new password or a new Server release keeps it. Each dlt State Folder records the identity it belongs to.
 _Avoid_: warehouse id, connection hash
 
 **Warehouse Switch**:
-A change to an Environment's `warehouse:` block in `adops.yaml` that changes its Warehouse Identity, for example from Postgres to DuckDB. On the next run adops renames the old dlt State Folder to `<env>.moved-<UTC time>`, keeps it, prints `Warehouse changed for <env>: old dlt state kept at …; starting fresh` and starts dlt state afresh.
+A change to an Environment's `warehouse:` block in `adops.yaml` that changes its Warehouse Identity, for example from Postgres to DuckDB. On the next run adops renames the old dlt State Folder to `<env>.moved-<UTC time>`, keeps it, prints `Warehouse changed for <env>: old dlt state kept at …; starting fresh` and starts dlt state afresh. A folder with no Warehouse Identity stamp (made before adops stamped them) counts as a Warehouse Switch only when none of the running Pipeline's raw tables are in the Warehouse; otherwise it is adopted and stamped. A Branch's folder is always adopted.
 _Avoid_: migration, warehouse move
 
 **Secret Reference**:

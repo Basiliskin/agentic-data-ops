@@ -12,6 +12,8 @@ import sqlalchemy as sa
 from dlt.common.destination import Destination
 from dlt.common.normalizers.naming.snake_case import NamingConvention
 from dlt.destinations.sql_client import SqlClientBase
+from dlt.pipeline.exceptions import PipelineStepFailed
+from dlt.pipeline.helpers import retry_schema_update
 from dlt.sources.sql_database import sql_table
 
 from adops.application.ports import (
@@ -39,7 +41,12 @@ from adops.domain.schema_snapshot import DLT_COLUMN_PREFIX, normalize_column_typ
 NAMING = NamingConvention()
 SOURCE_CONNECT_TIMEOUT_SECONDS = 10
 DUCKDB_FILE_LOCKED = "Could not set lock on file"
+DLT_TABLE_PREFIX = "_dlt_"
 DEFAULT_LAYOUT = SchemaLayout.default()
+# Pipelines loading into one raw schema at once race to create it and its tables; dlt documents
+# a retried load as safe, since it re-reads the Warehouse and applies only what is missing.
+SCHEMA_RACE_ATTEMPTS = 5
+is_schema_race = retry_schema_update()
 
 
 def _silence_dlt_logger() -> None:
@@ -129,6 +136,9 @@ def _postgres_destination(
             "username": connection.user,
             "password": connection.password,
         },
+        # A full refresh lands in the staging schema first and replaces the table in one
+        # transaction, so a Transform reading it meanwhile never sees it truncated and empty.
+        replace_strategy="insert-from-staging",
         **options,
     )
 
@@ -225,15 +235,17 @@ class DltSync:
         pipeline = self._warehouse_pipeline(step, warehouse)
         rows_loaded: dict[str, int] = {}
         load_facts: dict[str, LoadFacts] = {}
+        notes: list[str] = []
         try:
             for table in step.tables:
                 rewind = self._rewind_for(table)
-                rows_loaded[table.name], load_facts[table.name] = self._guarded(
+                rows_loaded[table.name], load_facts[table.name], dropped = self._guarded(
                     step, table, "load failed", _load_table, pipeline, engine, table, rewind
                 )
+                notes += dropped
         finally:
             engine.dispose()
-        return SyncResult(rows_loaded, load_facts)
+        return SyncResult(rows_loaded, load_facts, tuple(notes))
 
     def make_columns_nullable(
         self,
@@ -288,18 +300,17 @@ class DltSync:
 
 def _load_table(
     pipeline: dlt.Pipeline, engine: sa.Engine, table: SyncTable, rewind: CursorRewind | None
-) -> tuple[int, LoadFacts]:
+) -> tuple[int, LoadFacts, tuple[str, ...]]:
     _reach_source(engine, table)
     source_rows = None
     if table.mode is SyncMode.FULL_REFRESH:
         source_rows = _source_row_count(engine, table.name)
-    _finish_pending_load(pipeline)
+    dropped = _finish_pending_load(pipeline)
     if rewind is not None:
         _rewind_cursor(pipeline, engine, table, rewind.start)
     before = _measure_warehouse(pipeline, table)
-    pipeline.run(_resource(engine, table))
+    row_counts = _run(pipeline, _resource(engine, table))
     _remove_loaded_packages(pipeline)
-    row_counts = pipeline.last_trace.last_normalize_info.row_counts
     after = _measure_warehouse(pipeline, table, table.checks)
     facts = LoadFacts(
         warehouse_rows_before=before.rows,
@@ -313,7 +324,31 @@ def _load_table(
         unexpected_value_counts=after.unexpected_value_counts,
         newest_values=after.newest_values,
     )
-    return row_counts.get(NAMING.normalize_table_identifier(table.name), 0), facts
+    return row_counts.get(NAMING.normalize_table_identifier(table.name), 0), facts, dropped
+
+
+def _run(pipeline: dlt.Pipeline, data: Any) -> Mapping[str, int]:
+    try:
+        pipeline.run(data)
+    except PipelineStepFailed as error:
+        if not is_schema_race(error):
+            raise
+        row_counts = pipeline.last_trace.last_normalize_info.row_counts
+        _load_after_schema_race(pipeline)
+        return row_counts
+    return pipeline.last_trace.last_normalize_info.row_counts
+
+
+def _load_after_schema_race(pipeline: dlt.Pipeline) -> None:
+    for _ in range(SCHEMA_RACE_ATTEMPTS - 2):
+        try:
+            pipeline.load()
+        except PipelineStepFailed as error:
+            if not is_schema_race(error):
+                raise
+        else:
+            return
+    pipeline.load()
 
 
 def _remove_loaded_packages(pipeline: dlt.Pipeline) -> None:
@@ -323,13 +358,58 @@ def _remove_loaded_packages(pipeline: dlt.Pipeline) -> None:
         shutil.rmtree(package, ignore_errors=True)
 
 
-def _finish_pending_load(pipeline: dlt.Pipeline) -> None:
+def should_replay(package_tables: Collection[str], existing: Collection[str]) -> bool:
+    """Whether a Pending Load Package can be loaded into a Warehouse holding `existing` tables.
+
+    dlt creates its own _dlt_ tables on any load, so only data tables count.
+    """
+    return all(
+        name in existing for name in package_tables if not name.startswith(DLT_TABLE_PREFIX)
+    )
+
+
+def _finish_pending_load(pipeline: dlt.Pipeline) -> tuple[str, ...]:
     # A run killed mid-load leaves its package behind, and pipeline.run would then load only that
-    # package and skip this run's data. It is finished, not dropped: the incremental cursor in the
-    # local state has already moved past its rows.
-    if pipeline.has_pending_data:
+    # package and skip this run's data. Into a Warehouse that has its tables it is finished: the
+    # incremental cursor in the local state has already moved past its rows. Otherwise (a new
+    # Warehouse) it is aborted, which also moves the cursor back, so this run reads them again.
+    if not pipeline.has_pending_data:
+        return ()
+    tables = _pending_tables(pipeline)
+    existing = _existing_tables(pipeline)
+    if should_replay(tables, existing):
         pipeline.normalize()
         pipeline.load()
+        return ()
+    pipeline.abort_packages()
+    missing = sorted(
+        name for name in tables if name not in existing and not name.startswith(DLT_TABLE_PREFIX)
+    )
+    return (
+        f"Dropped an unfinished load for {', '.join(missing)}: its tables are not in this "
+        "Warehouse; the rows will be read again",
+    )
+
+
+def _pending_tables(pipeline: dlt.Pipeline) -> set[str]:
+    tables: set[str] = set()
+    load_ids = [*pipeline.list_extracted_load_packages(), *pipeline.list_normalized_load_packages()]
+    for load_id in load_ids:
+        package = pipeline.get_load_package_info(load_id)
+        tables.update(package.schema_update)
+        tables.update(
+            job.job_file_info.table_name for jobs in package.jobs.values() for job in jobs
+        )
+    return tables
+
+
+def _existing_tables(pipeline: dlt.Pipeline) -> set[str]:
+    with warehouse_client(pipeline) as client:
+        rows = client.execute_sql(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = %s",
+            client.dataset_name,
+        )
+    return {name for (name,) in rows}
 
 
 def _rewind_cursor(

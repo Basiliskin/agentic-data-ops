@@ -2,6 +2,7 @@ import json
 import os
 import re
 import threading
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -58,6 +59,92 @@ def test_a_folder_without_an_identity_is_adopted_not_moved(state_dir):
     assert recorded(state_dir) == NEW
     assert (state_dir / "shop" / "state.json").read_text() == "cursor"
     assert moved_siblings(state_dir) == []
+
+
+def unstamped_folder_with_state(state_dir: Path) -> dict[str, bytes]:
+    (state_dir / "shop" / "nested").mkdir(parents=True)
+    (state_dir / "shop" / "nested" / "state.json").write_bytes(b"\x00cursor\xff")
+    return snapshot(state_dir)
+
+
+def never_called() -> bool:
+    raise AssertionError("the table probe was called")
+
+
+def test_an_unstamped_folder_whose_tables_are_all_gone_is_moved_aside_intact(state_dir):
+    before = unstamped_folder_with_state(state_dir)
+
+    moved = ensure_warehouse_identity(state_dir, NEW, now=at_moment, tables_absent=lambda: True)
+
+    assert moved == state_dir.with_name("stage.moved-20261202T103000123456Z")
+    assert snapshot(moved) == before
+    assert snapshot(state_dir) == {IDENTITY_FILE: (state_dir / IDENTITY_FILE).read_bytes()}
+    assert recorded(state_dir) == NEW
+
+
+@pytest.mark.parametrize("label", ["all tables present", "some tables present"])
+def test_an_unstamped_folder_with_any_table_in_the_warehouse_is_adopted(state_dir, label):
+    before = unstamped_folder_with_state(state_dir)
+    probes: list[str] = []
+
+    def tables_absent() -> bool:
+        probes.append(label)
+        return False
+
+    assert ensure_warehouse_identity(state_dir, NEW, tables_absent=tables_absent) is None
+
+    assert probes == [label]
+    assert recorded(state_dir) == NEW
+    assert {k: v for k, v in snapshot(state_dir).items() if k != IDENTITY_FILE} == before
+    assert moved_siblings(state_dir) == []
+
+
+@pytest.mark.parametrize("identity", [OLD, NEW])
+def test_a_stamped_folder_never_calls_the_table_probe(state_dir, identity):
+    ensure_warehouse_identity(state_dir, OLD)
+
+    ensure_warehouse_identity(state_dir, identity, tables_absent=never_called)
+
+    assert recorded(state_dir) == identity
+
+
+@pytest.mark.parametrize("stamp", ["{not json", '{"identity": ""}'])
+def test_a_corrupt_stamp_is_moved_aside_without_calling_the_table_probe(state_dir, stamp):
+    state_dir.mkdir(parents=True)
+    (state_dir / IDENTITY_FILE).write_text(stamp)
+
+    moved = ensure_warehouse_identity(state_dir, NEW, tables_absent=never_called)
+
+    assert moved is not None and (moved / IDENTITY_FILE).read_text() == stamp
+
+
+def test_a_missing_folder_never_calls_the_table_probe(state_dir):
+    assert ensure_warehouse_identity(state_dir, NEW, tables_absent=never_called) is None
+
+    assert recorded(state_dir) == NEW
+
+
+def test_the_table_probe_runs_inside_the_folder_lock(state_dir, monkeypatch):
+    unstamped_folder_with_state(state_dir)
+    events: list[str] = []
+    real_lock = dlt_state_folder._folder_lock
+
+    @contextmanager
+    def recording_lock(folder):
+        with real_lock(folder):
+            events.append("locked")
+            yield
+            events.append("unlocked")
+
+    monkeypatch.setattr(dlt_state_folder, "_folder_lock", recording_lock)
+
+    def tables_absent() -> bool:
+        events.append("probe")
+        return True
+
+    ensure_warehouse_identity(state_dir, NEW, tables_absent=tables_absent)
+
+    assert events == ["locked", "probe", "unlocked"]
 
 
 def test_the_same_identity_leaves_the_folder_untouched(state_dir):

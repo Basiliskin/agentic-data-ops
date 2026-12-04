@@ -17,7 +17,7 @@ from adops.application.ports import (
     StepStatus,
     SyncResult,
 )
-from adops.application.run_pipeline import InOrderOrchestrator
+from adops.application.run_pipeline import InOrderOrchestrator, Segment
 from adops.domain.checks import LoadFacts, SourceFacts
 from adops.domain.pipeline import SyncStep
 from adops.domain.reverse_sync import ReverseSyncStep
@@ -219,6 +219,7 @@ def test_backfill_runs_the_whole_pipeline_through_the_normal_run_path(project, r
         "telemetry": None,
         "rewind": CursorRewind("orders", datetime(2026, 3, 1, tzinfo=UTC)),
         "assistant_run": False,
+        "segment": Segment.WHOLE,
     }
     assert DEFAULT_LOCK_TIMEOUT == 1800
     assert call.get("resume_from") is None
