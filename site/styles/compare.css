@@ -40,21 +40,74 @@
   background: var(--bg-soft);
 }
 
-.compare-table .loses td:nth-child(2) {
-  color: var(--fail);
-}
-
-.loses-tag {
-  display: block;
-  color: var(--fail);
-  font-size: 0.75rem;
-  font-weight: normal;
-}
-
 .as-of {
   color: var(--fg-muted);
 }
 
 .assumptions li {
   margin: 0.25rem 0;
+}
+
+.scorecard {
+  width: 100%;
+  max-width: 40rem;
+  margin: 1rem 0 1.5rem;
+  border-collapse: collapse;
+}
+
+.scorecard caption {
+  caption-side: bottom;
+  padding-top: 0.5rem;
+  text-align: left;
+  font-size: 0.85rem;
+}
+
+.scorecard th,
+.scorecard td {
+  padding: 0.6rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.scorecard thead th {
+  color: var(--fg-muted);
+}
+
+.scorecard td,
+.scorecard thead th:not(:first-child) {
+  text-align: right;
+}
+
+.scorecard td {
+  white-space: nowrap;
+}
+
+.scorecard .why {
+  display: block;
+  color: var(--fg-muted);
+  font-size: 0.8rem;
+  font-weight: normal;
+}
+
+.stars {
+  color: var(--star);
+  letter-spacing: 0.05em;
+}
+
+.compare-details summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+
+@media (max-width: 400px) {
+  .scorecard th,
+  .scorecard td {
+    padding: 0.5rem 0.25rem;
+  }
+
+  .stars {
+    font-size: 0.85rem;
+    letter-spacing: 0;
+  }
 }

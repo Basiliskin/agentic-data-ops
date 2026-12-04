@@ -11,8 +11,14 @@
   results with tests and environments, without running a data platform.
 - Runs on your own machines; warehouse passwords stay in each machine's `.env` and never go to
   GitHub or the AI model. Licence: Apache-2.0.
-- The home page shows a replay of a real terminal session and a Comparison section against
-  Fivetran, dbt Cloud, Dagster+, Hightouch, Monte Carlo and DIY Airbyte + Airflow.
+- The home page shows a replay of a real terminal session and a Comparison section: a star
+  scorecard (maintainer's own scores, as of 2026-12-04) against mature SaaS taken together, then
+  a feature table against Fivetran, dbt Cloud, Dagster+, Hightouch, Monte Carlo and DIY Airbyte +
+  Airflow.
+- Scorecard, adops vs mature SaaS (out of 5): cost 5/2, self-hosting 5/1, data privacy 5/3,
+  Git/PR workflow 5/3, AI integration 5/3, developer experience 4/4, connectors 2/5,
+  reliability 3/5, observability 3/5, enterprise features 1/5, support 1/5, customization 5/3,
+  small startup 5/3, large enterprise 2/5.
 - Where adops is behind: self-hosted only with community support and no SLA; 3 Source types
   (Postgres, MySQL/MariaDB, SQL Server) and a Postgres or DuckDB warehouse only; no anomaly
   detection; no web app of its own (CLI, Dagster UI, Claude Code); no SSO or user roles.

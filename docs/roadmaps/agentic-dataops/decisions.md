@@ -242,3 +242,4 @@
 - 2026-12-04 | horizon 31 | Site publishes the 7 playbooks with their hand-checked soak results, GLOSSARY.md and the ADRs only; raw soak-evidence/, roadmaps and the spec stay off the site; links to unpublished — see horizon-31 roadmap.md
 - 2026-12-04 | horizon 31 | Hero animation is a built-in player replaying a hand-recorded real demo transcript as text (no GIF, no CDN); site prices are sourced with link + 'as of' date, never guessed — user choice
 - 2026-12-04 | horizon 31 | The website horizon ends by releasing adops 0.8.1 so PyPI shows Homepage/Documentation links to the site — user choice
+- 2026-12-04 | horizon 31 | Comparison leads with a star scorecard (adops vs mature SaaS, maintainer-scored and dated) with a one-line reason per area; the vendor table moves into a collapsed section — user choice

@@ -9,6 +9,7 @@
   --code-bg: #1c2029;
   --ok: #57c98a;
   --fail: #ff7b72;
+  --star: #f2b632;
 }
 
 @media (prefers-color-scheme: light) {
@@ -22,5 +23,6 @@
     --code-bg: #f1f3f7;
     --ok: #1a7f45;
     --fail: #c62828;
+    --star: #b7791f;
   }
 }
