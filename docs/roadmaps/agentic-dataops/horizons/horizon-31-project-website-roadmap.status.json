@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.json",
   "roadmapTask": "Build the adops project website per the agreed website plan (grilled 2026-12-04): hand-written landing page with Terminal Replay, Docs Pages from repo markdown, sourced Comparison with Price List, llms/sitemap/robots/JSON-LD, GoatCounter, GitHub Pages deploy on push, README/pyproject fixes, ending with the adops 0.8.1 release.",
   "createdAt": "2026-12-04T08:40:47Z",
-  "updatedAt": "2026-12-04T11:58:05Z",
+  "updatedAt": "2026-12-04T12:13:33Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -213,13 +213,18 @@
     },
     {
       "phaseId": "pages-deploy-live",
-      "status": "in-progress",
+      "status": "awaiting-verification",
       "attempts": 1,
       "compensationInvoked": false,
       "startedAt": "2026-12-04T11:58:05Z",
       "baseRef": "d963500b74d0b45db1971923a0b7a71019bfe808",
       "baseDirty": true,
-      "notes": "already dirty at start: .gitignore,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,pyproject.toml,scripts/identifier_guard.py,tests/unit/test_identifier_guard.py,uv.lock,docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/,docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.status.last_good.json,scripts/build_site.py,site/"
+      "notes": "already dirty at start: .gitignore,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,pyproject.toml,scripts/identifier_guard.py,tests/unit/test_identifier_guard.py,uv.lock,docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/,docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.status.last_good.json,scripts/build_site.py,site/ | Changed: .github/workflows/pages.yml (new; push to main + workflow_dispatch, contents: read top level, pages/id-token write only on deploy job, concurrency group pages, SHAs pinned; uv sync --locked -> Identifier Guard -> build_site.py -> upload _site), scripts/check_live_site.py (new; stdlib, sitemap pages + on-site href/src + robots/llms/sitemap, redirects and off-root links fail, --expect-dir page-count check). Pages enabled (build_type=workflow), homepage set; phases 1-3 + this phase committed and pushed as 95f64a9; Pages run 47331534395 green; live check 41 URLs all 200. GoatCounter visit confirmed by user. Evidence: docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/pages-deploy-live.md (+ .live-check.txt). Not checkable: drift-demo.json is no longer published (transcript built into index.html since phase 2).",
+      "unplannedFiles": [
+        "docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/pages-deploy-live.md",
+        "docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/pages-deploy-live.live-check.txt",
+        "docs/roadmaps/agentic-dataops/blockers.md"
+      ]
     },
     {
       "phaseId": "release-0-8-1-site-links",
