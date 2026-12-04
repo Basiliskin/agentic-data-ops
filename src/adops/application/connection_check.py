@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
 
-from adops.application.ports import ResolvedConnection
+from adops.application.ports import ResolvedConnection, WarehouseBusy
 from adops.application.secrets import (
     MissingSecretError,
     resolve_connection,
@@ -18,6 +18,7 @@ from adops.domain.environment import (
 
 WAREHOUSE = "warehouse"
 WAREHOUSE_UNREACHABLE = "Warehouse is unreachable"
+WAREHOUSE_BUSY = "warehouse busy, try again later"
 
 
 def source_unreachable(name: str) -> str:
@@ -43,7 +44,10 @@ class ConnectionResult:
 
 
 class ConnectionProbe(Protocol):
-    """Connects and disconnects only; answers whether it could, never with driver text."""
+    """Connects and disconnects only; answers whether it could, never with driver text.
+
+    `duckdb` raises WarehouseBusy while another holder has the file.
+    """
 
     def postgres(self, connection: ResolvedConnection) -> bool: ...
 
@@ -82,7 +86,10 @@ def _check_warehouse(
     probe: ConnectionProbe,
 ) -> ConnectionResult:
     if isinstance(warehouse, DuckDbConnection):
-        ok = probe.duckdb(warehouse.path)
+        try:
+            ok = probe.duckdb(warehouse.path)
+        except WarehouseBusy:
+            return ConnectionResult(ConnectionKind.WAREHOUSE, WAREHOUSE, False, WAREHOUSE_BUSY)
         return _result(ConnectionKind.WAREHOUSE, WAREHOUSE, ok, WAREHOUSE_UNREACHABLE)
     return _check_postgres(
         ConnectionKind.WAREHOUSE, WAREHOUSE, warehouse, WAREHOUSE_UNREACHABLE, env_values, probe

@@ -1,5 +1,6 @@
 import re
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -562,6 +563,93 @@ def test_accept_schema_in_stage_reads_stages_snapshot_and_writes_only_the_record
     warehouse = ResolvedDuckDb(str(project / "stage.duckdb"))
     assert stage.load(warehouse, *KEY) == stage_shape
     assert stage.applied_record_ids(warehouse) == frozenset()
+
+
+BUSY = "Pipeline shop_sync, table orders: warehouse busy, try again later"
+NOT_BUSY_TEXTS = ("Could not set lock on file", "unreachable", "gave up after 0 minutes")
+
+
+@pytest.fixture
+def stage_duckdb(project, sync, monkeypatch):
+    (project / "adops.yaml").write_text(STAGE_DUCKDB_SETTINGS)
+    REAL_BUILD_SNAPSHOT_STORE(project, "stage", "duckdb").save(
+        ResolvedDuckDb("stage.duckdb"), *KEY, TableShape({**ORDERS, "stage_only": "text"})
+    )
+    monkeypatch.setattr(run_command, "build_snapshot_store", REAL_BUILD_SNAPSHOT_STORE)
+    return project
+
+
+def hold_stage_lock(project: Path):
+    return run_command.build_warehouse_lock(ResolvedDuckDb("stage.duckdb"), project, "stage", 0)
+
+
+def assert_busy(result) -> None:
+    assert_clean_failure(result)
+    assert result.output.strip() == BUSY
+    for text in NOT_BUSY_TEXTS:
+        assert text not in result.output
+
+
+def test_accept_schema_in_stage_while_a_run_holds_the_lock_is_busy(stage_duckdb):
+    with hold_stage_lock(stage_duckdb):
+        result = invoke(stage_duckdb, "--env", "stage")
+
+    assert_busy(result)
+    assert record_files(stage_duckdb) == []
+
+
+def test_accept_schema_in_stage_while_another_process_holds_the_file_is_busy(
+    stage_duckdb, duckdb_held_by_another_process
+):
+    with duckdb_held_by_another_process(stage_duckdb / "stage.duckdb"):
+        result = invoke(stage_duckdb, "--env", "stage")
+
+    assert_busy(result)
+    assert not (stage_duckdb / "stage.duckdb.lock").exists()
+
+
+def test_accept_schema_in_stage_on_a_free_file_creates_no_lock_file(stage_duckdb):
+    before = sorted(path.name for path in stage_duckdb.iterdir())
+
+    result = invoke(stage_duckdb, "--env", "stage")
+
+    assert result.exit_code == 0, result.output
+    assert sorted(path.name for path in stage_duckdb.iterdir()) == before
+    assert record_files(stage_duckdb) == [RECORD_PATH]
+
+
+def test_accept_schema_in_stage_releases_an_existing_lock_after_reading(stage_duckdb):
+    with hold_stage_lock(stage_duckdb):
+        pass
+
+    result = invoke(stage_duckdb, "--env", "stage")
+
+    assert result.exit_code == 0, result.output
+    with hold_stage_lock(stage_duckdb):
+        pass
+
+
+@pytest.mark.usefixtures("sync", "store")
+@pytest.mark.parametrize(("args", "lock_calls"), [((), 0), (("--env", "stage"), 1)])
+def test_only_a_non_dev_accept_schema_tries_the_warehouse_lock(
+    project, monkeypatch, args, lock_calls
+):
+    (project / "adops.yaml").write_text(STAGE_DUCKDB_SETTINGS)
+    for environment in ("dev", "stage"):
+        (project / f"{environment}.duckdb.lock").touch()
+    calls: list[str] = []
+
+    @contextmanager
+    def build_lock(warehouse, project_dir, environment, timeout):
+        calls.append(environment)
+        yield
+
+    monkeypatch.setattr(run_command, "build_warehouse_lock", build_lock)
+
+    result = invoke(project, *args)
+
+    assert result.exit_code == 0, result.output
+    assert len(calls) == lock_calls
 
 
 BRANCH_SETTINGS = (

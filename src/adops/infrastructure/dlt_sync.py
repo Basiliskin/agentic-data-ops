@@ -20,6 +20,7 @@ from adops.application.ports import (
     ResolvedWarehouse,
     SourceUnreachable,
     SyncResult,
+    WarehouseBusy,
     WarehouseUnreachable,
 )
 from adops.application.run_pipeline import SyncFailedError
@@ -37,6 +38,7 @@ from adops.domain.schema_snapshot import DLT_COLUMN_PREFIX, normalize_column_typ
 
 NAMING = NamingConvention()
 SOURCE_CONNECT_TIMEOUT_SECONDS = 10
+DUCKDB_FILE_LOCKED = "Could not set lock on file"
 DEFAULT_LAYOUT = SchemaLayout.default()
 
 
@@ -392,15 +394,31 @@ def _reach_source(engine: sa.Engine, table: SyncTable) -> None:
 
 @contextmanager
 def warehouse_client(pipeline: dlt.Pipeline) -> Iterator[SqlClientBase[Any]]:
-    """Opens the Warehouse sql_client, turning a failed connect into WarehouseUnreachable."""
+    """Opens the Warehouse sql_client, turning a failed connect into WarehouseUnreachable.
+
+    A DuckDB file another process holds raises WarehouseBusy instead.
+    """
     with ExitStack() as stack:
+        busy = False
         try:
             client = stack.enter_context(pipeline.sql_client())
-        except Exception:
-            client = None
+        except Exception as error:
+            client, busy = None, duckdb_file_locked(error)
+        if busy:
+            raise WarehouseBusy()
         if client is None:
             raise WarehouseUnreachable()
         yield client
+
+
+def duckdb_file_locked(error: BaseException) -> bool:
+    """Whether DuckDB refused to open a file because another process holds it."""
+    found: BaseException | None = error
+    while found is not None:
+        if DUCKDB_FILE_LOCKED in str(found):
+            return True
+        found = found.__cause__ or found.__context__
+    return False
 
 
 def _source_facts(engine: sa.Engine, sync_table: SyncTable) -> SourceFacts:

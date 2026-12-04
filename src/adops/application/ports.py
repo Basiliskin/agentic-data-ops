@@ -57,6 +57,10 @@ class WarehouseUnreachable(Exception):
     """An adapter could not connect to the Warehouse; it holds no driver text."""
 
 
+class WarehouseBusy(WarehouseUnreachable):
+    """Another process holds the Warehouse file right now; holds no driver text or path."""
+
+
 class WarehouseLocked(Exception):
     """Another run kept the Warehouse locked for the whole wait; names no DSN or file path."""
 

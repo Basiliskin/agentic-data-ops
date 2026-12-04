@@ -1,8 +1,11 @@
 import os
+import subprocess
 import sys
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+import uuid
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from io import TextIOWrapper
 from pathlib import Path
 from typing import Annotated, TypedDict
@@ -21,6 +24,9 @@ from adops.application.connection_check import (
 from adops.application.drop_branch import DroppedBranch
 from adops.application.ports import (
     CheckResult,
+    Clock,
+    ResolvedConnection,
+    ResolvedDuckDb,
     ReverseSyncPreview,
     RunResult,
     SourceUnreachable,
@@ -35,6 +41,7 @@ from adops.application.run_pipeline import (
     stage_environment,
 )
 from adops.application.secrets import (
+    own_environment_env,
     redact_secret_values,
     secret_reference_status,
     secret_references,
@@ -47,12 +54,23 @@ from adops.domain.assistant_access import (
     refuse_branch_schema_acceptance,
     refuse_shared_dev_connection,
 )
+from adops.domain.branch_environment import BRANCH_PREFIX, STAGE
 from adops.domain.environment import Environment, ProjectSettings
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_pipeline, load_project_settings
 from adops.domain.pipeline import Pipeline, SyncStep
 from adops.domain.reverse_sync_diff import PREVIEW_SAMPLE_SIZE
-from adops.domain.run_log import is_run_log_name
+from adops.domain.run_log import is_run_id, is_run_log_name
+from adops.infrastructure.background_runs import (
+    RUNNING,
+    BackgroundRunRefused,
+    hold_alive,
+    is_alive,
+    prune_statuses,
+    read_status,
+    write_status,
+)
+from adops.infrastructure.clock import SystemClock
 from adops.infrastructure.connection_probe import DriverConnectionProbe
 from adops.infrastructure.dlt_sync import duckdb_file
 from adops.infrastructure.run_log_store import run_log_dir
@@ -80,6 +98,17 @@ ONLY_RUN_LOGS = (
     "the Assistant reads only Run Log files (<timestamp>-<pipeline>.log) in dev's or a "
     "Branch Environment's .adops/logs/ folder, never through a symlink"
 )
+ONLY_RUN_IDS = "run_status takes only a run id that `run` or `preview` returned in this Project"
+NO_SUCH_RUN = "no Background Run with that run id in this Project"
+ONLY_DEV_OR_BRANCH_RUNS = "run_status reports only runs in dev or in a Branch Environment"
+POLL_RUN_STATUS = (
+    "The run started in the background. Call run_status with this run_id until its state "
+    "is succeeded or failed; 'running' is not a result."
+)
+STOPPED_WITHOUT_RESULT = "the run stopped without a result"
+# The child imports adops and takes its liveness lock only after Python starts.
+START_GRACE = timedelta(seconds=60)
+CHILD_ENTRY = "from adops.interface.cli import main; main()"
 
 
 class CheckReply(TypedDict):
@@ -137,6 +166,34 @@ class PreviewRunReply(TypedDict):
     succeeded: bool
     previews: list[StepPreviewReply]
     errors: list[StepErrorReply]
+
+
+class RunErrorReply(TypedDict):
+    error: str
+
+
+class BackgroundRunStatus(TypedDict):
+    run_id: str
+    state: str
+    kind: str
+    environment: str | None
+    run_log: str | None
+    result: RunReply | PreviewRunReply | RunErrorReply
+
+
+class StartedRunReply(TypedDict):
+    run_id: str
+    state: str
+    note: str
+
+
+class RunStatusReply(TypedDict):
+    run_id: str
+    state: str
+    kind: str
+    environment: str
+    run_log: str | None
+    result: RunReply | PreviewRunReply | RunErrorReply | None
 
 
 class DroppedBranchReply(TypedDict):
@@ -231,6 +288,26 @@ class RunArguments:
     branch: str | None
 
 
+@dataclass(frozen=True)
+class BackgroundRunRequest:
+    """One guarded Assistant run or Preview, handed to the hidden `adops assistant-run` child."""
+
+    run_id: str
+    pipeline: str
+    branch: str | None
+    preview: bool
+
+    def arguments(self, project: Path) -> list[str]:
+        branch = [] if self.branch is None else ["--branch", self.branch]
+        preview = ["--preview"] if self.preview else []
+        run = ["--run-id", self.run_id, "--pipeline", self.pipeline, "--project", str(project)]
+        return ["assistant-run", *run, *branch, *preview]
+
+
+RunLauncher = Callable[[BackgroundRunRequest], None]
+RunLiveness = Callable[[str], bool]
+
+
 def guarded_run_arguments(
     project: Path, environment: str | None, branch: str | None
 ) -> RunArguments:
@@ -250,28 +327,43 @@ def build_server(project: Path) -> FastMCP:
     server = FastMCP(SERVER_NAME)
 
     @server.tool()
-    def run(pipeline: str, environment: str | None = None, branch: str | None = None) -> RunReply:
-        """Run a Pipeline in the dev Environment or in a Git branch's Branch Environment.
+    def run(
+        pipeline: str, environment: str | None = None, branch: str | None = None
+    ) -> StartedRunReply:
+        """Start a Pipeline run in the dev Environment or in a Git branch's Branch Environment.
 
         Give `environment: "dev"` or a `branch` name, not both. Every other Environment is
-        refused. Reverse Sync Steps only Preview what they would change.
+        refused at once. Replies with a run_id while the run goes on in the background: call
+        `run_status` with it until the state is succeeded or failed. Reverse Sync Steps only
+        Preview what they would change.
         """
         with _sanitized_errors():
-            name = plain_pipeline_name(pipeline)
-            return run_reply(_guarded_run(project, name, environment, branch))
+            return start_background_run(project, pipeline, environment, branch, preview=False)
 
     @server.tool()
     def preview(
         pipeline: str, environment: str | None = None, branch: str | None = None
-    ) -> PreviewRunReply:
-        """Show what a Pipeline's Reverse Sync Steps would change in dev or a Branch Environment.
+    ) -> StartedRunReply:
+        """Start showing what a Pipeline's Reverse Sync Steps would change in dev or a Branch.
 
-        Runs the Pipeline like `run` and replies with only each Reverse Sync Step's counts, up to
-        5 sample keys per kind and the changed column names, plus any failing Step's error.
+        Runs the Pipeline like `run` in the background and replies with a run_id: call
+        `run_status` with it until the state is succeeded or failed. Its result holds only each
+        Reverse Sync Step's counts, up to 5 sample keys per kind and the changed column names,
+        plus any failing Step's error.
         """
         with _sanitized_errors():
-            name = plain_pipeline_name(pipeline)
-            return preview_reply(_guarded_run(project, name, environment, branch))
+            return start_background_run(project, pipeline, environment, branch, preview=True)
+
+    @server.tool()
+    def run_status(run_id: str) -> RunStatusReply:
+        """Report a run or Preview started by `run` or `preview`: running, succeeded or failed.
+
+        While the state is running, call again later. Once it is succeeded or failed, `result`
+        holds the run's reply; a result with only an `error` names why the run could not run,
+        such as "busy with another run; try again later" when another run holds the Warehouse.
+        """
+        with _sanitized_errors():
+            return background_run_status(project, run_id)
 
     @server.tool()
     def validate(pipeline: str | None = None) -> ValidateReply:
@@ -385,7 +477,9 @@ def build_server(project: Path) -> FastMCP:
 
         Give `environment: "dev"` or a `branch`, not both; every other Environment is refused.
         A Branch Environment checks stage's Warehouse and Reverse Sync targets. Each connection
-        is only opened and closed: nothing is read, written or locked. The Sources checked are
+        is only opened and closed: nothing is read or written. A DuckDB Warehouse tries the
+        Warehouse Lock once and answers "warehouse busy, try again later" while another run or
+        program holds the file. The Sources checked are
         the ones the Pipelines Sync from; Pipeline files that fail to load are in `problems`.
         """
         with _sanitized_errors():
@@ -396,6 +490,103 @@ def build_server(project: Path) -> FastMCP:
 
 def build_connection_probe(project: Path) -> ConnectionProbe:
     return DriverConnectionProbe(project)
+
+
+def build_run_launcher(project: Path) -> RunLauncher:
+    def launch(request: BackgroundRunRequest) -> None:
+        settings = load_project_settings(run_command.read_settings(project))
+        own = DEV if request.branch is None else STAGE
+        # stdin is the MCP protocol stream: the child must never inherit it, nor write to stdout.
+        subprocess.Popen(
+            [sys.executable, "-c", CHILD_ENTRY, *request.arguments(project)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            cwd=project,
+            env=own_environment_env(settings, own, os.environ),
+        )
+
+    return launch
+
+
+def build_run_clock(project: Path) -> Clock:
+    return SystemClock()
+
+
+def build_run_liveness(project: Path) -> RunLiveness:
+    return lambda run_id: is_alive(project, run_id)
+
+
+def start_background_run(
+    project: Path, pipeline: str, environment: str | None, branch: str | None, *, preview: bool
+) -> StartedRunReply:
+    """Refuse at once like a run would, else start the hidden child and reply with its run id."""
+    name = plain_pipeline_name(pipeline)
+    arguments = guarded_run_arguments(project, environment, branch)
+    request = BackgroundRunRequest(uuid.uuid4().hex, name, arguments.branch, preview)
+    write_status(
+        project,
+        request.run_id,
+        {
+            "run_id": request.run_id,
+            "state": RUNNING,
+            "kind": _run_kind(preview),
+            "environment": run_log_environment(project, environment, branch),
+            "run_log": None,
+            "result": None,
+            "started_at": build_run_clock(project).now().isoformat(),
+        },
+    )
+    build_run_launcher(project)(request)
+    return {"run_id": request.run_id, "state": RUNNING, "note": POLL_RUN_STATUS}
+
+
+def background_run_status(project: Path, run_id: str) -> RunStatusReply:
+    status = _stored_status(project, run_id)
+    if status["state"] == RUNNING and _stopped(project, run_id, status):
+        status = _stored_status(project, run_id)
+        if status["state"] == RUNNING:
+            status = {**status, "state": "failed", "result": {"error": STOPPED_WITHOUT_RESULT}}
+    return {
+        "run_id": run_id,
+        "state": status["state"],
+        "kind": status["kind"],
+        "environment": status["environment"],
+        "run_log": status["run_log"],
+        "result": status["result"],
+    }
+
+
+def _stored_status(project: Path, run_id: str) -> dict:
+    if not is_run_id(run_id):
+        raise AssistantRefusal(ONLY_RUN_IDS)
+    try:
+        status = read_status(project, run_id)
+    except BackgroundRunRefused:
+        raise AssistantRefusal(ONLY_RUN_IDS) from None
+    if status is None:
+        raise AssistantRefusal(NO_SUCH_RUN)
+    environment = status.get("environment")
+    if not isinstance(environment, str) or not _assistant_environment(environment):
+        raise AssistantRefusal(ONLY_DEV_OR_BRANCH_RUNS)
+    return status
+
+
+def _assistant_environment(environment: str) -> bool:
+    return environment == DEV or environment.startswith(BRANCH_PREFIX)
+
+
+def _stopped(project: Path, run_id: str, status: Mapping[str, object]) -> bool:
+    """A running record whose child is gone, once the child has had time to start."""
+    if build_run_liveness(project)(run_id):
+        return False
+    started_at = datetime.fromisoformat(str(status["started_at"]))
+    return build_run_clock(project).now() - started_at > START_GRACE
+
+
+def _run_kind(preview: bool) -> str:
+    return "preview" if preview else "run"
 
 
 def environment_connection_check(
@@ -415,14 +606,33 @@ def environment_connection_check(
         for step in pipeline.steps
         if isinstance(step, SyncStep)
     ]
-    results = check_connections(
-        checked, sources, run_command.project_env(project), build_connection_probe(project)
-    )
+    probe = _TryLockProbe(build_connection_probe(project), project, name)
+    results = check_connections(checked, sources, run_command.project_env(project), probe)
     return {
         "environment": name,
         "results": [_connection_result_reply(result) for result in results],
         "problems": problems,
     }
+
+
+@dataclass(frozen=True)
+class _TryLockProbe:
+    """Probes a DuckDB Warehouse under one try of its lock, so a running holder reads as busy."""
+
+    probe: ConnectionProbe
+    project: Path
+    environment: str
+
+    def postgres(self, connection: ResolvedConnection) -> bool:
+        return self.probe.postgres(connection)
+
+    def source(self, connection: ResolvedConnection) -> bool:
+        return self.probe.source(connection)
+
+    def duckdb(self, path: str) -> bool:
+        warehouse = ResolvedDuckDb(path)
+        with run_command.read_only_warehouse_lock(warehouse, self.project, self.environment):
+            return self.probe.duckdb(path)
 
 
 def _connection_result_reply(result: ConnectionResult) -> ConnectionResultReply:
@@ -489,7 +699,11 @@ def edit_file_reply(path: str, content: str, created: bool) -> EditFileReply:
 
 
 def _guarded_run(
-    project: Path, pipeline: str, environment: str | None, branch: str | None
+    project: Path,
+    pipeline: str,
+    environment: str | None,
+    branch: str | None,
+    run_log_written: Callable[[str], None] = lambda _: None,
 ) -> RunResult:
     arguments = guarded_run_arguments(project, environment, branch)
     result = run_command.run_project(
@@ -498,9 +712,40 @@ def _guarded_run(
         arguments.environment,
         arguments.branch,
         lock_timeout=ASSISTANT_LOCK_TIMEOUT,
+        assistant_run=True,
+        run_log_written=run_log_written,
     )
     _refuse_written(result)
     return result
+
+
+def background_run(
+    project: Path, run_id: str, pipeline: str, branch: str | None, preview: bool
+) -> BackgroundRunStatus:
+    """One Assistant run or Preview as the `run`/`preview` tools reply, for its status file."""
+    run_logs: list[str] = []
+    environment = None if branch is not None else DEV
+    try:
+        with _sanitized_errors():
+            name = plain_pipeline_name(pipeline)
+            result = _guarded_run(project, name, environment, branch, run_logs.append)
+    except ToolError as error:
+        return {
+            "run_id": run_id,
+            "state": "failed",
+            "kind": _run_kind(preview),
+            "environment": run_command.run_environment_name(project, DEV, branch),
+            "run_log": run_logs[-1] if run_logs else None,
+            "result": {"error": str(error)},
+        }
+    return {
+        "run_id": run_id,
+        "state": "succeeded" if result.succeeded else "failed",
+        "kind": _run_kind(preview),
+        "environment": result.environment,
+        "run_log": run_logs[-1] if run_logs else None,
+        "result": preview_reply(result) if preview else run_reply(result),
+    }
 
 
 @contextmanager
@@ -707,6 +952,28 @@ async def serve_streams(
     lowlevel = server._mcp_server
     async with stdio_server(stdin, stdout) as (read_stream, write_stream):
         await lowlevel.run(read_stream, write_stream, lowlevel.create_initialization_options())
+
+
+def assistant_run(
+    run_id: Annotated[str, typer.Option()],
+    pipeline: Annotated[str, typer.Option()],
+    branch: Annotated[str | None, typer.Option()] = None,
+    preview: Annotated[bool, typer.Option()] = False,
+    project: Annotated[Path, typer.Option()] = Path("."),
+) -> None:
+    """Run one Assistant run in the background and leave its reply in .adops/runs/<run_id>.json."""
+    if not is_run_id(run_id):
+        typer.echo("not a run id", err=True)
+        raise typer.Exit(2)
+    root = project.resolve()
+    try:
+        with hold_alive(root, run_id):
+            write_status(root, run_id, background_run(root, run_id, pipeline, branch, preview))
+    except BackgroundRunRefused as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from None
+    with suppress(OSError, ValueError, BackgroundRunRefused):
+        prune_statuses(root)
 
 
 def mcp(

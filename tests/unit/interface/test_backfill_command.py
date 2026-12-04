@@ -218,6 +218,7 @@ def test_backfill_runs_the_whole_pipeline_through_the_normal_run_path(project, r
         "changed": False,
         "telemetry": None,
         "rewind": CursorRewind("orders", datetime(2026, 3, 1, tzinfo=UTC)),
+        "assistant_run": False,
     }
     assert DEFAULT_LOCK_TIMEOUT == 1800
     assert call.get("resume_from") is None

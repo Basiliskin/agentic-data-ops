@@ -2,6 +2,7 @@ import pytest
 
 from adops.application.secrets import (
     MissingSecretError,
+    own_environment_env,
     redact_secret_values,
     resolve_connection,
     resolve_secret_references,
@@ -13,6 +14,7 @@ from adops.domain.environment import (
     MsSqlConnection,
     MySqlConnection,
     PostgresConnection,
+    ProjectSettings,
 )
 from adops.domain.secret_reference import SecretReference
 
@@ -208,3 +210,96 @@ def test_redaction_skips_an_empty_value():
 
 def test_redaction_without_values_leaves_the_text():
     assert redact_secret_values("unchanged text", []) == "unchanged text"
+
+
+def environment(warehouse_env: str, source_env: str, target_env: str | None = None) -> dict:
+    connection = {"type": "postgres", "host": "h", "port": 5432, "database": "d", "user": "u"}
+    shape = {
+        "warehouse": {**connection, "password_env": warehouse_env},
+        "sources": {"shop": {**connection, "password_env": source_env}},
+    }
+    if target_env is not None:
+        shape["targets"] = {"crm": {**connection, "password_env": target_env}}
+    return shape
+
+
+SETTINGS = ProjectSettings.model_validate(
+    {
+        "alert_webhook_env": "ALERT_WEBHOOK_URL",
+        "environments": {
+            "dev": environment("DEV_PASSWORD", "SHARED_SOURCE_PASSWORD"),
+            "stage": environment("STAGE_PASSWORD", "SHARED_SOURCE_PASSWORD", "STAGE_CRM_PASSWORD"),
+            "prod": environment("PROD_PASSWORD", "PROD_SOURCE_PASSWORD", "PROD_CRM_PASSWORD"),
+        },
+    }
+)
+ALL_ENV = {
+    "DEV_PASSWORD": "dev-secret",
+    "SHARED_SOURCE_PASSWORD": "shared-secret",
+    "STAGE_PASSWORD": "stage-secret",
+    "STAGE_CRM_PASSWORD": "stage-crm-secret",
+    "PROD_PASSWORD": "prod-secret",
+    "PROD_SOURCE_PASSWORD": "prod-source-secret",
+    "PROD_CRM_PASSWORD": "prod-crm-secret",
+}
+
+
+def test_own_environment_keeps_its_own_only_name():
+    assert own_environment_env(SETTINGS, "dev", ALL_ENV)["DEV_PASSWORD"] == "dev-secret"
+
+
+def test_own_environment_drops_names_only_other_environments_reference():
+    filtered = own_environment_env(SETTINGS, "dev", ALL_ENV)
+
+    for name in (
+        "STAGE_PASSWORD",
+        "STAGE_CRM_PASSWORD",
+        "PROD_PASSWORD",
+        "PROD_SOURCE_PASSWORD",
+        "PROD_CRM_PASSWORD",
+    ):
+        assert name not in filtered
+
+
+def test_own_environment_keeps_a_name_shared_with_another_environment():
+    assert own_environment_env(SETTINGS, "dev", ALL_ENV)["SHARED_SOURCE_PASSWORD"] == (
+        "shared-secret"
+    )
+
+
+def test_stage_keeps_its_target_and_loses_prod_names():
+    filtered = own_environment_env(SETTINGS, "stage", ALL_ENV)
+
+    assert filtered["STAGE_PASSWORD"] == "stage-secret"
+    assert filtered["STAGE_CRM_PASSWORD"] == "stage-crm-secret"
+    assert "PROD_PASSWORD" not in filtered and "PROD_CRM_PASSWORD" not in filtered
+    assert "DEV_PASSWORD" not in filtered
+
+
+def test_own_environment_keeps_names_that_are_not_environment_secret_references():
+    kept = {
+        "PATH": "/usr/bin",
+        "HOME": "/home/me",
+        "DAGSTER_HOME": "/project",
+        "DAGSTER_PG_PASSWORD": "dagster-secret",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "endpoint",
+        "HEARTBEAT_URL": "heartbeat",
+        "ALERT_WEBHOOK_URL": "webhook",
+    }
+
+    assert own_environment_env(SETTINGS, "dev", {**ALL_ENV, **kept}).items() >= kept.items()
+
+
+def test_an_unknown_own_environment_owns_no_names():
+    filtered = own_environment_env(SETTINGS, "missing", {**ALL_ENV, "PATH": "/usr/bin"})
+
+    assert filtered == {"PATH": "/usr/bin"}
+
+
+def test_own_environment_returns_a_new_dict_and_leaves_its_input_unchanged():
+    env = dict(ALL_ENV)
+
+    filtered = own_environment_env(SETTINGS, "dev", env)
+
+    assert env == ALL_ENV
+    assert filtered is not env

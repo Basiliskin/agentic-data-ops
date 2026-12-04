@@ -4,8 +4,8 @@ from pathlib import Path
 import duckdb
 import psycopg
 
-from adops.application.ports import ResolvedConnection
-from adops.infrastructure.dlt_sync import duckdb_file, source_engine
+from adops.application.ports import ResolvedConnection, WarehouseBusy
+from adops.infrastructure.dlt_sync import duckdb_file, duckdb_file_locked, source_engine
 
 
 class DriverConnectionProbe:
@@ -40,12 +40,18 @@ class DriverConnectionProbe:
         return True
 
     def duckdb(self, path: str) -> bool:
+        """Raises WarehouseBusy when another process holds the file."""
         file = duckdb_file(self._project_dir, path)
         if not file.exists():
             # A first run creates the file, so a writable folder is all it needs.
             return file.parent.is_dir() and os.access(file.parent, os.W_OK)
         try:
             duckdb.connect(str(file), read_only=True).close()
-        except duckdb.Error:
-            return False
-        return True
+        except duckdb.Error as error:
+            busy = duckdb_file_locked(error)
+        else:
+            return True
+        # Raised outside the handler so the DuckDB error, which names the file, is not chained.
+        if busy:
+            raise WarehouseBusy()
+        return False

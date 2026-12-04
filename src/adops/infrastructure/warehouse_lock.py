@@ -16,7 +16,7 @@ from adops.application.ports import (
     WarehouseLocked,
     WarehouseUnreachable,
 )
-from adops.infrastructure.dlt_sync import duckdb_file
+from adops.infrastructure.dlt_sync import duckdb_file, duckdb_file_locked
 
 DEFAULT_LOCK_TIMEOUT = 30 * 60
 DEFAULT_POLL_SECONDS = 1.0
@@ -127,6 +127,11 @@ def pipeline_lock_key(name: str) -> tuple[int, int]:
     """The same pair in every process, unlike hash(), which Python salts per process."""
     digest = hashlib.sha256(name.encode()).digest()
     return PIPELINE_LOCK_NAMESPACE, int.from_bytes(digest[:4], "big", signed=True)
+
+
+def warehouse_lock_file(project_dir: Path, path: str) -> Path:
+    """The file the DuckDB Warehouse lock flocks; it exists once any run has taken the lock."""
+    return _lock_file(duckdb_file(project_dir, path))
 
 
 def _lock_file(warehouse_file: Path) -> Path:
@@ -268,7 +273,7 @@ def _duckdb_file_free(warehouse_file: Path) -> bool:
         duckdb.connect(str(warehouse_file), read_only=True).close()
     except duckdb.Error as error:
         # Any other open failure is left for the run itself to report.
-        return "Could not set lock on file" not in str(error)
+        return not duckdb_file_locked(error)
     return True
 
 

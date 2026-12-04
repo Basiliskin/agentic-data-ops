@@ -92,7 +92,12 @@ only on this branch's own schemas.
 - Call `mcp__adops__test_connection` with `branch="<name>"`. If a connection fails, explain
   which database it is and stop until it is fixed.
 - Call `mcp__adops__run` with the Pipeline's name and `branch="<name>"`, once; do not also call
-  `mcp__adops__preview`, which would run the whole Pipeline again. If `succeeded` is true, say
+  `mcp__adops__preview`, which would run the whole Pipeline again. The reply is only a `run_id`
+  and the state `running`: call `mcp__adops__run_status` with that `run_id`, waiting a short
+  while between calls, until its `state` is `succeeded` or `failed`, and never report the run as
+  passed while it is `running`. Then read its `result`. If the `result` holds only an `error`,
+  explain it; "busy with another run; try again later" means another run is using the stage
+  Warehouse, so wait and start this run once more. If `succeeded` is true, say
   which Steps ran and how many rows each loaded, and for each Step with a `preview`, how many
   rows it would insert, update and delete in the target. If not, explain the failed Step's
   `error` and each failed check in plain words, as the adops-test-in-dev Skill does, then fix

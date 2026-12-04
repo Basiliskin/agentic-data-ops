@@ -1,8 +1,9 @@
+import uuid
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
-from adops.domain.run_log import is_plain_name, is_run_log_name, run_log_file_name
+from adops.domain.run_log import is_plain_name, is_run_id, is_run_log_name, run_log_file_name
 
 
 def test_file_name_is_utc_timestamp_then_pipeline():
@@ -49,3 +50,25 @@ def test_plain_names_are_accepted(name):
 @pytest.mark.parametrize("name", ["", "Dev", "../x", "a/b", "1dev", "dev\n"])
 def test_names_unsafe_in_a_path_are_rejected(name):
     assert not is_plain_name(name)
+
+
+def test_a_uuid4_hex_is_a_run_id():
+    assert is_run_id(uuid.uuid4().hex)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "../x",
+        "/tmp/x",
+        "a" * 31,
+        "A" * 32,
+        "a" * 33,
+        str(uuid.uuid4()),
+        "a" * 32 + "\n",
+        "a" * 16 + "/../" + "a" * 12,
+        "",
+    ],
+)
+def test_values_that_are_not_run_ids_are_rejected(value):
+    assert not is_run_id(value)

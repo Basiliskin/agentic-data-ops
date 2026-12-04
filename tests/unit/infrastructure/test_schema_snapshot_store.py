@@ -11,6 +11,7 @@ from adops.application.ports import (
     ResolvedDuckDb,
     ResolvedWarehouse,
     SchemaSnapshotStore,
+    WarehouseBusy,
     WarehouseUnreachable,
 )
 from adops.domain.branch_environment import SchemaLayout
@@ -545,16 +546,29 @@ def test_read_only_load_from_an_unreachable_warehouse_raises_warehouse_unreachab
     assert_holds_no_driver_text(raised.value)
 
 
-def test_read_only_load_of_a_duckdb_file_locked_by_a_writer_is_unreachable(
+def test_read_only_load_of_a_duckdb_file_locked_by_a_writer_is_busy(
     warehouse, duckdb_held_by_another_process
 ):
     warehouse.store().save(warehouse.connection, "shop", "shop", "orders", ORDERS)
 
     with (
         duckdb_held_by_another_process(warehouse.path),
-        pytest.raises(WarehouseUnreachable),
+        pytest.raises(WarehouseBusy) as raised,
     ):
         reader(warehouse.project, "duckdb").load(warehouse.connection, "shop", "shop", "orders")
+
+    assert raised.value.__context__ is None
+    assert_holds_no_driver_text(raised.value)
+
+
+def test_read_only_load_of_a_file_that_is_not_a_database_stays_unreachable(tmp_path):
+    (tmp_path / "warehouse.duckdb").write_text("not a database")
+    connection = ResolvedDuckDb("warehouse.duckdb")
+
+    with pytest.raises(WarehouseUnreachable) as raised:
+        reader(tmp_path, "duckdb").load(connection, "shop", "shop", "orders")
+
+    assert not isinstance(raised.value, WarehouseBusy)
 
 
 def test_read_only_load_keeps_the_duckdb_file_open_read_only(warehouse, monkeypatch):

@@ -1,0 +1,356 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-30-assistant-dev-safety-lock-safe-reads-roadmap.json",
+  "roadmapTask": "MAP #30: Assistant dev-safety and lock-safe reads — the Assistant can't point dev at stage/prod data through a dbt/ profiles file; long dev and Branch runs don't silently pass the tool-call timeout; read-only DuckDB checks don't collide with a running file holder",
+  "createdAt": "2026-12-03T19:10:40Z",
+  "updatedAt": "2026-12-04T07:23:04Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "own-environment-secret-filter",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-03T19:10:40Z",
+      "baseRef": "3b02c394872bd1c0e9693e489bd04acdd3bb4d87",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/{blockers,decisions,discoveries,state}.md, horizon-30 roadmap json/md (planning output) | changed: src/adops/application/secrets.py, src/adops/interface/run_command.py, tests/unit/application/test_secrets.py, tests/unit/interface/test_run_command.py, docs/playbooks/try-the-assistant.md, decisions.md (one h30 line). Adds pure own_environment_env and an assistant_run keyword on run_project/run_in_environment; _scoped_environ now sets os.environ to exactly the (filtered) run environ and restores it. Not threaded into _run_branch_locked yet: the Branch env is filtered in _run_project before _run_branch, so the keyword has no use there until the External Access phase.",
+      "unplannedFiles": [
+        "tests/unit/interface/test_backfill_command.py"
+      ],
+      "failures": [
+        {
+          "kind": "gate",
+          "at": "2026-12-03T19:19:09Z",
+          "gate": "uv run pytest tests/unit --cov",
+          "detail": "test_backfill_command.py::test_backfill_runs_the_whole_pipeline_through_the_normal_run_path: Left contains 1 more item {assistant_run: False}",
+          "resolvedBy": "gate-fix",
+          "resolution": "test_backfill_command expected kwargs now include assistant_run=False (backfill is a CLI run)"
+        },
+        {
+          "kind": "gate",
+          "at": "2026-12-03T19:19:09Z",
+          "gate": "uv run pytest tests/unit --cov",
+          "detail": "test_package.py::test_version_matches_installed_distribution: 0.8.0 == 0.7.0 (local venv installed metadata stale)",
+          "resolvedBy": "gate-fix",
+          "resolution": "uv sync --reinstall-package adops refreshed stale 0.7.0 dist metadata; no code change"
+        }
+      ],
+      "gateRun": "uv run ruff check: pass; uv run pytest tests/unit --cov --cov-report=term-missing (ADOPS_TEST_POSTGRES_DSN set): pass, 3178 passed, 100% coverage; uv run python scripts/identifier_guard.py: pass; g4 e2e / g5 connectors not run (their paths untouched, CLI/Server behaviour unchanged by default)",
+      "completedAt": "2026-12-03T19:31:55Z",
+      "gradeResult": {
+        "phaseId": "own-environment-secret-filter",
+        "overallPass": true,
+        "dimensions": [
+          {
+            "dimensionId": "cross-environment-secret-isolation",
+            "score": 10,
+            "minScore": 8,
+            "passed": true
+          },
+          {
+            "dimensionId": "shared-and-non-secret-names-kept",
+            "score": 9,
+            "minScore": 8,
+            "passed": true
+          },
+          {
+            "dimensionId": "environ-restored-and-cli-unchanged",
+            "score": 10,
+            "minScore": 8,
+            "passed": true
+          },
+          {
+            "dimensionId": "filter-rule-layer-purity",
+            "score": 10,
+            "minScore": 8,
+            "passed": true
+          },
+          {
+            "dimensionId": "assistant-reach-note",
+            "score": 10,
+            "minScore": 7,
+            "passed": true
+          }
+        ],
+        "summary": "All dimensions pass; non-secret pass-through classes share one assertion (9)."
+      }
+    },
+    {
+      "phaseId": "assistant-external-access-off",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-04T00:30:00Z",
+      "baseRef": "3b02c394872bd1c0e9693e489bd04acdd3bb4d87",
+      "baseDirty": true,
+      "notes": "already dirty at start (phase 1 uncommitted + planning): docs/playbooks/try-the-assistant.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/secrets.py,src/adops/interface/run_command.py,tests/unit/application/test_secrets.py,tests/unit/interface/test_backfill_command.py,tests/unit/interface/test_run_command.py,docs/roadmaps/agentic-dataops/horizons/horizon-30-assistant-dev-safety-lock-safe-reads-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-30-assistant-dev-safety-lock-safe-reads-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-30-assistant-dev-safety-lock-safe-reads-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-30-assistant-dev-safety-lock-safe-reads-roadmap.status.last_good.json | changed: src/adops/infrastructure/dbt_transform.py, src/adops/interface/run_command.py, tests/unit/infrastructure/test_dbt_transform.py, tests/unit/interface/test_run_command.py, docs/roadmaps/agentic-dataops/blockers.md (h9 profiles.yml resolved), discoveries.md (one h30 line). assistant_run threads run_in_environment/_run_branch/_run_branch_locked -> build_transform -> DbtTransform -> profile_renderer; DuckDB Assistant profiles get config_options enable_external_access false. Also DbtTransform.run now closes the DuckDB database dbt-duckdb 1.11 leaves cached in-process (otherwise any later in-process open with another config fails). Step error text is the real TransformFailedError text: Pipeline <p>, Step <s>: dbt run failed (models: <m>).",
+      "unplannedFiles": [
+        "docs/roadmaps/agentic-dataops/discoveries.md"
+      ],
+      "gradeResult": {
+        "overallPass": true,
+        "grader": "fresh subagent",
+        "dimensions": [
+          {
+            "dimensionId": "attach-blocked-as-clean-step-error",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "legit-dbt-still-works",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "planted-profiles-ignored",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "flag-scoped-to-assistant-duckdb",
+            "score": 10,
+            "pass": true
+          }
+        ],
+        "note": "each 10 states above-the-bar evidence (negative control, content asserts, separate+combined plants, lock_timeout independence); kept"
+      },
+      "gateRun": {
+        "at": "2026-12-04T01:05:30Z",
+        "g1_ruff": "pass",
+        "g8_identifier_guard": "pass",
+        "g2_unit": "3192 passed, 100% coverage; 1 known unrelated macOS APFS failure test_the_measured_use_matches_df (fails on clean HEAD, h29)",
+        "g4_e2e": "red: duckdb leg 12 passed/2 failed, postgres leg 5 passed/2 failed; all 4 = Docker disk at 86% fires Disk Alert (85%) into tests expecting no/one alert",
+        "g4_e2e_rerun": "4 failed, same Disk Alert cause (Mac data volume)",
+        "g4_e2e_final": "4 previously failed tests rerun after Mac disk freed to 69 pct used: 4 passed; all other e2e tests passed in the full legs"
+      },
+      "failures": [
+        {
+          "at": "2026-12-04T01:05:30Z",
+          "kind": "gate",
+          "gate": "g4",
+          "environmental": true,
+          "detail": "test_server_recovers_from_crash_and_next_tick_succeeds and test_killed_cli_backfill_fails_alerts_once_and_frees_the_schedule (both legs) got an extra Disk Alert: Docker VM disk 86% >= 85%. Not caused by this phase. Rerun after freeing Docker space (~15 GB build cache reclaimable)."
+        },
+        {
+          "at": "2026-12-04T01:17:11Z",
+          "kind": "gate",
+          "gate": "g4",
+          "environmental": true,
+          "detail": "rerun of the 4 tests failed the same way: Disk Alert measures the bind-mounted Mac data volume (~85-86% used), not the Docker VM disk (56%). Docker prune would not help; needs a few GB freed on the Mac, then rerun."
+        }
+      ],
+      "completedAt": "2026-12-04T06:14:23Z"
+    },
+    {
+      "phaseId": "busy-reply-read-only-duckdb-checks",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-04T06:17:00Z",
+      "baseRef": "3b02c394872bd1c0e9693e489bd04acdd3bb4d87",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/playbooks/try-the-assistant.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/secrets.py,src/adops/infrastructure/dbt_transform.py,src/adops/interface/run_command.py,tests/unit/application/test_secrets.py,tests/unit/infrastructure/test_dbt_transform.py,tests/unit/interface/test_backfill_command.py,tests/unit/interface/test_run_command.py,docs/roadmaps/agentic-dataops/horizons/horizon-30-assistant-dev-safety-lock-safe-reads-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-30-assistant-dev-safety-lock-safe-reads-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-30-assistant-dev-safety-lock-safe-reads-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-30-assistant-dev-safety-lock-safe-reads-roadmap.status.last_good.json | changed: application/connection_check.py, application/ports.py, infrastructure/connection_probe.py, infrastructure/dlt_sync.py, infrastructure/warehouse_lock.py, interface/run_command.py (also dirty from phase 1), interface/mcp_server.py, interface/accept_schema_command.py, tests: test_connection_probe, test_schema_snapshot_store, test_mcp_server, test_accept_schema_command; decisions.md. Change: new WarehouseBusy (subclass of WarehouseUnreachable) raised by the DuckDB probe and by warehouse_client on DuckDB lock errors; run_command.read_only_warehouse_lock tries build_warehouse_lock(timeout=0) only when <file>.lock exists; MCP test_connection (_TryLockProbe) and non-dev accept-schema (_TryLockReads around load) reply WAREHOUSE_BUSY.",
+      "unplannedFiles": [
+        "src/adops/application/ports.py",
+        "src/adops/infrastructure/dlt_sync.py",
+        "src/adops/infrastructure/warehouse_lock.py",
+        "src/adops/interface/run_command.py",
+        "tests/unit/infrastructure/test_schema_snapshot_store.py"
+      ],
+      "gateRun": "ruff: pass; identifier_guard: pass; unit+cov: 3204 pass, coverage 100%, 1 fail = tests/unit/infrastructure/test_dagster_server.py::test_the_measured_use_matches_df (macOS APFS only, file untouched by this phase, recorded in blockers.md); e2e/connectors not run (no change to their paths)",
+      "failures": [
+        {
+          "kind": "gate",
+          "at": "2026-12-04T06:27:45Z",
+          "gate": "uv run pytest tests/unit --cov",
+          "detail": "FAILED test_dagster_server.py::test_the_measured_use_matches_df assert 2 <= 1 (disk_usage 69 vs df 67)",
+          "resolution": "Left open: macOS APFS-only mismatch in untouched h29 code; logged in blockers.md"
+        }
+      ],
+      "completedAt": "2026-12-04T06:29:11Z",
+      "gradeResult": {
+        "phaseId": "busy-reply-read-only-duckdb-checks",
+        "dimensionScores": [
+          {
+            "dimensionId": "busy-reply-both-holder-kinds",
+            "score": 10,
+            "pass": true,
+            "evidence": "All four entry-point x holder combinations tested with real holders (separate-process DuckDB holder); exact-output CLI assertion and __context__ is None checks lift it above 9."
+          },
+          {
+            "dimensionId": "no-lock-file-created",
+            "score": 10,
+            "pass": true,
+            "evidence": "Directory-listing and lock-release tests for both entry points plus outside-holder side-file checks; lock wraps only probe/load."
+          },
+          {
+            "dimensionId": "free-and-other-errors-unchanged",
+            "score": 9,
+            "pass": true,
+            "evidence": "Free file, non-database file and dev-no-lock all tested; no new missing-file test through the wrapped entry points."
+          },
+          {
+            "dimensionId": "busy-rule-layer-placement",
+            "score": 9,
+            "pass": true,
+            "evidence": "connection_check imports no driver; typed WarehouseBusy; shared constant; literal grep matches the probe method name duckdb; an unrelated WAREHOUSE_BUSY constant exists in interface/server.py with other text."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "background-run-child-command",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-04T06:30:39Z",
+      "baseRef": "3b02c394872bd1c0e9693e489bd04acdd3bb4d87",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/playbooks/try-the-assistant.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/connection_check.py,src/adops/application/ports.py,src/adops/application/secrets.py,src/adops/infrastructure/connection_probe.py,src/adops/infrastructure/dbt_transform.py,src/adops/infrastructure/dlt_sync.py,src/adops/infrastructure/warehouse_lock.py,src/adops/interface/accept_schema_command.py,src/adops/interface/mcp_server.py,src/adops/interface/run_command.py,tests/unit/application/test_secrets.py,tests/unit/infrastructure/test_connection_probe.py,tests/unit/infrastructure/test_dbt_transform.py,tests/unit/infrastructure/test_schema_snapshot_store.py,tests/unit/interface/test_accept_schema_command.py,tests/unit/interface/test_backfill_command.py,tests/unit/interface/test_mcp_server.py,tests/unit/interface/test_run_command.py,docs/roadmaps/agentic-dataops/horizons/horizon-30-assistant-dev-safety-lock-safe-reads-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-30-assistant-dev-safety-lock-safe-reads-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-30-assistant-dev-safety-lock-safe-reads-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-30-assistant-dev-safety-lock-safe-reads-roadmap.status.last_good.json | changed: src/adops/domain/run_log.py, src/adops/infrastructure/background_runs.py (new), src/adops/interface/cli.py, src/adops/interface/mcp_server.py, src/adops/interface/run_command.py, tests/unit/domain/test_run_log.py, tests/unit/infrastructure/test_background_runs.py (new), tests/unit/interface/test_cli.py, tests/unit/interface/test_run_command.py. Adds is_run_id, the .adops/runs/ status file + flock liveness adapter with pruning to 20, and hidden 'adops assistant-run' (mcp_server.assistant_run/background_run) that stores run_reply/preview_reply or the sanitized error. run_project gains run_log_written; _write_run_log returns the name. _guarded_run now passes assistant_run=True, so sync MCP run/preview also get the h30 guards (one test updated from False to True). Error statuses store result {error: text}. Unit gate: 100% coverage; only test_the_measured_use_matches_df fails (known macOS blocker, h29 code). | gate fix (user chose fix-then-grade): skip test_the_measured_use_matches_df on darwin (APFS df vs statvfs).",
+      "unplannedFiles": [
+        "tests/unit/infrastructure/test_dagster_server.py"
+      ],
+      "gateRun": [
+        {
+          "name": "g1-ruff",
+          "pass": true
+        },
+        {
+          "name": "g2-unit-coverage",
+          "pass": true
+        },
+        {
+          "name": "g8-identifier-guard",
+          "pass": true
+        },
+        {
+          "name": "hidden-from-help-check",
+          "pass": true
+        }
+      ],
+      "failures": [
+        {
+          "kind": "gate",
+          "at": "2026-12-04T06:48:21Z",
+          "gate": "uv run pytest tests/unit --cov",
+          "detail": "only test_the_measured_use_matches_df failed (macOS APFS 70 vs df 67; h29 code, untouched; open blocker). 3260 passed, coverage 100%. Grade not run.",
+          "resolvedBy": "gate-fix",
+          "resolution": "skipif darwin on test_the_measured_use_matches_df (APFS df counts one volume, statvfs the container); full rerun green"
+        }
+      ],
+      "completedAt": "2026-12-04T07:01:06Z",
+      "gradeResult": {
+        "phaseId": "background-run-child-command",
+        "dimensionScores": [
+          {
+            "dimensionId": "run-id-rule-refuses-paths",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "status-file-secret-free-and-atomic",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "liveness-lock-lifecycle",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "child-reuses-guards-and-replies",
+            "score": 9,
+            "pass": true
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "mcp-background-runs-and-run-status",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-04T07:04:05Z",
+      "baseRef": "3b02c394872bd1c0e9693e489bd04acdd3bb4d87",
+      "baseDirty": true,
+      "notes": "dirty at start: phases 1-4 of h30 uncommitted (src/adops/interface/mcp_server.py, cli.py, run_command.py, tests/unit/interface/test_mcp_server.py, test_cli.py and others; background_runs.py new). Phase diff = changes beyond that state. startSnapshot=fa1e7c6 (src+tests tree at phase start; diff src/tests with `git diff fa1e7c6 -- src tests` after staging, or against the working tree). Changed: src/adops/interface/mcp_server.py, tests/unit/interface/test_mcp_server.py, tests/unit/interface/test_assistant_skills.py, 4 Skill files (adops-test-in-dev + adops-share, demo + plain), docs/roadmaps/agentic-dataops/decisions.md (h9 line marked superseded for run/preview), blockers.md (h9 tool-call timeout resolved). Change: run/preview guard in the MCP process, write a running status file, start the hidden assistant-run child via build_run_launcher (DEVNULL stdio, new session, own-Environment env) and reply {run_id, state, note}; new run_status tool with clock/liveness seams, 60 s start grace, id/env refusals; Skills poll run_status. Branch with no stage Environment is now refused at once in the MCP process. Graded by helper: all 5 dimensions pass (9,10,10,9,10); 10s carry evidence of what a 9 lacks. No compensation.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-04T07:21:40Z",
+      "gateRun": [
+        {
+          "name": "g1-ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g2-unit+coverage",
+          "command": "uv run pytest tests/unit --cov --cov-report=term-missing",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g3-templates-in-wheel",
+          "command": "uv build --wheel + unzip -l for the 4 SKILL.md",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g8-identifier-guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g4-docker-e2e",
+          "command": "not applicable",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g5-connectors",
+          "command": "not applicable",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "mcp-background-runs-and-run-status",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "fast-return-and-refusals-spawn-nothing",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "launcher-safe-spawn",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "run-status-states-and-dead-child",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "run-status-refusals-and-secrets",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "skills-poll-run-status",
+            "score": 10,
+            "pass": true
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "headless-slow-run-trial",
+      "status": "in-progress",
+      "attempts": 1,
+      "startedAt": "2026-12-04T07:23:04Z",
+      "baseRef": "3b02c394872bd1c0e9693e489bd04acdd3bb4d87",
+      "baseDirty": true,
+      "notes": "baseDirty: 39 paths already dirty from phases 1-5 of this horizon (uncommitted); this phase should change only docs/playbooks/try-the-assistant.md and git-ignored soak-evidence/."
+    }
+  ]
+}

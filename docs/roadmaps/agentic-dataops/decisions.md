@@ -67,7 +67,7 @@
 - 2026-11-21 | horizon 9 | Every run (CLI and MCP) will write a cleaned, secret-free log to .adops/logs/<env>/<run>.log, the only thing read-logs reads; Dagster internals are not exposed — user choice
 - 2026-11-21 | horizon 9 | MCP Branch runs from a laptop are allowed when stage's Warehouse Secret Reference is set locally; otherwise a sanitized error names it — user choice
 - 2026-11-21 | horizon 9 | `adops mcp` serves the MCP server over stdio only; `adops init` writes .mcp.json for Claude Code — user choice; no HTTP transport or other Assistants' config in v1
-- 2026-11-21 | horizon 9 | MCP tools are synchronous functions (FastMCP runs them one at a time) and the SDK is imported only in interface/ — because run_project swaps os.environ and domain/application stay framework-free
+- 2026-11-21 | horizon 9 | MCP tools are synchronous functions (FastMCP runs one at a time), SDK only in interface/ — because run_project swaps os.environ and domain/application stay framework-free — superseded h30 for run/preview
 - 2026-11-21 | horizon 10 | MCP read_file refuses .env/.env.* and replaces any resolved Secret Reference value with *** in other files — user choice
 - 2026-11-21 | horizon 10 | MCP edit_file writes only under pipelines/ and dbt/; adops.yaml is read-only for the Assistant (narrows the horizon-9 edit allow-list) — user choice
 - 2026-11-21 | horizon 10 | MCP drop_branch fails fast on a held stage lock (CLI keeps 30 min); MCP accept_schema is dev only and takes no lock — user choice
@@ -76,7 +76,7 @@
 - 2026-11-21 | horizon 11 | Only CLI runs and MCP run/preview write Run Logs, by wrapping run_project; scheduled Server runs write none — user choice
 - 2026-11-21 | horizon 11 | A run that fails after its Environment and Pipeline name are accepted still writes a Run Log with the clean error; MCP refusals and invalid --env/Pipeline names write none — user choice
 - 2026-11-21 | horizon 11 | Run Log text equals the CLI's printed text (one shared result_lines), masked with Secret values best-effort; a failed log write or prune never changes a run's outcome
-- 2026-11-21 | horizon 11 | test-connection is an MCP tool only; it connects and closes (10 s timeout, read-only DuckDB, no lock, no writes) and reports every Warehouse, Source and target — user choice
+- 2026-11-21 | horizon 11 | test-connection is an MCP tool only; it connects and closes (10 s timeout, read-only DuckDB, no lock, no writes) and reports every Warehouse, Source and target — user choice — 'no lock' superseded h30
 - 2026-11-21 | horizon 11 | Project-wide connection failures use fixed variants 'Warehouse is unreachable' / 'Source <name> is unreachable' / 'Target <name> is unreachable', built only from adops.yaml names
 - 2026-11-21 | horizon 11 | read-logs applies only the dev/Branch allow-list (not the shared-database refusal) and reads only Run Log names inside .adops/logs/<env>/ — because it touches no database
 - 2026-11-21 | horizon 11 | The plain Project template ships a gitignore with .env and .adops/ — so Run Logs are never committed in plain Projects
@@ -140,13 +140,13 @@
 - 2026-11-28 | horizon 19 | Partial-failure recovery is proven by unit tests plus one failing deploy in the Mac-host real-runner trial; no new Docker e2e case — user choice
 - 2026-11-28 | horizon 19 | The real-runner trial runs on the Mac host (no VMs) with a Postgres Warehouse, a local wheel and adops init from it, in an empty private trial repo — user choice
 - 2026-11-28 | map | Full DuckDB support must be proven by a real run: a DuckDB Server trial (MAP #20) runs right after horizon 19 and before the Mongo Source; the DuckDB Heavy-read path (ADR-0018) gets its own — see horizon-20 roadmap.md
-- 2026-11-28 | map | The DuckDB Server trial runs on one AWS m7i-flex.large (2 vCPU, 8 GB; Ubuntu, 20 GB disk, nearest region) hosting both stage and prod with two runners, tagged adops-trial, created and deleted by — see horizon-20 roadmap.md
-- 2026-11-28 | map | The user's AWS account is on the Free plan (credits, no card charges; t3.medium/t3.large not allowed): a t3.small (2 GB) would run out of memory at the estimated 3-4.5 GB peak of the collision — see horizon-20 roadmap.md
+- 2026-11-28 | map | The DuckDB Server trial runs on one AWS m7i-flex.large (2 vCPU, 8 GB; Ubuntu, 20 GB disk, nearest region) hosting both stage and prod with two runners, tagged adops-trial, created and — see horizon-20 roadmap.md
+- 2026-11-28 | map | The user's AWS account is on the Free plan (credits, no card charges; t3.medium/t3.large not allowed): a t3.small (2 GB) would run out of memory at the estimated 3-4.5 GB peak of the — see horizon-20 roadmap.md
 - 2026-11-28 | map | Credit guard: `up` schedules a shutdown 72 hours after start and, after asking, creates an AWS Budget alert at $15 of credit use; `down` deletes everything tagged adops-trial — user choice
 - 2026-11-28 | map | The trial samples memory, CPU and disk during each of its 7 checks, and the playbooks then state a minimum DuckDB Server size — user choice
 - 2026-11-28 | map | The DuckDB trial passes only with all 7 checks: PR Branch run, merge to stage, release to prod, two Scheduled stage runs, a Schedule/Branch collision on one DuckDB file, a kill -9 crash with — see horizon-20 roadmap.md
 - 2026-11-28 | map | The trial AWS account was opened 2026-11-27, so it is on the new Free plan (m7i-flex.large eligible); trial-ec2.sh must first confirm with `aws sts get-caller-identity` that the local — see horizon-20 roadmap.md
-- 2026-11-28 | map | Trial AWS access checked: CLI profile adops-trial (aws login, short-lived credentials), region eu-north-1, Free plan ACTIVE until 2027-05-27 with ~$120 credits, On-Demand standard vCPU quota 16, — see horizon-20 roadmap.md
+- 2026-11-28 | map | Trial AWS access checked: CLI profile adops-trial (aws login, short-lived credentials), region eu-north-1, Free plan ACTIVE until 2027-05-27 with ~$120 credits, On-Demand standard vCPU quota — see horizon-20 roadmap.md
 - 2026-11-28 | horizon 20 | The DuckDB AWS trial uses one runner with labels adops-stage,adops-prod and one Server switched by ADOPS_ENVIRONMENT; supersedes the map line's 'two runners' — user choice, keeps horizon 16's one-Server rule
 - 2026-11-28 | horizon 20 | Small bugs the DuckDB trial finds are fixed in horizon 20 with unit tests; big ones (stuck STARTED run, DuckDB corruption, type mapping) are recorded for a later horizon — user choice
 - 2026-11-28 | horizon 20 | The user runs scripts/trial-ec2.sh up and down; Claude drives the 7 trial checks on the Trial machine over SSH and writes the trial record — user choice
@@ -226,3 +226,14 @@
 - 2026-12-03 | horizon 29 | Identifier Guard = scripts/identifier_guard.py in CI after Lint + committed .githooks/pre-commit (also blocks local .env values); scans docs/** (md+json) and *.md; tool repo only — user choice
 - 2026-12-03 | horizon 29 | The single-VM playbook is proven on the AWS Trial Machine (user runs trial-ec2.sh up/down): install, reboot, dead daemon, disk fill, rollback then full redeploy — user choice
 - 2026-12-03 | horizon 29 | Playbook trial: Heartbeat checked with healthchecks.io; the rollback workflow's two steps are replayed by hand on the Trial Machine, no GitHub runner — user choice
+- 2026-12-03 | horizon 30 | Dev-safety for the Assistant = a test proving dbt/profiles.yml is ignored, own-Environment secrets only in Assistant runs, DuckDB External Access off in Assistant dbt runs; no text scanning of dbt/ — user choice
+- 2026-12-03 | horizon 30 | MCP run and preview start a Background Run and return a run id; a run_status tool reports the result; supersedes h9 'MCP tools are synchronous functions' for run/preview only — user choice
+- 2026-12-03 | horizon 30 | A Background Run lives in its own process (a hidden adops assistant-run command spawned with sys.executable), not a thread — because run_project swaps os.environ
+- 2026-12-03 | horizon 30 | Read-only DuckDB checks (MCP test_connection, non-dev accept-schema) try the Warehouse Lock once and reply 'warehouse busy, try again later'; supersedes h11 'test-connection ... no lock' — user choice
+- 2026-12-03 | horizon 30 | Read-only checks take the DuckDB lock only when <file>.lock already exists and never create one; DuckDB's own 'Could not set lock on file' also maps to busy
+- 2026-12-03 | horizon 30 | The secret filter and External Access off apply only to Assistant runs (assistant_run=True); CLI and stage/prod Server runs keep today's environment and profile — user choice at the preview
+- 2026-12-03 | horizon 30 | The demo keeps one shared Postgres password across dev/stage/prod; docs state shared secret names stay visible and real Projects need a database user per Environment — user choice
+- 2026-12-03 | horizon 30 | Background Run status files: keep the newest 20 finished ones under .adops/runs/, never prune a running one, delete the .alive file at finish — user choice at the preview
+- 2026-12-03 | horizon 30 | Proof for h30 = unit tests plus one headless Claude Code trial of a >2 min dev run; no new Docker e2e case; h20's stage/prod DuckDB path check stays out — user choice
+- 2026-12-03 | horizon 30 | own_environment_env drops only names other Environments reference and the own one (stage for a Branch) does not; shared names, alert webhook, HEARTBEAT_URL, OTEL_*, DAGSTER_PG_PASSWORD stay
+- 2026-12-04 | horizon 30 | A busy DuckDB file raises WarehouseBusy, a WarehouseUnreachable subclass, so every older handler still works; read-only checks map it and a held Warehouse Lock to 'warehouse busy, try again later'

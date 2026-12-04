@@ -7,7 +7,7 @@ import duckdb
 import pytest
 
 from adops.application.connection_check import ConnectionProbe
-from adops.application.ports import ResolvedConnection
+from adops.application.ports import ResolvedConnection, WarehouseBusy, WarehouseUnreachable
 from adops.infrastructure import connection_probe
 from adops.infrastructure.connection_probe import DriverConnectionProbe
 from adops.infrastructure.dlt_sync import UnknownConnectionKindError
@@ -126,10 +126,14 @@ def test_an_absent_file_in_a_read_only_folder_is_unreachable(tmp_path):
     assert no_side_files(folder / "warehouse.duckdb")
 
 
-def test_a_file_held_by_a_running_writer_is_unreachable(tmp_path, duckdb_held_by_another_process):
+def test_a_file_held_by_a_running_writer_is_busy(tmp_path, duckdb_held_by_another_process):
     path = tmp_path / "warehouse.duckdb"
-    with duckdb_held_by_another_process(path):
-        assert DriverConnectionProbe(tmp_path).duckdb("warehouse.duckdb") is False
+    with duckdb_held_by_another_process(path), pytest.raises(WarehouseBusy) as raised:
+        DriverConnectionProbe(tmp_path).duckdb("warehouse.duckdb")
+
+    assert isinstance(raised.value, WarehouseUnreachable)
+    assert raised.value.__context__ is None
+    assert "Could not set lock on file" not in str(raised.value)
     assert not Path(f"{path}.lock").exists()
 
 

@@ -1,6 +1,7 @@
 import inspect
 import logging
 import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -991,6 +992,10 @@ def test_use_is_rounded_up_from_used_over_used_plus_free_as_df_does(
     assert disk_used_percent(Path("/srv/adops")) == expected
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="APFS df counts one volume's blocks while statvfs counts the whole container",
+)
 def test_the_measured_use_matches_df(tmp_path: Path):
     df = subprocess.run(
         ["df", "-P", str(tmp_path)], capture_output=True, text=True, check=True

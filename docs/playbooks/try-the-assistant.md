@@ -114,6 +114,20 @@ gh repo delete <you>/adops-try    # only if you did the share part; asks you to 
 `HTTP 403 ... needs the "delete_repo" scope`, grant that once with
 `gh auth refresh -h github.com -s delete_repo` (it opens the browser) and run the delete again.
 
+## What the Assistant can reach
+
+A run the Assistant starts sees only its own Environment's secrets. A dev run gets the variables
+that dev's Secret References in `adops.yaml` name; the names that only stage or prod use are taken
+out of the run's environment, whether they come from `.env` or from your shell. A Branch run
+lives in stage's Warehouse, so it keeps stage's names and loses prod's. Your own `adops run` and
+the stage and prod Servers are not changed by this.
+
+Only the names are separated, not the passwords behind them. A name that two Environments share
+stays visible: the demo's dev, stage and prod all use `WAREHOUSE_PASSWORD` and `SHOP_PASSWORD`, so
+a dev run in the demo still holds the password stage and prod use. For full separation in a real
+Project, give each Environment its own database user and password, under its own variable name
+(for example `DEV_WAREHOUSE_PASSWORD` and `PROD_WAREHOUSE_PASSWORD`).
+
 ## Running it without a person (for maintainers)
 
 Steps 2–3 can run headless, which shows whether it works but not what a person sees (no

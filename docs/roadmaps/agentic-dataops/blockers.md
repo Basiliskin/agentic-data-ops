@@ -9,18 +9,18 @@
 - 2026-11-17 | horizon 1 | How can PR workflows reach the stage Warehouse without exposing secrets to forked PRs? — resolved by decision 2026-11-21
 - 2026-11-17 | horizon 1 | Which engine performs Reverse Sync into Postgres, how is the Preview diff computed without writing, and what are delete semantics? — resolved by decision 2026-11-19
 - 2026-11-17 | horizon 1 | Does the single adops.yaml Environment model hold up for stage/prod deployments and generated Branch Environments? — resolved (settled by later horizons; MAP 2026-11-28 housekeeping)
-- 2026-11-17 | horizon 1 | How long and how stable is the Docker E2E job on GitHub Actions as Steps are added?
+- 2026-11-17 | horizon 1 | How long and how stable is the Docker E2E job on GitHub Actions as Steps are added? — resolved (MAP 2026-12-03 review)
 - 2026-11-18 | horizon 2 | Do the planned horizon-2 names hold after execute (SchemaSnapshotStore, Clock, PlannedStep closures, CheckResult.check: str)? — resolved (settled by later horizons; MAP 2026-11-28 housekeeping)
 - 2026-11-18 | horizon 2 | How do you tell a dbt crash from a test failure in the dbtRunner result, and is `failures` ever null? — resolved (settled by later horizons; MAP 2026-11-28 housekeeping)
 - 2026-11-18 | horizon 2 | Is dbtRunner safe to call several times in one process and inside an in-process Dagster op? — resolved (settled by later horizons; MAP 2026-11-28 housekeeping)
 - 2026-11-18 | horizon 2 | Which dbt outputs (logs, compiled SQL, run_results messages, exception text) echo profile values or the host? — resolved (settled by later horizons; MAP 2026-11-28 housekeeping)
 - 2026-11-18 | horizon 2 | Does DuckDB's single-writer lock break when dlt, the snapshot store and dbt-duckdb open the same file in one run? — resolved by trial 2026-11-28 (promotion.md Recorded trials, DuckDB Server on AWS)
 - 2026-11-18 | horizon 2 | Which dbt-duckdb version does the lock resolve to, and does it pin duckdb against the installed 1.5.6? — resolved by decision 2026-11-18
-- 2026-11-18 | horizon 2 | Will a dbt build plus the failure scenarios fit the 20-minute Docker E2E job?
+- 2026-11-18 | horizon 2 | Will a dbt build plus the failure scenarios fit the 20-minute Docker E2E job? — resolved (MAP 2026-12-03 review)
 - 2026-11-18 | horizon 2 | Do dlt destination connection failures surface a stable exception type to classify as 'Warehouse unreachable'? — resolved (settled by later horizons; MAP 2026-11-28 housekeeping)
 - 2026-11-18 | horizon 2 | Do dlt duckdb type mapping and identifier normalization differ enough from Postgres to break sources.yml, models or declared-Check measurements? — resolved by trial 2026-11-28 — see horizon-02 roadmap.md
 - 2026-11-18 | horizon 2 | Which horizon redacts dlt load-failure output (row values, tracebacks) so a failed load never prints Source data? — resolved by decision 2026-11-18
-- 2026-11-18 | horizon 2 | When a Source column drops NOT NULL, the Warehouse column keeps it and the next load fails with a raw constraint error (row values on Postgres) — relax it automatically, or report it — see horizon-02 roadmap.md
+- 2026-11-18 | horizon 2 | When a Source column drops NOT NULL, the Warehouse column keeps it and the next load fails with a raw constraint error (row values on Postgres) — — see horizon-02 roadmap.md — resolved (MAP 2026-12-03 review)
 - 2026-11-18 | horizon 3 | DbtTransform reports a dbt source test under the source name, not its table; fix _tested_model — resolved by horizon 28
 - 2026-11-19 | horizon 6 | How does a GitHub-hosted runner reach the stage Warehouse when stage is localhost Postgres or a local DuckDB file? — resolved by decision 2026-11-21; see ADR-0016, ADR-0014 clar.
 - 2026-11-19 | horizon 6 | Does merge→stage run every Pipeline or only changed ones, given stage writes the fingerprints branches compare against? — resolved by decision 2026-11-21
@@ -52,9 +52,9 @@
 - 2026-11-21 | horizon 9 | accept_project_schema takes no Warehouse lock. Is it safe for the Assistant to accept a dev schema while a dev run is going on, or does the MCP tool need a lock? — resolved by decision 2026-11-21
 - 2026-11-21 | horizon 9 | Run-log identity is undefined: what <run> is (timestamp, run id, pipeline name), retention and pruning, and whether runs that fail before a RunResult exists (refusal, — resolved by decision 2026-11-21
 - 2026-11-21 | horizon 9 | read_file can return a literal password a user typed into adops.yaml or dbt/. Should read/list responses go through secret redaction, refuse the file, or return it as is? — resolved by decision 2026-11-21
-- 2026-11-21 | horizon 9 | Can dbt/ contain a profiles.yml or other connection config, so that edit under dbt/ redirects dev to stage/prod data and the adops.yaml shared-connection rule never sees it?
+- 2026-11-21 | horizon 9 | Can a dbt/profiles.yml redirect dev to stage/prod data? No: dbt always gets --profiles-dir <temp>; test_dbt_transform.py test_a_planted_profile_never_moves_the_build_to_another_file — resolved
 - 2026-11-21 | horizon 9 | What does test-connection mean for a DuckDB Warehouse, and for a Branch Environment, which would open stage's Warehouse and stage's operational Reverse Sync targets? — resolved by decision 2026-11-21
-- 2026-11-21 | horizon 9 | Claude Code's real MCP tool-call timeout versus how long a dev or Branch run takes. Fail-fast covers the lock wait only, not long dlt/dbt runs.
+- 2026-11-21 | horizon 9 | Claude Code's real MCP tool-call timeout versus how long a dev or Branch run takes. Fail-fast covers the lock wait only, not long dlt/dbt runs. — resolved h30 (run_status)
 - 2026-11-21 | horizon 9 | The MCP run tool's pipeline argument is not path-checked: run_command reads pipelines/<name>.yaml, so '../x' reads a YAML outside pipelines/. Should MCP tools require a plain — resolved by decision 2026-11-21
 - 2026-11-22 | horizon 13 | Does sync.preflight for stage/prod build or touch anything that writes, such as dlt local state in .adops/dlt/<env> or dataset creation? If it does, find_table_changes is not — resolved by decision 2026-11-22
 - 2026-11-22 | horizon 13 | Did h13 settle on the parenthesised BreakingChange.message wording ('<col> retyped (<from> -> <to>)') for record files? The analysis draft used a form without parens. Check the — resolved by decision 2026-11-22
@@ -66,26 +66,29 @@
 - 2026-11-27 | horizon 17 | Does a deploy need a new store for 'new accepted-change record'? The Warehouse may already be enough: schema_snapshot_store.py and accept_schema.py hold — resolved by decision 2026-11-27 (Deploy State table)
 - 2026-11-27 | horizon 17 | What should count as 'any adops.yaml change'? A raw-bytes hash would rerun everything on whitespace or comment edits. A canonical hash of the parsed settings — resolved by decision 2026-11-27 (Settings Marker)
 - 2026-11-27 | horizon 17 | What happens to the deploy's changed-only run when a rerun Step fails partway? Steps before it saved fingerprints, later ones did not. Will the next deploy correctly rerun from — resolved by decision 2026-11-28
-- 2026-11-27 | horizon 17 | When the first deploy after upgrade runs everything in prod, does saving fingerprints there have any side effects on the prod Warehouse adops schema? Examples: new table creation — — see horizon-17 roadmap.md
-- 2026-11-27 | horizon 17 | Can a deploy's changed-only run and a scheduled full run of the same Pipeline overlap in a way that leaves fingerprints out of step with data? For example, the scheduled run finishes — see horizon-17 roadmap.md
+- 2026-11-27 | horizon 17 | When the first deploy after upgrade runs everything in prod, does saving fingerprints there have any side effects on the prod Warehouse adops — see horizon-17 roadmap.md — resolved (MAP 2026-12-03 review)
+- 2026-11-27 | horizon 17 | Can a deploy's changed-only run and a scheduled full run of the same Pipeline overlap in a way that leaves fingerprints out of step with data? For — see horizon-17 roadmap.md — resolved (MAP 2026-12-03 review)
 - 2026-11-29 | horizon 21 | Server cannot load a Project with 2+ Pipelines (duplicate op name run_pipeline in dagster_server._pipeline_job); fixed in 0.3.4 (b0100c2) — resolved
 - 2026-11-30 | horizon 23 | Next horizon (MAP #23 part 2): is the Warehouse lock one per Warehouse, and what must parallel Postgres Pipelines lock on instead? — resolved by decision 2026-11-30
 - 2026-11-30 | horizon 23 | Next horizon: what does a backfill do (cursor rewind, window reload, dbt range) against dlt state kept in the Warehouse? — resolved by decision 2026-11-30
-- 2026-11-30 | horizon 23 | Next horizon: does dlt state restore hold up under faults (Source drop mid-Sync, disk full, reboot, a killed load with a pending package)? — see next-horizon-brief.md
-- 2026-11-30 | horizon 23 | Next horizon: does deploy-while-running work on a DuckDB Server, and can a resume e2e fit the 20-min e2e budget? — see next-horizon-brief.md
+- 2026-11-30 | horizon 23 | Next horizon: does dlt state restore hold up under faults (Source drop mid-Sync, disk full, reboot, a killed load with a pending package)? — see next-horizon-brief.md — resolved (MAP 2026-12-03 review)
+- 2026-11-30 | horizon 23 | Next horizon: does deploy-while-running work on a DuckDB Server, and can a resume e2e fit the 20-min e2e budget? — see next-horizon-brief.md — resolved (MAP 2026-12-03 review)
 - 2026-11-30 | horizon 24 | When two brand-new Pipelines load into the same fresh raw_<source> at once, can dlt's own first-time creation of _dlt_loads/_dlt_version/_dlt_pipeline_state race? This horizon deferred it to the soak test.
-- 2026-11-30 | horizon 24 | If a Source drops mid-Sync, the disk fills or the host reboots, can dlt state restored from the Warehouse hold an older cursor than the loaded data (duplicates) or a newer one (skipped rows)? Still unproven.
-- 2026-11-30 | horizon 24 | Killed load with a pending dlt package in .adops/dlt/<env>: on the next run (or after a release switch), does dlt replay it, drop it or fail? And does the restored Incremental Cursor agree with the replayed data?
-- 2026-11-30 | horizon 24 | h17 overlap: a scheduled run on an old release finishes after a changed-only deploy. Does it save Step Fingerprints that no longer match the data? Parallel Pipelines now make this overlap more likely.
-- 2026-11-30 | horizon 24 | h17 overlap: plan_deploy reads fingerprints before it takes the lock. Can a concurrent run of another Pipeline, or of the same one, make the changed-only plan stale?
-- 2026-11-30 | horizon 24 | Deploy-while-running on a DuckDB Server (flock, release switch, DuckDB file-lock release race): still never tried.
-- 2026-11-30 | horizon 24 | Under parallel Postgres runs, does a long dbt build push other Pipelines' Transforms past the 30-min dbt Lock wait into TransformBusyError (not retried)? How often over days?
+- 2026-11-30 | horizon 24 | If a Source drops mid-Sync, the disk fills or the host reboots, can dlt state restored from the Warehouse hold an older cursor than the loaded data (duplicates) or a newer one — resolved (MAP 2026-12-03 review)
+- 2026-11-30 | horizon 24 | Killed load with a pending dlt package in .adops/dlt/<env>: on the next run (or after a release switch), does dlt replay it, drop it or fail? And does the restored Incremental — resolved (MAP 2026-12-03 review)
+- 2026-11-30 | horizon 24 | h17 overlap: a scheduled run on an old release finishes after a changed-only deploy. Does it save Step Fingerprints that no longer match the data? Parallel Pipelines now make — resolved (MAP 2026-12-03 review)
+- 2026-11-30 | horizon 24 | h17 overlap: plan_deploy reads fingerprints before it takes the lock. Can a concurrent run of another Pipeline, or of the same one, make the changed-only plan stale? — resolved (MAP 2026-12-03 review)
+- 2026-11-30 | horizon 24 | Deploy-while-running on a DuckDB Server (flock, release switch, DuckDB file-lock release race): still never tried. — resolved (MAP 2026-12-03 review)
+- 2026-11-30 | horizon 24 | Under parallel Postgres runs, does a long dbt build push other Pipelines' Transforms past the 30-min dbt Lock wait into TransformBusyError (not retried)? How often over days? — resolved (MAP 2026-12-03 review)
 - 2026-11-30 | horizon 24 | Can a Sync from Pipeline B that loads raw tables while Pipeline A's Transform reads them give half-loaded inputs or lock waits? The dbt Lock serializes only Transforms.
-- 2026-11-30 | horizon 24 | If a reboot hits during the 300 s retry wait, the in-process resume dict is lost. Does that really give FAILURE, one alert and a full run on the next tick, as h12/h23 assume?
-- 2026-11-30 | horizon 24 | Does a backfill that overlaps a scheduled run of the same Pipeline, or a crash mid-backfill, leave the Incremental Cursor rewound, which would mean repeated reloads on later runs?
-- 2026-11-30 | horizon 24 | Does the back-up-and-restore playbook still restore a consistent Server (adops schema, _dlt_pipeline_state, release folders) when the backup is taken during parallel runs?
-- 2026-11-30 | horizon 24 | With Run Slots per Pipeline, does the Postgres Server's memory and disk (dbt, dlt staging, Dagster storage, logs) stay bounded over a multi-day run?
+- 2026-11-30 | horizon 24 | If a reboot hits during the 300 s retry wait, the in-process resume dict is lost. Does that really give FAILURE, one alert and a full run on the next tick, as h12/h23 assume? — resolved (MAP 2026-12-03 review)
+- 2026-11-30 | horizon 24 | Does a backfill that overlaps a scheduled run of the same Pipeline, or a crash mid-backfill, leave the Incremental Cursor rewound, which would mean repeated reloads on later — resolved (MAP 2026-12-03 review)
+- 2026-11-30 | horizon 24 | Does the back-up-and-restore playbook still restore a consistent Server (adops schema, _dlt_pipeline_state, release folders) when the backup is taken during parallel runs? — resolved (MAP 2026-12-03 review)
+- 2026-11-30 | horizon 24 | With Run Slots per Pipeline, does the Postgres Server's memory and disk (dbt, dlt staging, Dagster storage, logs) stay bounded over a multi-day run? — resolved (MAP 2026-12-03 review)
 - 2026-11-30 | horizon 24 | Phase dbt-lock-around-transforms should add the dbt Lock to the promotion.md lock section; phase 1 left it out by amendment because the lock did not exist yet. — resolved
 - 2026-12-02 | horizon 26 | Can a test reproduce the soak's 'table does not exist' after a Warehouse switch? — resolved by test_dlt_sync pending-load switch test
 - 2026-12-02 | horizon 26 | Upgrade + Warehouse switch in one step: an unstamped .adops/dlt/<env> is adopted under the new Warehouse, so a pending package can still break the first sync
 - [open] 2026-12-03 | horizon 29 | e2e flake: test_killed_cli_backfill_fails_alerts_once_and_frees_the_schedule[postgres] failed once at `dagster schedule stop` 2 s after start (passed on rerun); set_schedule hides stderr.
+- 2026-12-04 | horizon 30 | test_the_measured_use_matches_df fails on macOS APFS (disk_usage 69% vs df 67%); passes on Linux CI; h29 Disk Alert code, untouched by h30 — fix or skip on darwin? — resolved
+- 2026-12-04 | horizon 30 | flaky test_a_warehouse_switch_prints_one_line_with_the_kept_folder_only (port "5433" vs timestamp digits) — fix the assertion to match the port in context?
+- 2026-12-04 | horizon 30 | Slow-run trial blocked: add a phase where run_status holds up to ~25 s while running and the Skills say not to end the turn while running, then repeat the trial — user chose REPLAN

@@ -1,5 +1,6 @@
 import ast
 import os
+import shutil
 import sqlite3
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -22,7 +23,12 @@ from adops.application.ports import (
     WarehouseLocked,
     WarehouseUnreachable,
 )
-from adops.application.run_pipeline import StepError, run_pipeline
+from adops.application.run_pipeline import (
+    PlannedTransformStep,
+    StepError,
+    TransformFailedError,
+    run_pipeline,
+)
 from adops.domain.pipeline import SyncStep
 from adops.domain.schema_snapshot import TableShape
 from adops.domain.transform import (
@@ -225,9 +231,7 @@ def test_passing_build_reports_every_test_with_its_model_and_zero_failures(
 def test_failing_test_reports_the_exact_number_of_failing_rows(
     root: Path, transform: DbtTransform, duck: ResolvedDuckDb
 ):
-    write_dbt_project(
-        root, {"orders": orders_sql((1, "paid"), (2, None), (3, None), (4, None))}
-    )
+    write_dbt_project(root, {"orders": orders_sql((1, "paid"), (2, None), (3, None), (4, None))})
 
     facts = facts_by_name(transform.run(STEP, duck))
 
@@ -358,9 +362,7 @@ class RecordingProbe:
 
 
 def write_broken_model(root: Path) -> None:
-    write_dbt_project(
-        root, {"orders": HEALTHY_ORDERS, "broken": f"select * from {ERROR_SENTINEL}"}
-    )
+    write_dbt_project(root, {"orders": HEALTHY_ORDERS, "broken": f"select * from {ERROR_SENTINEL}"})
 
 
 @pytest.mark.parametrize("failure", ["crash", "failed models"])
@@ -614,6 +616,147 @@ def test_unknown_warehouse_kind_is_rejected_clearly(root: Path):
         profile_renderer("oracle")
     with pytest.raises(UnknownConnectionKindError, match="known: duckdb, postgres"):
         DbtTransform(root, warehouse_kind="oracle")
+
+
+# External Access: an Assistant run's dbt cannot reach any DuckDB file but its own
+
+
+def rendered_target(kind: str, warehouse, assistant_run: bool, root: Path) -> dict:
+    render = DbtTransform(root, warehouse_kind=kind, assistant_run=assistant_run).render_profile
+    profile = yaml.safe_load(render("adops", warehouse, root, TARGET_SCHEMA))
+    return profile["adops"]["outputs"]["warehouse"]
+
+
+def test_an_assistant_duckdb_profile_opens_the_file_with_external_access_off(root: Path):
+    target = rendered_target("duckdb", ResolvedDuckDb("wh.duckdb"), True, root)
+
+    assert target["config_options"] == {"enable_external_access": False}
+    assert "settings" not in target
+
+
+def test_a_cli_duckdb_profile_is_the_same_as_before(root: Path):
+    target = rendered_target("duckdb", ResolvedDuckDb("wh.duckdb"), False, root)
+
+    assert target == {
+        "type": "duckdb",
+        "path": str(root / "wh.duckdb"),
+        "schema": "analytics",
+        "threads": 1,
+    }
+    assert profile_renderer("duckdb", assistant_run=False) is render_duckdb_profile
+
+
+def test_an_assistant_postgres_profile_is_the_same_as_before(root: Path):
+    assert profile_renderer("postgres", assistant_run=True) is render_postgres_profile
+    assert "config_options" not in rendered_target("postgres", WAREHOUSE, True, root)
+
+
+def test_duckdb_opens_and_writes_its_own_file_with_external_access_off(tmp_path: Path):
+    path = tmp_path / "data" / "wh.duckdb"
+    path.parent.mkdir()
+
+    with duckdb.connect(str(path), config={"enable_external_access": False}) as connection:
+        connection.execute("CREATE TABLE kept AS SELECT 42 AS answer")
+    with duckdb.connect(str(path), read_only=True) as connection:
+        assert connection.execute("SELECT answer FROM kept").fetchall() == [(42,)]
+
+
+def duckdb_tables(path: Path) -> set[str]:
+    with duckdb.connect(str(path), read_only=True) as connection:
+        rows = connection.execute("SELECT table_name FROM information_schema.tables").fetchall()
+    return {name for (name,) in rows}
+
+
+def write_attacher(root: Path, other: Path) -> None:
+    config = f"materialized='table', pre_hook=\"ATTACH '{other}' AS other\""
+    attacher = f"{{{{ config({config}) }}}}\nselect id from other.keep"
+    write_dbt_project(root, {"attacher": attacher}, schema="version: 2\n")
+
+
+@pytest.fixture
+def other_database(tmp_path: Path) -> Path:
+    other = tmp_path / "stage-elsewhere.duckdb"
+    with duckdb.connect(str(other)) as connection:
+        connection.execute("CREATE TABLE keep AS SELECT 1 AS id")
+    return other
+
+
+def test_an_assistant_run_cannot_attach_another_duckdb_file(
+    root: Path, duck: ResolvedDuckDb, other_database: Path
+):
+    write_attacher(root, other_database)
+    transform = DbtTransform(root, warehouse_kind="duckdb", assistant_run=True)
+    step = PlannedTransformStep(STEP, duck, "shop", transform)
+
+    with pytest.raises(TransformFailedError) as raised:
+        step(Unused())  # type: ignore[arg-type]
+
+    message = str(raised.value)
+    assert message == "Pipeline shop, Step transform_shop: dbt run failed (models: attacher)"
+    assert str(other_database) not in message
+    assert "Permission" not in message and "disabled" not in message
+    assert duckdb_tables(other_database) == {"keep"}
+    assert "attacher" not in duckdb_tables(Path(duck.path))
+
+
+def test_a_cli_run_can_still_attach_so_the_block_is_what_stops_the_assistant(
+    root: Path, duck: ResolvedDuckDb, other_database: Path
+):
+    write_attacher(root, other_database)
+
+    result = DbtTransform(root, warehouse_kind="duckdb").run(STEP, duck)
+
+    assert result.failed_models == ()
+    with duckdb.connect(duck.path, read_only=True) as connection:
+        assert connection.execute("SELECT id FROM analytics.attacher").fetchall() == [(1,)]
+
+
+def test_the_plain_starter_dbt_project_builds_in_an_assistant_run(root: Path, duck: ResolvedDuckDb):
+    shutil.copytree(Path(adops.__file__).parent / "templates" / "plain" / "dbt", root / "dbt")
+    transform = DbtTransform(root, warehouse_kind="duckdb", assistant_run=True)
+
+    result = PlannedTransformStep(STEP, duck, "shop", transform)(Unused())  # type: ignore[arg-type]
+
+    assert result.checks == ()
+    with duckdb.connect(duck.path, read_only=True) as connection:
+        rows = connection.execute("SELECT id, message FROM analytics.starter").fetchall()
+    assert rows == [(1, "hello from adops")]
+
+
+PLANTED_PROFILE = """
+adops:
+  target: warehouse
+  outputs:
+    warehouse:
+      type: duckdb
+      path: '{path}'
+"""
+
+
+@pytest.mark.parametrize(("in_project", "in_environ"), [(True, False), (False, True), (True, True)])
+def test_a_planted_profile_never_moves_the_build_to_another_file(
+    tmp_path: Path,
+    root: Path,
+    duck: ResolvedDuckDb,
+    monkeypatch: pytest.MonkeyPatch,
+    in_project: bool,
+    in_environ: bool,
+):
+    planted = tmp_path / "planted.duckdb"
+    write_dbt_project(root, {"orders": HEALTHY_ORDERS})
+    if in_project:
+        (root / "dbt" / "profiles.yml").write_text(PLANTED_PROFILE.format(path=planted))
+    if in_environ:
+        profiles_dir = tmp_path / "planted-profiles"
+        profiles_dir.mkdir()
+        (profiles_dir / "profiles.yml").write_text(PLANTED_PROFILE.format(path=planted))
+        monkeypatch.setenv("DBT_PROFILES_DIR", str(profiles_dir))
+
+    result = DbtTransform(root, warehouse_kind="duckdb", assistant_run=True).run(STEP, duck)
+
+    assert result.failed_models == ()
+    assert "orders" in duckdb_tables(Path(duck.path))
+    assert not planted.exists()
 
 
 SHOP_SOURCES = """

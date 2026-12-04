@@ -33,6 +33,13 @@ writing it."
 - Call `mcp__adops__run` with the Pipeline's name and `environment="dev"`, once. Do not also
   call `mcp__adops__preview`: it runs the whole Pipeline again and its reply holds nothing the
   run's reply does not.
+- The run goes on in the background: the reply is only a `run_id` and the state `running`.
+  Keep the `run_id`. Call `mcp__adops__run_status` with it, and again after a short wait, until
+  its `state` is `succeeded` or `failed`. A `running` state is not a result: never report the
+  run as passed while it is running. Its `result` then holds the fields read below.
+- If `result` holds only an `error`, the run could not run at all: explain that error as in
+  step 3. "busy with another run; try again later" means another run is using the dev
+  Warehouse right now; wait for it to finish, then start this run once more.
 - If `succeeded` is true, tell the person which Steps ran and how many rows each loaded
   (`rows_loaded`).
 - For each Step with a `preview`, tell the person in plain numbers how many rows it would
@@ -65,8 +72,9 @@ When `succeeded` is false, do not just say "it failed". Read the reply and expla
 
 ## When a run takes a long time
 
-A long run may stop answering in the Assistant before it finishes, while it keeps running in
-the background. That is not a failure, and you must not start the run again, because two runs
-would then work on the same tables. Tell the person the run is still going. Then call
-`mcp__adops__read_logs` with `environment="dev"`: the newest log shows whether the run has
-finished and how it ended. Check again after a short while if it is not done yet.
+A long run stays `running` in `mcp__adops__run_status` for a while. That is not a failure, and
+you must not start the run again, because two runs would then work on the same tables. Tell the
+person the run is still going, wait a short while and call `mcp__adops__run_status` again with
+the same `run_id`. If it ends `failed` with "the run stopped without a result", the run ended
+without finishing, for example because the computer went to sleep; say so and offer to run it
+once more.

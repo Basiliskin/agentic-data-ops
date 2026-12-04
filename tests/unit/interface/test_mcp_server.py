@@ -1,12 +1,14 @@
 import io
 import json
 import os
+import subprocess
 import sys
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import anyio
+import duckdb
 import pytest
 from mcp.shared.memory import create_connected_server_and_client_session
 from mcp.types import CallToolResult, TextContent
@@ -24,6 +26,7 @@ from typer.testing import CliRunner
 from adops.application.ports import (
     PreviewSample,
     ResolvedConnection,
+    ResolvedDuckDb,
     ReverseSyncPreview,
     RunPlan,
     RunResult,
@@ -49,6 +52,7 @@ from adops.domain.checks import CheckResult, CheckStatus, SourceFacts
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_project_settings
 from adops.domain.schema_snapshot import TableShape
+from adops.infrastructure.background_runs import runs_dir, write_status
 from adops.infrastructure.connection_probe import DriverConnectionProbe
 from adops.infrastructure.run_log_store import write_run_log
 from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT
@@ -60,7 +64,17 @@ from adops.interface.assistant_files import (
     NOT_READABLE_TEXT,
     NOT_WRITABLE_TEXT,
 )
-from adops.interface.mcp_server import ONLY_RUN_LOGS
+from adops.interface.mcp_server import (
+    CHILD_ENTRY,
+    NO_SUCH_RUN,
+    ONLY_DEV_OR_BRANCH_RUNS,
+    ONLY_RUN_IDS,
+    ONLY_RUN_LOGS,
+    POLL_RUN_STATUS,
+    START_GRACE,
+    STOPPED_WITHOUT_RESULT,
+    BackgroundRunRequest,
+)
 from adops.interface.run_command import error_lines
 from adops.interface.validate_command import validate_project
 
@@ -80,6 +94,7 @@ TOOLS = {
     "edit_file",
     "read_logs",
     "test_connection",
+    "run_status",
 }
 
 SEAMS = (
@@ -93,10 +108,20 @@ SEAMS = (
     "build_project_files",
     "build_run_log_writer",
     "build_connection_probe",
+    "build_run_launcher",
+    "build_run_clock",
+    "build_run_liveness",
 )
-MCP_SEAMS = {"build_connection_probe"}
+MCP_SEAMS = {
+    "build_connection_probe",
+    "build_run_launcher",
+    "build_run_clock",
+    "build_run_liveness",
+}
 RUN_LOG_SEAMS = ["build_run_log_writer", "build_clock"]
+START_SEAMS = ["build_run_clock", "build_run_launcher"]
 NOW = datetime(2026, 11, 22, 9, 30, tzinfo=UTC)
+RUN_ID = "0123456789abcdef0123456789abcdef"
 
 DEV_SHARES_STAGE_WAREHOUSE = SETTINGS.replace(
     "host: localhost, port: 5433, database: w_dev", "host: 127.0.0.1, port: 5433, database: w_stage"
@@ -199,8 +224,22 @@ class FakeProbe:
 
 
 @dataclass
+class FakeRunClock:
+    moment: datetime = NOW
+
+    def now(self) -> datetime:
+        return self.moment
+
+
+@dataclass
 class Seams:
     orchestrator: FakeOrchestrator = field(default_factory=FakeOrchestrator)
+    launched: list[BackgroundRunRequest] = field(default_factory=list)
+    run_child: bool = True
+    alive: bool = False
+    liveness_checks: list[str] = field(default_factory=list)
+    on_liveness_check: object = None
+    run_clock: FakeRunClock = field(default_factory=FakeRunClock)
     fingerprints: StageFingerprints = field(default_factory=StageFingerprints)
     sync: AcceptSync = field(default_factory=AcceptSync)
     snapshots: InMemorySnapshots = field(default_factory=InMemorySnapshots)
@@ -214,6 +253,19 @@ class Seams:
     ) -> Path:
         self.run_logs.append((environment, pipeline, text))
         return project / "run.log"
+
+    def launch(self, project: Path, request: BackgroundRunRequest) -> None:
+        """The hidden child, run in this process instead of spawned."""
+        self.launched.append(request)
+        if self.run_child:
+            result = runner.invoke(cli.app, request.arguments(project))
+            assert result.exit_code == 0, result.output
+
+    def is_alive(self, run_id: str) -> bool:
+        self.liveness_checks.append(run_id)
+        if callable(self.on_liveness_check):
+            self.on_liveness_check()
+        return self.alive
 
 
 @dataclass
@@ -235,6 +287,9 @@ def seams(monkeypatch):
         "build_run_log_writer": lambda *_: fake.write_run_log,
         "build_clock": lambda *_: FixedClock(),
         "build_connection_probe": lambda *_: fake.probe,
+        "build_run_launcher": lambda project: lambda request: fake.launch(project, request),
+        "build_run_clock": lambda *_: fake.run_clock,
+        "build_run_liveness": lambda *_: fake.is_alive,
     }
 
     def spy(name):
@@ -260,23 +315,51 @@ def project(tmp_path, monkeypatch):
     return tmp_path
 
 
-async def run_tool(project: Path, **arguments: object) -> CallToolResult:
-    result = await call_tool(project, "run", arguments)
-    assert_no_secret(result)
+async def run_tool(project: Path, tool: str = "run", **arguments: object) -> CallToolResult:
+    """`run` or `preview`, then `run_status` for the run id it returned; a refusal as it came."""
+    started = await call_tool(project, tool, arguments)
+    assert_no_secret(started)
+    if started.isError:
+        return started
+    return await status_tool(project, started.structuredContent["run_id"])
+
+
+async def status_tool(project: Path, run_id: str, secrets=None) -> CallToolResult:
+    result = await call_tool(project, "run_status", {"run_id": run_id})
+    assert_no_secret(result, secrets)
     return result
+
+
+def outcome(result: CallToolResult) -> dict:
+    """The finished run's reply, as the synchronous tool used to return it."""
+    assert not result.isError, error_text(result)
+    assert result.structuredContent["state"] in ("succeeded", "failed")
+    return result.structuredContent["result"]
+
+
+def failure(result: CallToolResult) -> str:
+    assert result.structuredContent["state"] == "failed"
+    return outcome(result)["error"]
 
 
 def assert_nothing_touched(seams, locks):
     assert seams.calls == []
     assert locks.events == []
     assert locks.timeouts == []
+    assert seams.launched == []
+
+
+def assert_no_run_started(project: Path) -> None:
+    assert not runs_dir(project).exists()
 
 
 async def test_run_in_dev_returns_the_steps_as_plain_json(project, seams, locks):
     result = await run_tool(project, pipeline="shop_sync", environment="dev")
 
-    assert not result.isError
-    reply = result.structuredContent
+    assert result.structuredContent["state"] == "succeeded"
+    assert result.structuredContent["kind"] == "run"
+    assert result.structuredContent["environment"] == "dev"
+    reply = outcome(result)
     assert json.loads(json.dumps(reply)) == {
         "pipeline": "shop_sync",
         "environment": "dev",
@@ -306,7 +389,7 @@ async def test_run_in_dev_returns_the_steps_as_plain_json(project, seams, locks)
 async def test_run_in_a_branch_builds_it_from_stage_under_stages_lock(project, seams, locks):
     result = await run_tool(project, pipeline="shop_sync", branch="feature/x")
 
-    assert not result.isError
+    assert outcome(result)["environment"] == "br_feature_x"
     assert result.structuredContent["environment"] == "br_feature_x"
     assert [plan.environment for plan in seams.orchestrator.plans] == ["br_feature_x"]
     assert locks.events == [("enter", "stage"), ("exit", "stage")]
@@ -321,7 +404,7 @@ async def test_a_preview_reports_counts_and_sample_keys_only(project, seams, loc
 
     result = await run_tool(project, pipeline="shop_sync", environment="dev")
 
-    assert result.structuredContent["steps"][0]["preview"] == {
+    assert outcome(result)["steps"][0]["preview"] == {
         "would_insert": 1,
         "would_update": 1,
         "would_delete": 1,
@@ -340,10 +423,9 @@ async def test_a_step_that_reports_a_write_is_refused(project, seams, locks):
 
     result = await run_tool(project, pipeline="shop_sync", environment="dev")
 
-    text = error_text(result)
+    text = failure(result)
     assert "reported a write in dev" in text
     assert "passed" not in text
-    assert result.structuredContent is None
 
 
 @pytest.mark.parametrize(
@@ -364,6 +446,7 @@ async def test_every_other_environment_is_refused_before_anything_runs(
 
     assert "exactly `dev`" in error_text(result)
     assert_nothing_touched(seams, locks)
+    assert_no_run_started(project)
 
 
 async def test_dev_sharing_stages_warehouse_is_refused_before_anything_runs(tmp_path, seams, locks):
@@ -374,6 +457,7 @@ async def test_dev_sharing_stages_warehouse_is_refused_before_anything_runs(tmp_
     assert_no_secret(result, secret_values(DEV_SHARES_STAGE_WAREHOUSE))
     assert "dev uses the same database as stage" in error_text(result)
     assert_nothing_touched(seams, locks)
+    assert_no_run_started(tmp_path)
 
 
 async def test_dev_sharing_a_duckdb_file_with_stage_is_refused(tmp_path, seams, locks):
@@ -393,18 +477,20 @@ environments:
     assert_no_secret(result, secret_values(settings))
     assert "dev uses the same database as stage" in error_text(result)
     assert_nothing_touched(seams, locks)
+    assert_no_run_started(tmp_path)
 
 
 async def test_adops_yaml_is_read_again_on_every_call(project, seams, locks):
     first = await run_tool(project, pipeline="shop_sync", environment="dev")
     (project / "adops.yaml").write_text(DEV_SHARES_STAGE_WAREHOUSE)
     seams.calls.clear()
+    seams.launched.clear()
     locks.events.clear()
     locks.timeouts.clear()
 
     second = await call_tool(project, "run", {"pipeline": "shop_sync", "environment": "dev"})
 
-    assert not first.isError
+    assert first.structuredContent["state"] == "succeeded"
     assert_no_secret(second)
     assert "dev uses the same database as stage" in error_text(second)
     assert_nothing_touched(seams, locks)
@@ -415,9 +501,7 @@ async def test_a_held_dev_lock_replies_busy_at_once(project, seams, locks):
 
     result = await run_tool(project, pipeline="shop_sync", environment="dev")
 
-    assert error_text(result) == (
-        "Error executing tool run: The dev Warehouse is busy with another run; try again later."
-    )
+    assert failure(result) == "The dev Warehouse is busy with another run; try again later."
     assert locks.timeouts == [0]
     assert "build_orchestrator" in seams.calls
     assert seams.orchestrator.plans == []
@@ -428,9 +512,9 @@ async def test_a_held_stage_lock_replies_busy_for_a_branch_run(project, seams, l
 
     result = await run_tool(project, pipeline="shop_sync", branch="feat")
 
-    assert "The stage Warehouse is busy with another run; try again later." in error_text(result)
+    assert failure(result) == "The stage Warehouse is busy with another run; try again later."
     assert locks.timeouts == [0]
-    assert seams.calls == RUN_LOG_SEAMS
+    assert seams.calls == START_SEAMS + RUN_LOG_SEAMS
     assert seams.run_logs == [
         (
             "br_feat",
@@ -442,9 +526,10 @@ async def test_a_held_stage_lock_replies_busy_for_a_branch_run(project, seams, l
 
 @pytest.mark.parametrize("tool", ["run", "preview"])
 async def test_an_mcp_run_writes_one_run_log_of_the_cli_output(project, seams, locks, tool):
-    result = await call_tool(project, tool, {"pipeline": "shop_sync", "environment": "dev"})
+    result = await run_tool(project, tool, pipeline="shop_sync", environment="dev")
 
-    assert not result.isError
+    assert result.structuredContent["state"] == "succeeded"
+    assert result.structuredContent["run_log"] is None
     assert seams.run_logs == [
         (
             "dev",
@@ -479,7 +564,7 @@ async def test_a_branch_run_without_stages_secret_names_the_secret_reference(pro
 
     result = await run_tool(project, pipeline="shop_sync", branch="feat")
 
-    assert "ADOPS_MCP_STAGE_WAREHOUSE_PASSWORD" in error_text(result)
+    assert "ADOPS_MCP_STAGE_WAREHOUSE_PASSWORD" in failure(result)
     assert locks.events == []
 
 
@@ -488,9 +573,9 @@ async def test_a_branch_run_before_stage_ran_rebuilds_every_step(project, seams,
 
     result = await run_tool(project, pipeline="shop_sync", branch="feat")
 
-    assert not result.isError
-    assert result.structuredContent["environment"] == "br_feat"
-    assert [step["status"] for step in result.structuredContent["steps"]] == ["passed"]
+    reply = outcome(result)
+    assert reply["environment"] == "br_feat"
+    assert [step["status"] for step in reply["steps"]] == ["passed"]
     [plan] = seams.orchestrator.plans
     assert [task.name for task in plan.steps] == ["sync_shop"]
     assert seams.fingerprints.saved == {}
@@ -506,12 +591,13 @@ async def test_invalid_adops_yaml_returns_the_validation_lines(project, seams, l
 
     assert error_text(result) == "Error executing tool run: " + "\n".join(error_lines(caught.value))
     assert_nothing_touched(seams, locks)
+    assert_no_run_started(project)
 
 
 async def test_a_missing_pipeline_file_is_named(project, seams, locks):
     result = await run_tool(project, pipeline="nope", environment="dev")
 
-    assert error_text(result) == "Error executing tool run: pipelines/nope.yaml: file not found"
+    assert failure(result) == "pipelines/nope.yaml: file not found"
 
 
 async def test_an_unreachable_warehouse_fails_the_first_step(project, seams, locks):
@@ -519,7 +605,8 @@ async def test_an_unreachable_warehouse_fails_the_first_step(project, seams, loc
 
     result = await run_tool(project, pipeline="shop_sync", environment="dev")
 
-    reply = result.structuredContent
+    reply = outcome(result)
+    assert result.structuredContent["state"] == "failed"
     assert reply["succeeded"] is False
     assert reply["steps"][0]["status"] == "failed"
     assert reply["steps"][0]["error"] == str(WarehouseUnreachableError("shop_sync", "sync_shop"))
@@ -531,7 +618,232 @@ async def test_an_unexpected_error_is_reduced_to_its_type(project, seams, locks)
 
     result = await run_tool(project, pipeline="shop_sync", environment="dev")
 
-    assert error_text(result) == "Error executing tool run: unexpected RuntimeError"
+    assert failure(result) == "unexpected RuntimeError"
+
+
+@pytest.mark.parametrize("tool", ["run", "preview"])
+@pytest.mark.parametrize(
+    ("arguments", "environment", "branch"),
+    [({"environment": "dev"}, "dev", None), ({"branch": "feat"}, "br_feat", "feat")],
+)
+async def test_a_run_replies_with_a_run_id_at_once_and_runs_only_in_the_child(
+    project, seams, locks, tool, arguments, environment, branch
+):
+    seams.run_child = False
+
+    result = await call_tool(project, tool, {"pipeline": "shop_sync", **arguments})
+
+    assert_no_secret(result)
+    reply = result.structuredContent
+    assert reply == {"run_id": reply["run_id"], "state": "running", "note": POLL_RUN_STATUS}
+    assert len(reply["run_id"]) == 32
+    assert int(reply["run_id"], 16) >= 0
+    assert seams.launched == [
+        BackgroundRunRequest(reply["run_id"], "shop_sync", branch, tool == "preview")
+    ]
+    assert seams.orchestrator.plans == []
+    assert locks.events == []
+    assert locks.timeouts == []
+    assert seams.calls == START_SEAMS
+    stored = json.loads((runs_dir(project) / f"{reply['run_id']}.json").read_text())
+    assert stored == {
+        "run_id": reply["run_id"],
+        "state": "running",
+        "kind": tool,
+        "environment": environment,
+        "run_log": None,
+        "result": None,
+        "started_at": NOW.isoformat(),
+    }
+
+
+@pytest.mark.parametrize("tool", ["run", "preview"])
+async def test_a_branch_run_without_a_stage_environment_is_refused_at_once(
+    tmp_path, seams, locks, tool
+):
+    settings = SETTINGS.split("  stage:")[0]
+    write_project(tmp_path, settings)
+
+    result = await call_tool(tmp_path, tool, {"pipeline": "shop_sync", "branch": "feat"})
+
+    assert_no_secret(result, secret_values(settings))
+    assert "stage" in error_text(result)
+    assert seams.launched == []
+    assert_no_run_started(tmp_path)
+
+
+def test_the_default_launcher_spawns_the_hidden_child_detached_with_its_own_secrets(
+    project, monkeypatch
+):
+    secrets = secret_values()
+    for name, value in secrets.items():
+        monkeypatch.setenv(name, value)
+    spawned: list[tuple[list[str], dict]] = []
+    monkeypatch.setattr(
+        mcp_server.subprocess, "Popen", lambda argv, **kwargs: spawned.append((argv, kwargs))
+    )
+    launch = mcp_server.build_run_launcher(project)
+
+    launch(BackgroundRunRequest(RUN_ID, "shop_sync", None, False))
+    launch(BackgroundRunRequest(RUN_ID, "shop_sync", "feat", True))
+
+    [(dev_argv, dev), (branch_argv, branch)] = spawned
+    for kwargs in (dev, branch):
+        assert kwargs["stdin"] is subprocess.DEVNULL
+        assert kwargs["stdout"] is subprocess.DEVNULL
+        assert kwargs["stderr"] is subprocess.DEVNULL
+        assert kwargs["start_new_session"] is True
+        assert kwargs["cwd"] == project
+    child = ["--run-id", RUN_ID, "--pipeline", "shop_sync", "--project", str(project)]
+    assert dev_argv == [sys.executable, "-c", CHILD_ENTRY, "assistant-run", *child]
+    assert branch_argv[3:] == ["assistant-run", *child, "--branch", "feat", "--preview"]
+    dev_values = set(dev["env"].values())
+    branch_values = set(branch["env"].values())
+    for name, value in secrets.items():
+        assert (value in dev_values) == ("_STAGE_" not in name and "_PROD_" not in name)
+        assert (value in branch_values) == ("_DEV_" not in name and "_PROD_" not in name)
+    assert dev["env"]["PATH"] == os.environ["PATH"]
+
+
+def test_the_seams_build_the_real_clock_and_liveness(tmp_path):
+    clock = mcp_server.build_run_clock(tmp_path)
+    assert clock.now().tzinfo is not None
+    assert mcp_server.build_run_liveness(tmp_path)(RUN_ID) is False
+
+
+def plant_status(project: Path, run_id: str = RUN_ID, **fields: object) -> None:
+    status = {
+        "run_id": run_id,
+        "state": "running",
+        "kind": "run",
+        "environment": "dev",
+        "run_log": None,
+        "result": None,
+        "started_at": NOW.isoformat(),
+        **fields,
+    }
+    write_status(project, run_id, status)
+
+
+async def test_run_status_of_a_live_run_is_running(project, seams):
+    plant_status(project)
+    seams.alive = True
+    seams.run_clock.moment = NOW + START_GRACE * 10
+
+    result = await status_tool(project, RUN_ID)
+
+    assert result.structuredContent == {
+        "run_id": RUN_ID,
+        "state": "running",
+        "kind": "run",
+        "environment": "dev",
+        "run_log": None,
+        "result": None,
+    }
+    assert seams.liveness_checks == [RUN_ID]
+
+
+async def test_run_status_of_a_dead_child_inside_the_start_grace_is_still_running(project, seams):
+    plant_status(project, environment="br_feat", kind="preview")
+    seams.run_clock.moment = NOW + START_GRACE
+
+    result = await status_tool(project, RUN_ID)
+
+    assert result.structuredContent["state"] == "running"
+    assert result.structuredContent["environment"] == "br_feat"
+    assert result.structuredContent["result"] is None
+
+
+async def test_run_status_of_a_dead_child_after_the_start_grace_is_failed(project, seams):
+    plant_status(project)
+    seams.run_clock.moment = NOW + START_GRACE + timedelta(seconds=1)
+
+    result = await status_tool(project, RUN_ID)
+
+    assert result.structuredContent["state"] == "failed"
+    assert result.structuredContent["result"] == {"error": STOPPED_WITHOUT_RESULT}
+    stored = json.loads((runs_dir(project) / f"{RUN_ID}.json").read_text())
+    assert stored["state"] == "running"
+
+
+async def test_run_status_reads_the_result_a_child_left_while_it_was_checked(project, seams):
+    plant_status(project)
+    seams.run_clock.moment = NOW + START_GRACE * 2
+    finished = {"error": "The dev Warehouse is busy with another run; try again later."}
+    seams.on_liveness_check = lambda: plant_status(
+        project, state="failed", result=finished, run_log="20261122T093000Z-shop_sync.log"
+    )
+
+    result = await status_tool(project, RUN_ID)
+
+    assert result.structuredContent["state"] == "failed"
+    assert result.structuredContent["result"] == finished
+    assert result.structuredContent["run_log"] == "20261122T093000Z-shop_sync.log"
+
+
+async def test_run_status_of_a_finished_run_never_checks_liveness(project, seams):
+    plant_status(project, state="succeeded", result={"error": "x"})
+
+    result = await status_tool(project, RUN_ID)
+
+    assert result.structuredContent["state"] == "succeeded"
+    assert seams.liveness_checks == []
+
+
+@pytest.fixture
+def status_reads(monkeypatch):
+    reads: list[str] = []
+    real = mcp_server.read_status
+
+    def spy(project, run_id):
+        reads.append(run_id)
+        return real(project, run_id)
+
+    monkeypatch.setattr(mcp_server, "read_status", spy)
+    return reads
+
+
+@pytest.mark.parametrize(
+    "run_id",
+    ["../../adops.yaml", "/etc/passwd", f"../logs/dev/{RUN_ID}", RUN_ID.upper(), RUN_ID + "0", ""],
+)
+async def test_run_status_refuses_anything_but_a_run_id_before_reading(
+    project, seams, status_reads, run_id
+):
+    result = await status_tool(project, run_id)
+
+    assert error_text(result) == f"Error executing tool run_status: {ONLY_RUN_IDS}"
+    assert status_reads == []
+    assert seams.liveness_checks == []
+
+
+async def test_run_status_names_an_unknown_run_id(project, seams, status_reads):
+    result = await status_tool(project, RUN_ID)
+
+    assert error_text(result) == f"Error executing tool run_status: {NO_SUCH_RUN}"
+    assert status_reads == [RUN_ID]
+
+
+async def test_run_status_refuses_a_symlinked_status_file(project, seams, tmp_path_factory):
+    elsewhere = tmp_path_factory.mktemp("elsewhere") / "status.json"
+    elsewhere.write_text(json.dumps({"state": "succeeded", "environment": "dev"}))
+    runs_dir(project).mkdir(parents=True)
+    (runs_dir(project) / f"{RUN_ID}.json").symlink_to(elsewhere)
+
+    result = await status_tool(project, RUN_ID)
+
+    assert error_text(result) == f"Error executing tool run_status: {ONLY_RUN_IDS}"
+
+
+@pytest.mark.parametrize("environment", ["prod", "stage", "qa", None, 7])
+async def test_run_status_refuses_a_record_outside_dev_and_branches(project, seams, environment):
+    secret = secret_values()["ADOPS_MCP_PROD_WAREHOUSE_PASSWORD"]
+    plant_status(project, environment=environment, state="succeeded", result={"error": secret})
+
+    result = await status_tool(project, RUN_ID)
+
+    assert error_text(result) == f"Error executing tool run_status: {ONLY_DEV_OR_BRANCH_RUNS}"
+    assert seams.liveness_checks == []
 
 
 def test_assert_no_secret_catches_a_secret_in_structured_content():
@@ -735,9 +1047,7 @@ ROW_VALUE = "ROWVALUE-zz9"
 
 
 async def preview_tool(project: Path, **arguments: object) -> CallToolResult:
-    result = await call_tool(project, "preview", arguments)
-    assert_no_secret(result)
-    return result
+    return await run_tool(project, "preview", **arguments)
 
 
 def wide_preview() -> ReverseSyncPreview:
@@ -762,9 +1072,9 @@ async def test_preview_returns_counts_and_capped_sample_keys_only(project, seams
 
     result = await preview_tool(project, pipeline="shop_sync", environment="dev")
 
-    assert not result.isError
+    assert result.structuredContent["kind"] == "preview"
     capped = ["1", "2", "3", "4", "5"]
-    assert result.structuredContent == {
+    assert outcome(result) == {
         "pipeline": "shop_sync",
         "environment": "dev",
         "succeeded": True,
@@ -798,7 +1108,7 @@ async def test_preview_in_a_branch_previews_from_stages_lock(project, seams, loc
 
     result = await preview_tool(project, pipeline="shop_sync", branch="feature/x")
 
-    reply = result.structuredContent
+    reply = outcome(result)
     assert reply["environment"] == "br_feature_x"
     assert [entry["step"] for entry in reply["previews"]] == ["push_crm"]
     assert [plan.environment for plan in seams.orchestrator.plans] == ["br_feature_x"]
@@ -813,8 +1123,7 @@ async def test_preview_refuses_a_step_that_reports_a_write(project, seams, locks
 
     result = await preview_tool(project, pipeline="shop_sync", environment="dev")
 
-    assert "reported a write in dev" in error_text(result)
-    assert result.structuredContent is None
+    assert "reported a write in dev" in failure(result)
 
 
 @pytest.mark.parametrize(
@@ -828,6 +1137,7 @@ async def test_preview_refuses_every_other_environment_before_anything_runs(
 
     assert "exactly `dev`" in error_text(result)
     assert_nothing_touched(seams, locks)
+    assert_no_run_started(project)
 
 
 async def test_preview_refuses_dev_sharing_stages_warehouse(tmp_path, seams, locks):
@@ -838,6 +1148,7 @@ async def test_preview_refuses_dev_sharing_stages_warehouse(tmp_path, seams, loc
     assert_no_secret(result, secret_values(DEV_SHARES_STAGE_WAREHOUSE))
     assert "dev uses the same database as stage" in error_text(result)
     assert_nothing_touched(seams, locks)
+    assert_no_run_started(tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -853,8 +1164,8 @@ async def test_a_held_lock_gives_preview_the_same_busy_reply_as_run(
     ran = await run_tool(project, pipeline="shop_sync", **arguments)
 
     busy = f"The {environment} Warehouse is busy with another run; try again later."
-    assert error_text(previewed) == f"Error executing tool preview: {busy}"
-    assert error_text(ran) == f"Error executing tool run: {busy}"
+    assert failure(previewed) == busy
+    assert failure(ran) == busy
     assert locks.timeouts == [0, 0]
 
 
@@ -863,7 +1174,7 @@ async def test_preview_with_an_unreachable_target_returns_the_steps_error(projec
 
     result = await preview_tool(project, pipeline="shop_sync", environment="dev")
 
-    reply = result.structuredContent
+    reply = outcome(result)
     assert reply["succeeded"] is False
     assert reply["previews"] == []
     assert reply["errors"] == [
@@ -880,6 +1191,7 @@ async def test_preview_maps_invalid_adops_yaml_to_its_problem_lines(project, sea
         "Error executing tool preview: (root): not valid YAML (line 2, column 1)"
     )
     assert_nothing_touched(seams, locks)
+    assert_no_run_started(project)
 
 
 STAGE_SCHEMAS = ("analytics", "raw_shop", "adops")
@@ -1343,6 +1655,7 @@ async def test_every_pipeline_tool_refuses_a_name_outside_pipelines_before_readi
     )
     assert file_reads.calls == []
     assert_nothing_touched(seams, locks)
+    assert_no_run_started(project)
 
 
 VIEW_SETTINGS = (
@@ -1967,6 +2280,7 @@ def test_an_unset_heartbeat_url_adds_no_empty_secret(tmp_path, monkeypatch, line
     assert "" not in values
     assert redact_secret_values("a plain log line", values) == "a plain log line"
 
+
 OLDEST_LOG = "20261120T080000Z-shop_sync.log"
 MIDDLE_LOG = "20261121T080000Z-a_sync.log"
 NEWEST_LOG = "20261122T080000Z-shop_sync.log"
@@ -2179,8 +2493,9 @@ async def test_read_logs_reads_back_the_run_log_a_branch_run_wrote(project, seam
     expected = stage_branch_name(stage_environment(environments), branch)
     assert expected != "br_" + branch.replace("/", "_").replace("-", "_")
     seams.write_run_log = write_run_log
-    await run_tool(project, pipeline="shop_sync", branch=branch)
+    ran = await run_tool(project, pipeline="shop_sync", branch=branch)
     seams.calls.clear()
+    seams.launched.clear()
     locks.events.clear()
     locks.timeouts.clear()
     before = project_tree(project)
@@ -2192,6 +2507,7 @@ async def test_read_logs_reads_back_the_run_log_a_branch_run_wrote(project, seam
     assert listed.structuredContent["environment"] == expected
     assert (project / ".adops" / "logs" / expected / name).is_file()
     assert name == f"{NOW.strftime('%Y%m%dT%H%M%SZ')}-shop_sync.log"
+    assert ran.structuredContent["run_log"] == name
     summary = f"Pipeline shop_sync passed in Environment {expected}.\n"
     assert summary in read.structuredContent["text"]
     assert_nothing_touched(seams, locks)
@@ -2291,10 +2607,7 @@ async def test_test_connection_for_a_branch_checks_stages_warehouse_and_targets(
     assert result.structuredContent["environment"] == "br_feature_x"
     assert [r["ok"] for r in result.structuredContent["results"]] == [True, True, True]
     assert seams.probe.databases == ["w_stage", "shop", "crm"]
-    assert (
-        seams.probe.dialed[0].password
-        == secret_values()["ADOPS_MCP_STAGE_WAREHOUSE_PASSWORD"]
-    )
+    assert seams.probe.dialed[0].password == secret_values()["ADOPS_MCP_STAGE_WAREHOUSE_PASSWORD"]
     assert locks.events == []
 
 
@@ -2342,6 +2655,93 @@ async def test_test_connection_checks_a_duckdb_warehouse_by_its_path(
     assert results[0] == unreachable("warehouse", "warehouse", "Warehouse is unreachable")
     assert seams.probe.duckdb_calls == ["dev.duckdb"]
     assert seams.probe.databases == ["shop", "crm_dev"]
+
+
+BUSY = "warehouse busy, try again later"
+NOT_BUSY_TEXTS = ("Could not set lock on file", "unreachable", "gave up after 0 minutes")
+
+
+@dataclass
+class RealDuckDbProbe(FakeProbe):
+    project: Path = Path()
+
+    def duckdb(self, path: str) -> bool:
+        self.duckdb_calls.append(path)
+        return DriverConnectionProbe(self.project).duckdb(path)
+
+
+@pytest.fixture
+def duckdb_dev(tmp_path, seams, monkeypatch):
+    settings = SETTINGS.replace(
+        """warehouse: {type: postgres, host: localhost, port: 5433, database: w_dev, user: w,
+                password_env: ADOPS_MCP_DEV_WAREHOUSE_PASSWORD}""",
+        "warehouse: {type: duckdb, path: dev.duckdb}",
+    )
+    secrets = write_project(tmp_path, settings)
+    for name in secrets:
+        monkeypatch.delenv(name, raising=False)
+    duckdb.connect(str(tmp_path / "dev.duckdb")).close()
+    seams.probe = RealDuckDbProbe(project=tmp_path)
+    return tmp_path
+
+
+def hold_dev_lock(project: Path):
+    return run_command.build_warehouse_lock(ResolvedDuckDb("dev.duckdb"), project, "dev", 0)
+
+
+async def warehouse_result(project: Path) -> dict[str, object]:
+    result = await connection_tool(project, write_project_secrets(project), environment="dev")
+    assert not result.isError
+    return result.structuredContent["results"][0]
+
+
+def write_project_secrets(project: Path) -> dict[str, str]:
+    return secret_values((project / "adops.yaml").read_text())
+
+
+def assert_busy(warehouse: dict[str, object]) -> None:
+    assert warehouse == unreachable("warehouse", "warehouse", BUSY)
+    for text in NOT_BUSY_TEXTS:
+        assert text not in json.dumps(warehouse)
+
+
+async def test_test_connection_on_a_duckdb_file_a_run_holds_is_busy(duckdb_dev):
+    with hold_dev_lock(duckdb_dev):
+        assert_busy(await warehouse_result(duckdb_dev))
+
+
+async def test_test_connection_on_a_duckdb_file_another_process_holds_is_busy(
+    duckdb_dev, duckdb_held_by_another_process
+):
+    before = project_tree(duckdb_dev)
+    with duckdb_held_by_another_process(duckdb_dev / "dev.duckdb"):
+        assert_busy(await warehouse_result(duckdb_dev))
+    assert project_tree(duckdb_dev) == before
+
+
+async def test_test_connection_on_a_free_duckdb_file_creates_no_lock_file(duckdb_dev):
+    before = sorted(path.name for path in duckdb_dev.iterdir())
+
+    assert await warehouse_result(duckdb_dev) == reachable("warehouse", "warehouse")
+    assert sorted(path.name for path in duckdb_dev.iterdir()) == before
+
+
+async def test_test_connection_releases_an_existing_lock_after_the_probe(duckdb_dev):
+    with hold_dev_lock(duckdb_dev):
+        pass
+    assert (duckdb_dev / "dev.duckdb.lock").exists()
+
+    assert await warehouse_result(duckdb_dev) == reachable("warehouse", "warehouse")
+    with hold_dev_lock(duckdb_dev):
+        pass
+
+
+async def test_test_connection_on_a_file_that_is_not_a_database_stays_unreachable(duckdb_dev):
+    (duckdb_dev / "dev.duckdb").write_text("not a database")
+
+    assert await warehouse_result(duckdb_dev) == unreachable(
+        "warehouse", "warehouse", "Warehouse is unreachable"
+    )
 
 
 async def test_test_connection_names_a_missing_secret_reference_for_that_source_only(

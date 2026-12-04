@@ -1,0 +1,14 @@
+{
+ "run-status-waits-while-running": {
+  "candidates": [],
+  "tooCommon": [],
+  "new": []
+ },
+ "headless-slow-run-trial": {
+  "candidates": [],
+  "tooCommon": [],
+  "new": [
+   "allowedTools"
+  ]
+ }
+}

@@ -3,11 +3,13 @@ import os
 import tempfile
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
+from functools import partial
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
 import yaml
+from dbt.adapters.duckdb.connections import DuckDBConnectionManager
 from dbt.artifacts.schemas.results import NodeStatus
 from dbt.cli.main import dbtRunner, dbtRunnerResult
 
@@ -76,18 +78,26 @@ def render_duckdb_profile(
     warehouse: ResolvedDuckDb,
     project_root: Path,
     schema: str = TARGET_SCHEMA,
+    *,
+    assistant_run: bool = False,
 ) -> str:
     """profiles.yml text for the Sync's DuckDB file.
 
     dbt-duckdb resolves a relative path against dbt's cwd, so the path is made absolute here; one
-    thread keeps dbt to a single connection under DuckDB's single-writer lock.
+    thread keeps dbt to a single connection under DuckDB's single-writer lock. An `assistant_run`
+    opens the file with External Access off, so model SQL can neither ATTACH another database nor
+    read local files.
     """
-    target = {
+    target: dict[str, object] = {
         "type": "duckdb",
         "path": str(duckdb_file(project_root, warehouse.path).absolute()),
         "schema": schema,
         "threads": 1,
     }
+    if assistant_run:
+        # config_options go to duckdb.connect, before any model SQL; once off, DuckDB refuses to
+        # turn External Access back on while the database is open.
+        target["config_options"] = {"enable_external_access": False}
     return yaml.safe_dump({profile_name: {"target": TARGET, "outputs": {TARGET: target}}})
 
 
@@ -97,9 +107,11 @@ PROFILE_RENDERERS: dict[str, ProfileRenderer] = {
 }
 
 
-def profile_renderer(kind: str) -> ProfileRenderer:
+def profile_renderer(kind: str, *, assistant_run: bool = False) -> ProfileRenderer:
     if kind not in PROFILE_RENDERERS:
         raise UnknownConnectionKindError("Warehouse", kind, PROFILE_RENDERERS)
+    if assistant_run and kind == "duckdb":
+        return partial(render_duckdb_profile, assistant_run=True)
     return PROFILE_RENDERERS[kind]
 
 
@@ -120,8 +132,9 @@ class DbtTransform:
         target_schema: str = TARGET_SCHEMA,
         raw_schemas: Mapping[str, str] = NO_RAW_SCHEMAS,
         probe: WarehouseProbe | None = None,
+        assistant_run: bool = False,
     ) -> None:
-        renderer = profile_renderer(warehouse_kind)
+        renderer = profile_renderer(warehouse_kind, assistant_run=assistant_run)
         self.project_root = project_root
         self.render_profile = render_profile or renderer
         self.runner = runner
@@ -135,7 +148,10 @@ class DbtTransform:
             profile = self.render_profile(PROFILE, warehouse, self.project_root, self.target_schema)
             (work / "profiles.yml").write_text(profile)
             with _warehouse_environ(warehouse):
-                result = self.runner().invoke(self._build_args(step, work))
+                try:
+                    result = self.runner().invoke(self._build_args(step, work))
+                finally:
+                    _close_duckdb_environment()
         measured = _measure(result)
         if (measured.crashed or measured.failed_models) and self._unreachable(warehouse):
             raise WarehouseUnreachable()
@@ -180,6 +196,19 @@ class LockedTransform:
     def run(self, step: TransformStep, warehouse: ResolvedWarehouse) -> TransformResult:
         with dbt_lock(warehouse, self.timeout, environment=self.environment):
             return self.transform.run(step, warehouse)
+
+
+def _close_duckdb_environment() -> None:
+    """Close the DuckDB file dbt-duckdb keeps open in this process after a run.
+
+    dbt-duckdb (1.11) caches its open database on the connection manager and never closes it, so
+    a later open of the same file with another configuration (read_only, or an Assistant run's
+    External Access off) fails in this process with "different configuration".
+    """
+    with DuckDBConnectionManager._LOCK:
+        environment, DuckDBConnectionManager._ENV = DuckDBConnectionManager._ENV, None
+    if environment is not None:
+        environment.close()
 
 
 def _warehouse_environ(warehouse: ResolvedWarehouse) -> AbstractContextManager[None]:

@@ -3,14 +3,16 @@ import re
 import socket
 import sqlite3
 import time
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NoReturn
 
 import duckdb
+import mcp_harness
 import pytest
+import yaml
 from conftest import FakeLocks
 from mcp.server.fastmcp.exceptions import ToolError
 from otel_support import InMemoryEndpoints, metric_points, root_spans, secret_scan
@@ -518,9 +520,14 @@ def test_adops_run_goes_through_run_in_environment_with_the_built_orchestrator(
     calls: list[tuple[object, ...]] = []
 
     def capture(
-        *args: object, lock_timeout: float, changed: bool, telemetry: object, rewind: object
+        *args: object,
+        lock_timeout: float,
+        changed: bool,
+        telemetry: object,
+        rewind: object,
+        assistant_run: bool,
     ) -> RunResult:
-        calls.append((*args, lock_timeout, changed, telemetry, rewind))
+        calls.append((*args, lock_timeout, changed, telemetry, rewind, assistant_run))
         return RunResult("shop_sync", "dev", ())
 
     monkeypatch.setattr(run_command, "run_in_environment", capture)
@@ -536,6 +543,7 @@ def test_adops_run_goes_through_run_in_environment_with_the_built_orchestrator(
             False,
             None,
             None,
+            False,
         )
     ]
 
@@ -1939,6 +1947,57 @@ def test_a_run_log_problem_keeps_the_original_error(project, lock, monkeypatch, 
 
 
 @pytest.mark.usefixtures("sync", "orchestrator")
+def test_a_run_reports_the_name_of_the_run_log_it_wrote(project):
+    written: list[str] = []
+
+    run_command.run_project(project, "shop_sync", "dev", run_log_written=written.append)
+
+    assert written == [path.name for path in (project / ".adops" / "logs" / "dev").iterdir()]
+
+
+@pytest.mark.usefixtures("sync", "orchestrator")
+def test_a_failed_run_reports_the_name_of_its_run_log(project, lock):
+    lock.error = WarehouseLocked("dev", 0)
+    written: list[str] = []
+
+    with pytest.raises(WarehouseLocked):
+        run_command.run_project(project, "shop_sync", "dev", run_log_written=written.append)
+
+    assert written == [path.name for path in (project / ".adops" / "logs" / "dev").iterdir()]
+
+
+@pytest.mark.usefixtures("sync", "orchestrator")
+def test_a_failed_run_that_cannot_name_its_run_log_reports_none(project):
+    written: list[str] = []
+
+    with pytest.raises(run_command.ProjectFileError):
+        run_command.run_project(project, "Shop", "dev", run_log_written=written.append)
+
+    assert written == []
+
+
+def test_write_run_log_returns_the_written_name(project):
+    name = run_command._write_run_log(project, "dev", "shop_sync", ["ok"])
+
+    assert name is not None
+    assert (project / ".adops" / "logs" / "dev" / name).read_text() == "ok\n"
+
+
+def test_write_run_log_returns_none_when_the_write_fails(project, monkeypatch):
+    monkeypatch.setattr(run_command, "build_run_log_writer", lambda: failing_writer)
+
+    assert run_command._write_run_log(project, "dev", "shop_sync", ["ok"]) is None
+
+
+def test_write_run_log_returns_none_when_the_log_is_already_pruned(project, monkeypatch):
+    monkeypatch.setattr(
+        run_command, "build_run_log_writer", lambda: lambda project, *_: project / "gone.log"
+    )
+
+    assert run_command._write_run_log(project, "dev", "shop_sync", ["ok"]) is None
+
+
+@pytest.mark.usefixtures("sync", "orchestrator")
 def test_a_clock_failure_returns_the_run_result_unchanged(project, monkeypatch):
     clocks = iter([SystemClock(), None])
     monkeypatch.setattr(run_command, "build_clock", lambda: next(clocks))
@@ -3029,7 +3088,9 @@ def transforms(project, locks, monkeypatch) -> WaitRecordingTransforms:
 def test_a_cli_run_gives_the_transform_the_thirty_minute_wait(project, transforms, dbt_locks):
     assert invoke(project).exit_code == 0
 
-    assert transforms.waits == [{"environment": "dev", "lock_timeout": 1800}]
+    assert transforms.waits == [
+        {"environment": "dev", "lock_timeout": 1800, "assistant_run": False}
+    ]
     assert dbt_locks.calls == []
 
 
@@ -3038,7 +3099,9 @@ def test_a_server_run_gives_the_transform_the_thirty_minute_wait(project, transf
     result = run_command.run_in_environment(project, "shop_sync", "dev", InOrderOrchestrator())
 
     assert result.succeeded
-    assert transforms.waits == [{"environment": "dev", "lock_timeout": 1800}]
+    assert transforms.waits == [
+        {"environment": "dev", "lock_timeout": 1800, "assistant_run": False}
+    ]
     assert dbt_locks.calls == []
 
 
@@ -3049,7 +3112,7 @@ def test_an_mcp_run_gives_the_transform_no_wait_and_checks_the_dbt_lock_first(
     result = mcp_server._guarded_run(project, "shop_sync", "dev", None)
 
     assert result.succeeded
-    assert transforms.waits == [{"environment": "dev", "lock_timeout": 0}]
+    assert transforms.waits == [{"environment": "dev", "lock_timeout": 0, "assistant_run": True}]
     [(warehouse, environment)] = dbt_locks.calls
     assert isinstance(warehouse, ResolvedConnection) and environment == "dev"
     assert [event for event in locks.events if event[0] != "build load history"] == [
@@ -3103,7 +3166,7 @@ def test_a_no_wait_run_on_duckdb_does_not_check_the_dbt_lock(project, transforms
     assert run_command.run_project(project, "shop_sync", "ci", lock_timeout=0).succeeded
 
     assert dbt_locks.calls == []
-    assert transforms.waits == [{"environment": "ci", "lock_timeout": 0}]
+    assert transforms.waits == [{"environment": "ci", "lock_timeout": 0, "assistant_run": False}]
 
 
 @pytest.mark.parametrize(("lock_timeout", "checked"), [(1800, False), (0, True)])
@@ -3116,9 +3179,54 @@ def test_a_branch_transform_waits_on_the_dbt_lock_in_stage_with_the_runs_timeout
     run_command.run_project(project, "shop_sync", "dev", "feat", lock_timeout=lock_timeout)
 
     assert branch_project.transform_waits == [
-        {"environment": "stage", "lock_timeout": lock_timeout}
+        {"environment": "stage", "lock_timeout": lock_timeout, "assistant_run": False}
     ]
     assert [environment for _, environment in dbt_locks.calls] == (["stage"] if checked else [])
+
+
+@pytest.mark.usefixtures("sync", "orchestrator", "dbt_locks")
+def test_an_assistant_run_builds_its_transform_with_the_assistant_flag(project, transforms):
+    assert run_command.run_project(project, "shop_sync", "dev", assistant_run=True).succeeded
+
+    assert transforms.waits == [{"environment": "dev", "lock_timeout": 1800, "assistant_run": True}]
+
+
+@pytest.mark.usefixtures("sync", "dbt_locks")
+def test_a_server_assistant_run_builds_its_transform_with_the_assistant_flag(project, transforms):
+    run_command.run_in_environment(
+        project, "shop_sync", "dev", InOrderOrchestrator(), lock_timeout=0, assistant_run=True
+    )
+
+    assert transforms.waits == [{"environment": "dev", "lock_timeout": 0, "assistant_run": True}]
+
+
+@pytest.mark.usefixtures("dbt_locks")
+def test_a_branch_assistant_run_builds_its_transform_with_the_assistant_flag(
+    project, branch_project, fingerprint_store
+):
+    stage_ran(project, fingerprint_store, BRANCH_PIPELINE)
+    (project / "dbt" / "models" / "customer_stats.sql").write_text("select 2 as customer_id\n")
+
+    run_command.run_project(project, "shop_sync", "dev", "feat", assistant_run=True)
+
+    assert branch_project.transform_waits == [
+        {"environment": "stage", "lock_timeout": 1800, "assistant_run": True}
+    ]
+
+
+def test_an_assistant_transform_on_duckdb_renders_external_access_off(tmp_path):
+    transform = run_command.build_transform(tmp_path, "duckdb", assistant_run=True)
+
+    profile = transform.render_profile("adops", ResolvedDuckDb("wh.duckdb"), tmp_path)
+    target = yaml.safe_load(profile)["adops"]["outputs"]["warehouse"]
+    assert target["config_options"] == {"enable_external_access": False}
+
+
+def test_an_assistant_transform_on_postgres_keeps_its_profile(tmp_path):
+    transform = run_command.build_transform(tmp_path, "postgres", assistant_run=True)
+
+    assert isinstance(transform, LockedTransform)
+    assert transform.transform.render_profile is render_postgres_profile
 
 
 class RealDbtLockTransforms:
@@ -3359,3 +3467,162 @@ def test_run_without_a_dockerfile_prints_no_pin_warning(project):
 
     assert result.exit_code == 0, result.output
     assert warning_lines(result) == []
+
+
+# Assistant runs see only their own Environment's Secret References
+
+DEV_NAMES = (
+    "ADOPS_MCP_DEV_WAREHOUSE_PASSWORD",
+    "ADOPS_MCP_DEV_SHOP_PASSWORD",
+    "ADOPS_MCP_DEV_CRM_PASSWORD",
+)
+STAGE_IN_DOTENV = ("ADOPS_MCP_STAGE_WAREHOUSE_PASSWORD", "ADOPS_MCP_STAGE_CRM_PASSWORD")
+STAGE_IN_PARENT = ("ADOPS_MCP_STAGE_SHOP_PASSWORD",)
+PROD_IN_DOTENV = ("ADOPS_MCP_PROD_WAREHOUSE_PASSWORD", "ADOPS_MCP_PROD_CRM_PASSWORD")
+PROD_IN_PARENT = ("ADOPS_MCP_PROD_SHOP_PASSWORD",)
+STAGE_NAMES = (*STAGE_IN_DOTENV, *STAGE_IN_PARENT)
+PROD_NAMES = (*PROD_IN_DOTENV, *PROD_IN_PARENT)
+
+
+def secret_value(name: str) -> str:
+    return f"value-of-{name.lower()}"
+
+
+@dataclass
+class RunSight:
+    env: list[dict[str, str]] = field(default_factory=list)
+    environ: list[dict[str, str]] = field(default_factory=list)
+    error: Exception | None = None
+
+
+@pytest.fixture
+def sight(monkeypatch):
+    seen = RunSight()
+    real_run_pipeline = run_command.run_pipeline
+
+    def watch(*args: object, **kwargs: object) -> RunResult:
+        seen.env.append(dict(args[3]))
+        seen.environ.append(dict(os.environ))
+        if seen.error is not None:
+            raise seen.error
+        return real_run_pipeline(*args, **kwargs)
+
+    monkeypatch.setattr(run_command, "run_pipeline", watch)
+    return seen
+
+
+@pytest.fixture
+def three_environments(project, monkeypatch):
+    (project / "adops.yaml").write_text(mcp_harness.SETTINGS)
+    (project / "dagster.yaml").write_text("")
+    dotenv = [*DEV_NAMES[:1], *STAGE_IN_DOTENV, *PROD_IN_DOTENV]
+    (project / ".env").write_text("".join(f"{name}={secret_value(name)}\n" for name in dotenv))
+    for name in (*DEV_NAMES[1:], *STAGE_IN_PARENT, *PROD_IN_PARENT):
+        monkeypatch.setenv(name, secret_value(name))
+    return project
+
+
+def assert_sees_only(seen: dict[str, str], kept: Sequence[str], hidden: Sequence[str]) -> None:
+    for name in kept:
+        assert seen[name] == secret_value(name)
+    for name in hidden:
+        assert name not in seen
+    assert not {secret_value(name) for name in hidden} & set(seen.values())
+
+
+@pytest.mark.usefixtures("orchestrator")
+def test_a_dev_assistant_run_cannot_see_stage_or_prod_secrets(three_environments, sync, sight):
+    result = run_command.run_project(three_environments, "shop_sync", "dev", assistant_run=True)
+
+    assert result.succeeded
+    assert [source.password for source in sync.sources] == [
+        secret_value("ADOPS_MCP_DEV_SHOP_PASSWORD")
+    ]
+    [env], [environ] = sight.env, sight.environ
+    assert_sees_only(env, DEV_NAMES, (*STAGE_NAMES, *PROD_NAMES))
+    assert_sees_only(environ, DEV_NAMES, (*STAGE_NAMES, *PROD_NAMES))
+    assert environ["DAGSTER_HOME"] == str(three_environments.resolve())
+
+
+@pytest.mark.usefixtures("sync", "orchestrator")
+def test_a_dev_assistant_run_without_dagster_yaml_hides_parent_secrets_too(
+    three_environments, sight
+):
+    (three_environments / "dagster.yaml").unlink()
+
+    run_command.run_project(three_environments, "shop_sync", "dev", assistant_run=True)
+
+    [env], [environ] = sight.env, sight.environ
+    assert_sees_only(env, DEV_NAMES, (*STAGE_NAMES, *PROD_NAMES))
+    assert_sees_only(environ, DEV_NAMES[1:], (*STAGE_IN_PARENT, *PROD_IN_PARENT))
+
+
+def test_a_branch_assistant_run_keeps_stage_secrets_and_loses_prod_and_dev(
+    project, branch_project, sight
+):
+    (project / "adops.yaml").write_text(mcp_harness.SETTINGS)
+    (project / "dagster.yaml").write_text("")
+    (project / ".env").write_text(
+        "".join(f"{name}={secret_value(name)}\n" for name in (*STAGE_IN_DOTENV, *PROD_IN_DOTENV))
+    )
+    for name in (*DEV_NAMES, *STAGE_IN_PARENT, *PROD_IN_PARENT):
+        os.environ[name] = secret_value(name)
+    try:
+        result = run_command.run_project(project, "shop_sync", "dev", "feat", assistant_run=True)
+    finally:
+        for name in (*DEV_NAMES, *STAGE_IN_PARENT, *PROD_IN_PARENT):
+            del os.environ[name]
+
+    assert result.succeeded, result
+    [env], [environ] = sight.env, sight.environ
+    assert_sees_only(env, STAGE_NAMES, (*DEV_NAMES, *PROD_NAMES))
+    assert_sees_only(environ, STAGE_NAMES, (*DEV_NAMES, *PROD_NAMES))
+
+
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.usefixtures("sync", "orchestrator")
+def test_an_assistant_run_restores_the_parent_environment(three_environments, sight, fails):
+    if fails:
+        sight.error = RuntimeError("step blew up")
+    before = dict(os.environ)
+
+    if fails:
+        with pytest.raises(RuntimeError):
+            run_command.run_project(three_environments, "shop_sync", "dev", assistant_run=True)
+    else:
+        run_command.run_project(three_environments, "shop_sync", "dev", assistant_run=True)
+
+    assert dict(os.environ) == before
+    assert os.environ["ADOPS_MCP_PROD_SHOP_PASSWORD"] == secret_value(
+        "ADOPS_MCP_PROD_SHOP_PASSWORD"
+    )
+
+
+def dagster_variables(project: Path) -> dict[str, str]:
+    return {
+        "DAGSTER_HOME": str(project.resolve()),
+        "ADOPS_COMPUTE_LOG_DIR": str(project.resolve() / ".adops/dagster/compute_logs"),
+    }
+
+
+@pytest.mark.usefixtures("sync", "orchestrator")
+def test_a_cli_run_still_sees_every_environments_secrets(three_environments, sight):
+    before = dict(os.environ)
+
+    run_command.run_project(three_environments, "shop_sync", "dev")
+
+    [env], [environ] = sight.env, sight.environ
+    dotenv = run_command.dotenv_values(three_environments / ".env")
+    assert env == environ == {**dotenv, **before, **dagster_variables(three_environments)}
+    assert_sees_only(env, (*DEV_NAMES, *STAGE_NAMES, *PROD_NAMES), ())
+    assert dict(os.environ) == before
+
+
+@pytest.mark.usefixtures("sync")
+def test_a_server_assistant_run_in_environment_filters_its_env(three_environments, sight):
+    run_command.run_in_environment(
+        three_environments, "shop_sync", "dev", InOrderOrchestrator(), assistant_run=True
+    )
+
+    [env] = sight.env
+    assert_sees_only(env, DEV_NAMES, (*STAGE_NAMES, *PROD_NAMES))

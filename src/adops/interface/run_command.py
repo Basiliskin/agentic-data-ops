@@ -17,6 +17,7 @@ from adops.application.ports import (
     Orchestrator,
     ProjectFiles,
     ResolvedConnection,
+    ResolvedDuckDb,
     ResolvedWarehouse,
     ReverseSync,
     ReverseSyncPreview,
@@ -30,6 +31,7 @@ from adops.application.ports import (
     Sync,
     Transform,
     TransformResult,
+    WarehouseBusy,
     WarehouseLocked,
     WarehouseUnreachable,
 )
@@ -46,6 +48,7 @@ from adops.application.run_pipeline import (
 )
 from adops.application.secrets import (
     MissingSecretError,
+    own_environment_env,
     redact_secret_values,
     resolve_secret_references,
     resolve_warehouse,
@@ -86,7 +89,12 @@ from adops.infrastructure.postgres_reverse_sync import PostgresReverseSync
 from adops.infrastructure.run_log_store import write_run_log
 from adops.infrastructure.schema_snapshot_store import WarehouseSnapshotStore
 from adops.infrastructure.step_fingerprint_store import ProjectTree, WarehouseFingerprintStore
-from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT, dbt_lock, warehouse_lock
+from adops.infrastructure.warehouse_lock import (
+    DEFAULT_LOCK_TIMEOUT,
+    dbt_lock,
+    warehouse_lock,
+    warehouse_lock_file,
+)
 from adops.interface import project_secrets
 from adops.interface.project_pin import warn_about_pin
 
@@ -181,13 +189,19 @@ def build_transform(
     raw_schemas: Mapping[str, str] | None = None,
     environment: str = "",
     lock_timeout: float = DEFAULT_LOCK_TIMEOUT,
+    assistant_run: bool = False,
 ) -> Transform:
     """The dbt Transform; on Postgres it holds the dbt Lock, waiting up to `lock_timeout`.
 
-    DuckDB needs no dbt Lock: its Warehouse lock already lets one run at a time in.
+    DuckDB needs no dbt Lock: its Warehouse lock already lets one run at a time in. An
+    `assistant_run` on DuckDB runs dbt with External Access off.
     """
     transform = DbtTransform(
-        project, warehouse_kind=kind, target_schema=target_schema, raw_schemas=raw_schemas or {}
+        project,
+        warehouse_kind=kind,
+        target_schema=target_schema,
+        raw_schemas=raw_schemas or {},
+        assistant_run=assistant_run,
     )
     if kind != "postgres":
         return transform
@@ -245,6 +259,27 @@ def build_warehouse_lock(
     pipeline: str | None = None,
 ) -> AbstractContextManager[None]:
     return warehouse_lock(warehouse, project, environment, timeout, pipeline=pipeline)
+
+
+@contextmanager
+def read_only_warehouse_lock(
+    warehouse: ResolvedWarehouse, project: Path, environment: str
+) -> Iterator[None]:
+    """Try a DuckDB Warehouse's lock once around a read; WarehouseBusy if a run holds it.
+
+    With no lock file no adops run has held the lock, so the read neither takes nor creates one.
+    """
+    if not isinstance(warehouse, ResolvedDuckDb) or not (
+        warehouse_lock_file(project, warehouse.path).exists()
+    ):
+        yield
+        return
+    with ExitStack() as held:
+        try:
+            held.enter_context(build_warehouse_lock(warehouse, project, environment, timeout=0))
+        except WarehouseLocked:
+            raise WarehouseBusy() from None
+        yield
 
 
 def build_dbt_lock(warehouse: ResolvedWarehouse, environment: str) -> AbstractContextManager[None]:
@@ -457,6 +492,8 @@ def run_project(
     lock_timeout: float = DEFAULT_LOCK_TIMEOUT,
     changed: bool = False,
     rewind: CursorRewind | None = None,
+    assistant_run: bool = False,
+    run_log_written: Callable[[str], None] = lambda _: None,
 ) -> RunResult:
     """Run a Pipeline, waiting up to `lock_timeout` seconds for its Warehouse lock.
 
@@ -464,12 +501,23 @@ def run_project(
     With `rewind`, that one Incremental table reloads from the rewind's start (a backfill).
     Writes one Run Log holding what `adops run` prints for it, unless the Environment or
     Pipeline name cannot safely name a Run Log file. A stage or prod run also sends its
-    telemetry when the Project sets an OTLP endpoint.
+    telemetry when the Project sets an OTLP endpoint. An `assistant_run` sees only its own
+    Environment's Secret References: stage's for a Branch, otherwise the run's Environment.
+    `run_log_written` gets the name of the Run Log the run wrote, if it wrote one.
     """
     telemetry = None if branch is not None else build_otel_export(project_env(project), environment)
     try:
         result = _run_and_log(
-            project, pipeline, environment, branch, lock_timeout, changed, telemetry, rewind
+            project,
+            pipeline,
+            environment,
+            branch,
+            lock_timeout,
+            changed,
+            telemetry,
+            rewind,
+            assistant_run,
+            run_log_written,
         )
     except Exception:
         _shut_down(telemetry)
@@ -487,19 +535,39 @@ def _run_and_log(
     changed: bool,
     telemetry: RunTelemetry | None,
     rewind: CursorRewind | None,
+    assistant_run: bool,
+    run_log_written: Callable[[str], None],
 ) -> RunResult:
     try:
         result = _run_project(
-            project, pipeline, environment, branch, lock_timeout, changed, telemetry, rewind
+            project,
+            pipeline,
+            environment,
+            branch,
+            lock_timeout,
+            changed,
+            telemetry,
+            rewind,
+            assistant_run,
         )
     except RUN_ERRORS as error:
         # A Run Log problem never changes the run's outcome.
         with suppress(Exception):
-            _log_failure(project, pipeline, environment, branch, error)
+            _report_run_log(
+                run_log_written, _log_failure(project, pipeline, environment, branch, error)
+            )
         raise
     with suppress(Exception):
-        _write_run_log(project, result.environment, result.pipeline, result_lines(result))
+        _report_run_log(
+            run_log_written,
+            _write_run_log(project, result.environment, result.pipeline, result_lines(result)),
+        )
     return result
+
+
+def _report_run_log(run_log_written: Callable[[str], None], name: str | None) -> None:
+    if name is not None:
+        run_log_written(name)
 
 
 def _run_project(
@@ -511,8 +579,11 @@ def _run_project(
     changed: bool,
     telemetry: RunTelemetry | None,
     rewind: CursorRewind | None,
+    assistant_run: bool,
 ) -> RunResult:
-    with _scoped_environ(_dagster_environ(project)):
+    own_environment = (environment if branch is None else STAGE) if assistant_run else None
+    environ = {**os.environ, **_dagster_environ(project)}
+    with _scoped_environ(_own_env(project, own_environment, environ)):
         if branch is None:
             return run_in_environment(
                 project,
@@ -523,6 +594,7 @@ def _run_project(
                 changed=changed,
                 telemetry=telemetry,
                 rewind=rewind,
+                assistant_run=assistant_run,
             )
         settings_text, pipeline_text = read_project_files(project, pipeline)
         return _run_branch(
@@ -531,21 +603,31 @@ def _run_project(
             branch,
             settings_text,
             pipeline_text,
-            project_env(project),
+            _own_env(project, own_environment, project_env(project)),
             lock_timeout,
+            assistant_run=assistant_run,
         )
+
+
+def _own_env(project: Path, own_environment: str | None, env: dict[str, str]) -> dict[str, str]:
+    """`env` as an Assistant run in `own_environment` may see it; None leaves it whole."""
+    if own_environment is None:
+        return env
+    settings = load_project_settings(read_settings(project))
+    return own_environment_env(settings, own_environment, env)
 
 
 def _log_failure(
     project: Path, pipeline: str, environment: str, branch: str | None, error: Exception
-) -> None:
-    name = _failed_run_environment(project, environment, branch)
-    if name is not None and is_plain_name(pipeline):
-        _write_run_log(project, name, pipeline, error_lines(error))
+) -> str | None:
+    name = run_environment_name(project, environment, branch)
+    if name is None or not is_plain_name(pipeline):
+        return None
+    return _write_run_log(project, name, pipeline, error_lines(error))
 
 
-def _failed_run_environment(project: Path, environment: str, branch: str | None) -> str | None:
-    """The Environment a failed run used, or None when it cannot be named safely."""
+def run_environment_name(project: Path, environment: str, branch: str | None) -> str | None:
+    """The Environment a run uses, or None when it cannot be named safely."""
     if branch is None:
         return environment if is_plain_name(environment) else None
     try:
@@ -555,9 +637,13 @@ def _failed_run_environment(project: Path, environment: str, branch: str | None)
         return None
 
 
-def _write_run_log(project: Path, environment: str, pipeline: str, lines: Sequence[str]) -> None:
+def _write_run_log(
+    project: Path, environment: str, pipeline: str, lines: Sequence[str]
+) -> str | None:
+    """The written Run Log's name; None when it was not written or is already pruned."""
     text = redact_secret_values("".join(f"{line}\n" for line in lines), _secret_values(project))
-    build_run_log_writer()(project, environment, pipeline, build_clock().now(), text)
+    written = build_run_log_writer()(project, environment, pipeline, build_clock().now(), text)
+    return written.name if written is not None and written.is_file() else None
 
 
 def export_run_lines(project: Path, result: RunResult, telemetry: OtlpRunTelemetry | None) -> None:
@@ -616,17 +702,22 @@ def run_in_environment(
     telemetry: RunTelemetry | None = None,
     resume_from: str | None = None,
     rewind: CursorRewind | None = None,
+    assistant_run: bool = False,
 ) -> RunResult:
     """Run a Pipeline in a named Environment, holding its Warehouse lock for the whole run.
 
     With `changed`, the Deploy Plan is made inside the lock, from the Environment's saved
     fingerprints and Deploy State. The Project files and .env are read at call time.
     `telemetry` gets the Load Records the run writes. `resume_from` starts at that Step.
-    `rewind` reloads one Incremental table from its start.
+    `rewind` reloads one Incremental table from its start. An `assistant_run` sees only the
+    Environment's own Secret References.
     """
     settings_text, pipeline_text = read_project_files(project, pipeline)
+    settings = load_project_settings(settings_text)
     env = project_env(project)
-    chosen = pick_environment(load_project_settings(settings_text).environments, environment)
+    if assistant_run:
+        env = own_environment_env(settings, environment, env)
+    chosen = pick_environment(settings.environments, environment)
     kind = chosen.warehouse.type
     warehouse = resolve_environment_warehouse(chosen, env)
 
@@ -661,7 +752,13 @@ def run_in_environment(
             build_snapshot_store(project, environment, kind),
             build_clock(),
             orchestrator,
-            build_transform(project, kind, environment=environment, lock_timeout=lock_timeout),
+            build_transform(
+                project,
+                kind,
+                environment=environment,
+                lock_timeout=lock_timeout,
+                assistant_run=assistant_run,
+            ),
             build_reverse_sync(project, environment, kind),
             fingerprinting,
             records=records,
@@ -747,6 +844,8 @@ def _run_branch(
     pipeline_text: str,
     env: Mapping[str, str],
     lock_timeout: float,
+    *,
+    assistant_run: bool = False,
 ) -> RunResult:
     stage = stage_environment(load_project_settings(settings_text).environments)
     name = stage_branch_name(stage, branch)
@@ -765,6 +864,7 @@ def _run_branch(
             pipeline_text,
             env,
             lock_timeout,
+            assistant_run=assistant_run,
         )
 
     # A Branch Environment lives in stage's Warehouse, so it shares stage's lock.
@@ -781,6 +881,8 @@ def _run_branch_locked(
     pipeline_text: str,
     env: Mapping[str, str],
     lock_timeout: float,
+    *,
+    assistant_run: bool = False,
 ) -> RunResult:
     kind = stage.warehouse.type
     fingerprinting = _fingerprinting(project, STAGE, kind, warehouse)
@@ -801,6 +903,7 @@ def _run_branch_locked(
                 raw_schemas=reads[step.name].raw,
                 environment=STAGE,
                 lock_timeout=lock_timeout,
+                assistant_run=assistant_run,
             )
         elif isinstance(step, ReverseSyncStep):
             reverse_syncs[step.name] = build_reverse_sync(
@@ -920,9 +1023,11 @@ def _read(project: Path, relative: Path) -> str:
 
 
 @contextmanager
-def _scoped_environ(updates: Mapping[str, str]) -> Iterator[None]:
+def _scoped_environ(environ: Mapping[str, str]) -> Iterator[None]:
+    """os.environ is exactly `environ` inside, and back as it was after."""
     saved = dict(os.environ)
-    os.environ.update(updates)
+    os.environ.clear()
+    os.environ.update(environ)
     try:
         yield
     finally:

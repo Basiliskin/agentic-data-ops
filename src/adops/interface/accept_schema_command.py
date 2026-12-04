@@ -14,7 +14,14 @@ from adops.application.accept_schema import (
     plan_accepted_record,
 )
 from adops.application.accept_schema import accept_schema as accept_table_schema
-from adops.application.ports import WarehouseLocked, WarehouseUnreachable
+from adops.application.connection_check import WAREHOUSE_BUSY
+from adops.application.ports import (
+    ResolvedWarehouse,
+    SchemaSnapshotStore,
+    WarehouseBusy,
+    WarehouseLocked,
+    WarehouseUnreachable,
+)
 from adops.application.run_pipeline import StepError, stage_branch_name, stage_environment
 from adops.application.secrets import MissingSecretError
 from adops.domain.accepted_change_record import AcceptedChangeRecord, dump_accepted_record
@@ -22,6 +29,7 @@ from adops.domain.assistant_access import DEV
 from adops.domain.branch_environment import STAGE, SchemaLayout
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_pipeline, load_project_settings
+from adops.domain.schema_snapshot import TableShape
 from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT
 from adops.interface import run_command
 from adops.interface.assistant_files import resolve_project_file
@@ -87,6 +95,8 @@ def accept_schema(
         fail(*error.problems)
     except (ProjectFileError, MissingSecretError, StepError, WarehouseLocked) as error:
         fail(str(error))
+    except WarehouseBusy:
+        fail(f"Pipeline {pipeline}, table {table}: {WAREHOUSE_BUSY}")
     except WarehouseUnreachable:
         fail(f"Pipeline {pipeline}, table {table}: Warehouse is unreachable")
     except Exception as error:
@@ -106,7 +116,8 @@ def accept_project_schema(
     """Find the table's Breaking Changes, write a record for them, and in dev accept them.
 
     The record is created before dev's baseline changes, so a refused record leaves dev as it
-    was. Every other Environment is opened read-only and only the record file is written.
+    was. Every other Environment is opened read-only, under one try of a DuckDB Warehouse's
+    lock, and only the record file is written.
     """
     settings_text, pipeline_text = run_command.read_project_files(project, pipeline)
     kind = run_command.warehouse_kind(settings_text, environment)
@@ -114,6 +125,7 @@ def accept_project_schema(
     store = run_command.build_snapshot_store(
         project, environment, kind, read_only=environment != DEV
     )
+    reads = store if environment == DEV else _TryLockReads(store, project, environment)
     found = find_schema_changes(
         pipeline_text,
         settings_text,
@@ -121,7 +133,7 @@ def accept_project_schema(
         table,
         run_command.project_env(project),
         sync,
-        store,
+        reads,
     )
     plan = plan_accepted_record(
         found.pipeline,
@@ -166,6 +178,21 @@ def accept_branch_schema(
             run_command.build_snapshot_store(project, name, kind, layout=layout),
             name,
         )
+
+
+@dataclass(frozen=True)
+class _TryLockReads:
+    """Loads a snapshot under one try of the Warehouse lock; finding changes only loads."""
+
+    store: SchemaSnapshotStore
+    project: Path
+    environment: str
+
+    def load(
+        self, warehouse: ResolvedWarehouse, pipeline: str, source: str, table: str
+    ) -> TableShape | None:
+        with run_command.read_only_warehouse_lock(warehouse, self.project, self.environment):
+            return self.store.load(warehouse, pipeline, source, table)
 
 
 def _write_record(project: Path, record: AcceptedChangeRecord) -> Path:
