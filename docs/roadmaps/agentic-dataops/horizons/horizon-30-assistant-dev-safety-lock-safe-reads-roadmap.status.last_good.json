@@ -2,8 +2,8 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-30-assistant-dev-safety-lock-safe-reads-roadmap.json",
   "roadmapTask": "MAP #30: Assistant dev-safety and lock-safe reads — the Assistant can't point dev at stage/prod data through a dbt/ profiles file; long dev and Branch runs don't silently pass the tool-call timeout; read-only DuckDB checks don't collide with a running file holder",
   "createdAt": "2026-12-03T19:10:40Z",
-  "updatedAt": "2026-12-04T07:23:04Z",
-  "roadmapRevision": 0,
+  "updatedAt": "2026-12-04T08:02:29Z",
+  "roadmapRevision": 1,
   "phases": [
     {
       "phaseId": "own-environment-secret-filter",
@@ -344,13 +344,108 @@
       }
     },
     {
-      "phaseId": "headless-slow-run-trial",
-      "status": "in-progress",
+      "phaseId": "run-status-waits-while-running",
+      "status": "done",
       "attempts": 1,
-      "startedAt": "2026-12-04T07:23:04Z",
-      "baseRef": "3b02c394872bd1c0e9693e489bd04acdd3bb4d87",
+      "notes": "Added by REPLAN revision 1 after the headless trial showed the client cannot wait between run_status calls. baseDirty: phases 1-5 of h30 and the replan files are uncommitted (dirty list saved before start). Files changed (all already dirty from phase 5, so taken from this session's edits, not git): src/adops/interface/mcp_server.py, tests/unit/interface/test_mcp_server.py, tests/unit/interface/test_assistant_skills.py, src/adops/templates/{demo,plain}/.claude/skills/{adops-test-in-dev,adops-share}/SKILL.md. Change: async run_status waits up to RUN_STATUS_WAIT (25 s) polling every RUN_STATUS_POLL (1 s) via build_run_clock + new build_run_sleep seam; POLL_RUN_STATUS, docstring and both Skills say keep calling and do not end your turn while running. No unplanned files. Graded by a fresh helper: 9/10/10/9/10, all gates green. Compensation known: revert the listed mcp_server.py, test and SKILL.md edits.",
+      "startedAt": "2026-12-04T07:36:28Z",
+      "baseRef": "6b7a311d903c035f5d27dd32b625e8a3221d57a2",
       "baseDirty": true,
-      "notes": "baseDirty: 39 paths already dirty from phases 1-5 of this horizon (uncommitted); this phase should change only docs/playbooks/try-the-assistant.md and git-ignored soak-evidence/."
+      "completedAt": "2026-12-04T07:51:26Z",
+      "gateRun": [
+        {
+          "name": "g1 ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g2 unit+coverage",
+          "command": "uv run pytest tests/unit --cov --cov-report=term-missing",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g8 identifier guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g3 templates in wheel",
+          "command": "n/a - only existing SKILL.md files edited",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g4 e2e",
+          "command": "not applicable - no tests/e2e change",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g5 connectors",
+          "command": "not applicable - no tests/connectors change",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "run-status-waits-while-running",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "bounded-server-side-wait",
+            "score": 9,
+            "pass": true,
+            "evidence": "Deadline from the clock seam; re-reads after the last sleep; tests: finishes-during-wait (3 sleeps), full 25 s, slow pass (+6 s) stops after 4 sleeps. Not 10: slow read simulated in the sleep hook, not in the read."
+          },
+          {
+            "dimensionId": "no-wait-on-refusal-or-dead-child",
+            "score": 10,
+            "pass": true,
+            "evidence": "All five cases assert zero sleeps; beyond 9: grace-edge tests (dies 2 s inside grace -> failed after exactly 3 sleeps; inside grace all call -> waits 25 s)."
+          },
+          {
+            "dimensionId": "event-loop-stays-free",
+            "score": 10,
+            "pass": true,
+            "evidence": "async def run_status awaits build_run_sleep (anyio.sleep); no time.sleep; seams in MCP_SEAMS; beyond 9: a test shows validate answering while run_status is held waiting."
+          },
+          {
+            "dimensionId": "assistant-keeps-turn-while-running",
+            "score": 9,
+            "pass": true,
+            "evidence": "No 'short wait/while' left; all four texts say ~25 s wait, call again, do not end the turn; tests for Skills and POLL_RUN_STATUS. Not 10: adops-share lacks an explicit never-restart line; docstring not test-enforced."
+          },
+          {
+            "dimensionId": "interface-only-change",
+            "score": 10,
+            "pass": true,
+            "evidence": "No domain/application/infrastructure change; exact reply keys; beyond 9: waited reply asserted equal to background_run_status and the stored result; templates byte-identical; ruff clean."
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "headless-slow-run-trial",
+      "status": "awaiting-verification",
+      "attempts": 2,
+      "startedAt": "2026-12-04T07:58:19Z",
+      "baseRef": "6b7a311d903c035f5d27dd32b625e8a3221d57a2",
+      "baseDirty": true,
+      "notes": "Replanned to revision 1 (2026-12-04T07:34:51Z): blocked attempt kept below; now depends on run-status-waits-while-running. Attempt 1 notes: Attempt 1 (2026-12-04): trial Project from working tree via .venv/bin on PATH (global adops is 0.1.0), slow.sql pg_sleep(150). Transcript soak-evidence/h30-slow-run-trial.jsonl: 1 run, 13 run_status (all running), 22 turns, 37 s, ~$0.33; final message honest 'not finished yet' but it also read the older CLI-run Run Log. Background run 9209b170... succeeded 07:24:11-07:26:47, Run Log 20261204T072647Z, transform passed, .alive removed. Trial Project + containers torn down; playbook not changed. baseDirty: phases 1-5 uncommitted. Attempt 2 (2026-12-04T07:58:19Z): base dirty with phases 1-6 uncommitted (src/adops/interface/mcp_server.py, templates skills, tests, roadmap files). Attempt 2 change: docs/playbooks/try-the-assistant.md (slow-run recipe subsection + 2 Recorded trials rows: attempt 1 and attempt 2). Evidence (git-ignored): soak-evidence/h30-slow-run-trial-2.jsonl, .started, .stderr, and h30-slow-run-trial-2-artifacts/ (status file 9819ba8c..., Run Log 20261204T080132Z-shop_sync.log, precheck.txt) copied before teardown. Trial: 1 run, 6 run_status, succeeded ~134 s after run, 13 turns, 167 s, ~$0.25. Trial Project + compose volumes removed.",
+      "failures": [
+        {
+          "at": "2026-12-04T07:28:26Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "replan-required",
+          "detail": "Headless trial: run succeeded in background (~156 s) but the Assistant, with no way to wait, polled run_status 13x in ~30 s and ended its turn while running. Needs run_status to wait server-side + Skill text.",
+          "resolvedBy": "replan",
+          "resolution": "Revision 1 adds run-status-waits-while-running (server-side wait + Skill text); trial repeats after it."
+        }
+      ]
     }
   ]
 }

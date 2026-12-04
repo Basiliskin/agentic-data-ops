@@ -34,9 +34,11 @@ writing it."
   call `mcp__adops__preview`: it runs the whole Pipeline again and its reply holds nothing the
   run's reply does not.
 - The run goes on in the background: the reply is only a `run_id` and the state `running`.
-  Keep the `run_id`. Call `mcp__adops__run_status` with it, and again after a short wait, until
-  its `state` is `succeeded` or `failed`. A `running` state is not a result: never report the
-  run as passed while it is running. Its `result` then holds the fields read below.
+  Keep the `run_id` and call `mcp__adops__run_status` with it. Each call waits up to about 25
+  seconds for the run to finish. While the `state` is `running`, call `mcp__adops__run_status`
+  again right away with the same `run_id`, and do not end your turn or tell the person a
+  result: `running` is not a result. Stop calling once the `state` is `succeeded` or `failed`.
+  Its `result` then holds the fields read below.
 - If `result` holds only an `error`, the run could not run at all: explain that error as in
   step 3. "busy with another run; try again later" means another run is using the dev
   Warehouse right now; wait for it to finish, then start this run once more.
@@ -74,7 +76,7 @@ When `succeeded` is false, do not just say "it failed". Read the reply and expla
 
 A long run stays `running` in `mcp__adops__run_status` for a while. That is not a failure, and
 you must not start the run again, because two runs would then work on the same tables. Tell the
-person the run is still going, wait a short while and call `mcp__adops__run_status` again with
-the same `run_id`. If it ends `failed` with "the run stopped without a result", the run ended
+person the run is still going and call `mcp__adops__run_status` again right away with the same
+`run_id`; it waits on its own. Do not end your turn while the state is `running`. If it ends `failed` with "the run stopped without a result", the run ended
 without finishing, for example because the computer went to sleep; say so and offer to run it
 once more.

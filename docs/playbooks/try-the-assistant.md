@@ -144,6 +144,34 @@ claude -p "Add a dbt model with the top 10 customers by total spent, and test it
 Each line of `transcript.jsonl` is one event; the tool calls are the `tool_use` entries of
 `assistant` events, and the last line (`"type":"result"`) holds the final answer, turns and cost.
 
+### A dev run longer than the tool-call timeout
+
+A run the Assistant starts goes on in the background: `run` returns a run id at once, and each
+`run_status` call waits up to about 25 seconds for it to finish. To check that the Assistant keeps
+asking until the run ends, make the demo's Transform slow in a throwaway Project. Do not add the
+slow model to a real one.
+
+```sh
+df -h /                                   # the demo starts three Postgres containers
+adops init --demo ~/adops-slow && cd ~/adops-slow
+cp .env.example .env && docker compose up --wait
+echo "select 1 as id from (select pg_sleep(150)) s" > dbt/models/slow.sql
+claude -p "Test the shop_sync Pipeline in dev and tell me whether it passed." \
+  --mcp-config .mcp.json --strict-mcp-config \
+  --allowedTools "mcp__adops__*" "Skill" "Read" \
+  --disallowedTools "Bash" "Edit" "Write" "WebFetch" "WebSearch" \
+  --output-format stream-json --verbose > transcript.jsonl
+jq -r 'select(.type=="assistant")|.timestamp as $t|.message.content[]?
+  |select(.type=="tool_use")|"\($t) \(.name)"' transcript.jsonl
+cat .adops/runs/*.json                    # state, environment and run_log of the run
+cd ~ && (cd ~/adops-slow && docker compose down -v) && rm -rf ~/adops-slow
+```
+
+`adops` on your `PATH` must be the version you are testing. The tool calls should show one
+`mcp__adops__run`, then `mcp__adops__run_status` about every 25 seconds until it returns
+`succeeded` or `failed`, and only then the final answer. The status file under `.adops/runs/`
+names the Run Log, and `.adops/runs/` holds no `.alive` file once the run has ended.
+
 ## Recorded trials
 
 | Date | How | Result |
@@ -151,3 +179,5 @@ Each line of `transcript.jsonl` is one event; the tool calls are the `tool_use` 
 | 2026-11-24 | Headless, before fixes | All 5 checks passed (20 turns, 85 s, ~$0.33). Found: the Pipeline ran twice (preview, then run); runs left `storage/` in the Project. Both fixed. |
 | 2026-11-24 | Headless, after fixes | All 5 checks passed (20 turns, 61 s, ~$0.29); one run, no `storage/`. |
 | 2026-11-26 | A person in Claude Code, plus share | All 5 checks passed. Found: query hint without `analytics.`; first pull request held the whole Project and its Branch run was refused only after the repository and pull request were created. All three fixed the same day (`adops init` makes the starting save; `adops-share` tries the Branch run before pushing). The share part has not been re-run since. |
+| 2026-12-04 | Headless, slow dev run (150 s model), before `run_status` waited | The run succeeded in the background (~156 s), but the Assistant called `run_status` 13 times in ~30 s and ended its turn while the run was still running. It did not claim a pass. Fixed: `run_status` now waits up to ~25 s per call, and the Skills say not to stop while a run is running. |
+| 2026-12-04 | Headless, slow dev run (150 s model), after the fix | Passed: 1 `run`, 6 `run_status` (5 `running` about 26 s apart, then `succeeded` ~156 s after the run started), and the final answer said shop_sync passed in dev, with each Step's result (13 turns, 167 s, ~$0.25). The status file said `succeeded` in dev and named the Run Log; Transform passed and the slow model was built. No `.alive` file was left. The Assistant also pointed out the slow model as a likely leftover. |

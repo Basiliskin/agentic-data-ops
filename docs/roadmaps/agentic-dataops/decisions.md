@@ -237,3 +237,4 @@
 - 2026-12-03 | horizon 30 | Proof for h30 = unit tests plus one headless Claude Code trial of a >2 min dev run; no new Docker e2e case; h20's stage/prod DuckDB path check stays out — user choice
 - 2026-12-03 | horizon 30 | own_environment_env drops only names other Environments reference and the own one (stage for a Branch) does not; shared names, alert webhook, HEARTBEAT_URL, OTEL_*, DAGSTER_PG_PASSWORD stay
 - 2026-12-04 | horizon 30 | A busy DuckDB file raises WarehouseBusy, a WarehouseUnreachable subclass, so every older handler still works; read-only checks map it and a held Warehouse Lock to 'warehouse busy, try again later'
+- 2026-12-04 | horizon 30 | run_status waits on the server up to ~25 s while a run is running (async tool, sleep/elapsed seams on mcp_server) and Skills say never end the turn while running — not client-side waits; user choice after trial 1

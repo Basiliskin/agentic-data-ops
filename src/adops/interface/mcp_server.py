@@ -2,7 +2,7 @@ import os
 import subprocess
 import sys
 import uuid
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -102,12 +102,17 @@ ONLY_RUN_IDS = "run_status takes only a run id that `run` or `preview` returned 
 NO_SUCH_RUN = "no Background Run with that run id in this Project"
 ONLY_DEV_OR_BRANCH_RUNS = "run_status reports only runs in dev or in a Branch Environment"
 POLL_RUN_STATUS = (
-    "The run started in the background. Call run_status with this run_id until its state "
-    "is succeeded or failed; 'running' is not a result."
+    "The run started in the background. Call run_status with this run_id; each call waits up "
+    "to about 25 seconds for the run to finish. While the state is running, call run_status "
+    "again at once and do not end your turn or report a result: 'running' is not a result."
 )
 STOPPED_WITHOUT_RESULT = "the run stopped without a result"
 # The child imports adops and takes its liveness lock only after Python starts.
 START_GRACE = timedelta(seconds=60)
+# One run_status call holds this long, well inside a client's tool-call timeout, because the
+# Assistant has no way to wait between calls on its own.
+RUN_STATUS_WAIT = timedelta(seconds=25)
+RUN_STATUS_POLL = timedelta(seconds=1)
 CHILD_ENTRY = "from adops.interface.cli import main; main()"
 
 
@@ -355,15 +360,17 @@ def build_server(project: Path) -> FastMCP:
             return start_background_run(project, pipeline, environment, branch, preview=True)
 
     @server.tool()
-    def run_status(run_id: str) -> RunStatusReply:
+    async def run_status(run_id: str) -> RunStatusReply:
         """Report a run or Preview started by `run` or `preview`: running, succeeded or failed.
 
-        While the state is running, call again later. Once it is succeeded or failed, `result`
+        Each call waits up to about 25 seconds for a running run to finish. While the state is
+        running, call run_status again at once with the same run_id, and do not end your turn
+        or report a result until it is succeeded or failed. Once it is, `result`
         holds the run's reply; a result with only an `error` names why the run could not run,
         such as "busy with another run; try again later" when another run holds the Warehouse.
         """
         with _sanitized_errors():
-            return background_run_status(project, run_id)
+            return await wait_for_run_status(project, run_id)
 
     @server.tool()
     def validate(pipeline: str | None = None) -> ValidateReply:
@@ -518,6 +525,10 @@ def build_run_liveness(project: Path) -> RunLiveness:
     return lambda run_id: is_alive(project, run_id)
 
 
+def build_run_sleep(project: Path) -> Callable[[float], Awaitable[None]]:
+    return anyio.sleep
+
+
 def start_background_run(
     project: Path, pipeline: str, environment: str | None, branch: str | None, *, preview: bool
 ) -> StartedRunReply:
@@ -540,6 +551,19 @@ def start_background_run(
     )
     build_run_launcher(project)(request)
     return {"run_id": request.run_id, "state": RUNNING, "note": POLL_RUN_STATUS}
+
+
+async def wait_for_run_status(project: Path, run_id: str) -> RunStatusReply:
+    """The run's status, once it is finished or RUN_STATUS_WAIT has passed, whichever is first."""
+    clock = build_run_clock(project)
+    sleep = build_run_sleep(project)
+    deadline = clock.now() + RUN_STATUS_WAIT
+    while True:
+        reply = background_run_status(project, run_id)
+        remaining = deadline - clock.now()
+        if reply["state"] != RUNNING or remaining <= timedelta(0):
+            return reply
+        await sleep(min(RUN_STATUS_POLL, remaining).total_seconds())
 
 
 def background_run_status(project: Path, run_id: str) -> RunStatusReply:

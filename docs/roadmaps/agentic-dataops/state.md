@@ -60,3 +60,5 @@
 - 2026-12-03 | horizon 29 | planned | 7 phases (Identifier Guard, Heartbeat sensor, Disk Alert sensor, store clear(), server-rollback, prod rollback workflow, single-VM playbook + AWS trial); gate passed (0 blockers, 2 majors fixed)
 - 2026-12-03 | horizon 29 | completed — 7 phases (Identifier Guard, Heartbeat, Disk Alert, Deploy State clear, server-rollback, rollback workflow, AWS-proven single-VM playbook); 0 amendments, 0 overrides
 - 2026-12-03 | horizon 30 | planned | 6 phases (own-Environment secret filter, External Access off, busy reply for DuckDB checks, Background Run child, MCP run_status + Skills, headless slow-run trial); gate — see horizon-30 roadmap.md
+- 2026-12-04 | horizon 30 | replanned | revise-phases, 1 phase added (run-status-waits-while-running) before the headless trial — the client cannot wait between run_status calls
+- 2026-12-04 | horizon 30 | completed | 7 phases (1 replan to rev 1 after trial 1; 0 amendments, 0 overrides); headless >2 min dev run polled via run_status to success

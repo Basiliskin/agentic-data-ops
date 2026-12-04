@@ -308,3 +308,4 @@
 - 2026-12-04 | horizon 30 | test_a_warehouse_switch_prints_one_line_with_the_kept_folder_only is flaky: asserts "5433" absent from output, but a run timestamp like 261204T065433 can contain it. Passes alone.
 - [open] 2026-12-04 | horizon 30 | Headless slow-run trial: background run works and the Assistant never claimed a pass, but with no way to wait it polled run_status 13 times in ~30 s, then ended its turn while the run was still running
 - 2026-12-04 | horizon 30 | missed-prereq: a way for the Assistant to wait between run_status calls — planning assumed the Skill text "wait a short while" was enough; a client with only MCP tools has no wait, so nothing short of a real trial could show it
+- [open] 2026-12-04 | horizon 30 | FastMCP (mcp 1.30.0) calls a sync tool directly on the event loop (func_metadata.py:112-115), so a server-side wait in run_status must be an async tool with an awaitable sleep

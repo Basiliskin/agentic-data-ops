@@ -12,7 +12,8 @@ Make the Assistant's dev and Branch work safe and dependable. Dev dbt code run b
 
 ## At a glance
 
-- **Phases:** 6 (the 3–5 target was raised to 6 by user choice; the Skills update is merged into the MCP change)
+- **Phases:** 7 (revision 1 added Phase 6 after the first headless trial; 6 originally, raised from the 3–5 target by user choice)
+- **Revision 1 (2026-12-04):** the first headless trial showed Claude Code cannot wait between `run_status` calls (13 calls in ~30 s, all `running`, then the turn ended while the run still went on). New Phase 6 makes `run_status` wait up to ~25 s on the server and tells the Assistant not to end its turn while running; the trial is now Phase 7. Previous plan: `horizon-30-…-roadmap.rev0.json`.
 - **Complexity:** Medium. Subprocess spawning plus liveness under a 100% coverage gate is the hardest part.
 - **Main risk:** a detached Background Run dies or is orphaned, and `run_status` must report it as failed rather than "running" forever. A related risk is that External Access off blocks dbt features (seeds, `read_csv`) in Assistant DuckDB runs.
 - **Testing focus:** secrets that never leak (into replies, status files, os.environ), real DuckDB lock collisions from a second process, in-process coverage of the child command, and one real headless Claude Code run longer than 2 minutes.
@@ -28,8 +29,10 @@ Phase 3 — Add busy reply to read-only DuckDB checks
 Phase 4 — Add the hidden Background Run child command
         ↓  (MCP spawns the child this phase builds)
 Phase 5 — Change MCP run and preview to Background Runs
-        ↓  (the trial needs MCP run_status and the updated Skills)
-Phase 6 — Prove slow dev runs with headless Claude
+        ↓  (this phase changes the run_status tool and Skills Phase 5 added)
+Phase 6 — Make run_status wait while a run is running
+        ↓  (the trial repeats against the waiting run_status)
+Phase 7 — Prove slow dev runs with headless Claude
 ```
 ```mermaid
 graph TD
@@ -38,12 +41,14 @@ graph TD
   busy_reply_read_only_duckdb_checks["Add busy reply to read-only DuckDB checks (busy-reply-read-only-duckdb-checks)"]
   background_run_child_command["Add the hidden Background Run child command (background-run-child-command)"]
   mcp_background_runs_and_run_status["Change MCP run and preview to Background Runs (mcp-background-runs-and-run-status)"]
+  run_status_waits_while_running["Make run_status wait while a run is running (run-status-waits-while-running)"]
   headless_slow_run_trial["Prove slow dev runs with headless Claude (headless-slow-run-trial)"]
   own_environment_secret_filter --> assistant_external_access_off
   own_environment_secret_filter --> background_run_child_command
   assistant_external_access_off --> background_run_child_command
   background_run_child_command --> mcp_background_runs_and_run_status
-  mcp_background_runs_and_run_status --> headless_slow_run_trial
+  mcp_background_runs_and_run_status --> run_status_waits_while_running
+  run_status_waits_while_running --> headless_slow_run_trial
 ```
 
 ### Phase 1 — Add own Environment secret filter to runs
@@ -344,9 +349,58 @@ Healer hint: If rewritten run/preview tests fail, the fake launcher is probably 
 
 </details>
 
-### Phase 6 — Prove slow dev runs with headless Claude
+### Phase 6 — Make run_status wait while a run is running
 
-Technical ID: `headless-slow-run-trial` · Background Run · cross-cutting · small blast radius
+Technical ID: `run-status-waits-while-running` · Background Run · interface · small blast radius · *added in revision 1*
+
+**Goal** — While a Background Run is still running, one mcp__adops__run_status call waits up to about 25 seconds for it to finish before replying, and the Skills tell the Assistant to keep calling run_status and not end its turn while the state is running.
+
+**Expected result** — mcp__adops__run_status holds up to ~25 s while a run is running and returns early on a result, and the Skills tell the Assistant to keep calling it without ending its turn — proven by new test_mcp_server.py and test_assistant_skills.py tests
+
+**Why** — The first headless trial showed the Assistant has no way to wait between calls: it called run_status 13 times in about 30 seconds, then ended its turn while a 2.5-minute run was still going. If run_status itself waits on the server, each call covers about 25 seconds, so a few calls span a long run. The Skill text must also say plainly that 'running' means call again, not stop.
+
+**Changes**
+- Make the run_status tool async (FastMCP calls a sync tool directly on the event loop, mcp func_metadata.py:112-115, so a blocking wait would stall the whole server). While the stored state is running and the child is alive, re-read the status file about once a second, up to RUN_STATUS_WAIT (25 s), and return as soon as the state is succeeded or failed.
+- Take the wait's sleep and its elapsed-time source through seams on mcp_server (added to MCP_SEAMS), the way build_run_clock is today, so unit tests never really sleep. Refusals (bad id, unknown id, non-dev/Branch record) still return at once, with no wait.
+- Keep the dead-child rule: if is_alive is false and START_GRACE has passed, reply failed ('the run stopped without a result') at once instead of waiting.
+- Change POLL_RUN_STATUS and the run_status docstring to say: each call waits up to about 25 seconds; while the state is running, call run_status again at once with the same run_id; do not end your turn or report a result until the state is succeeded or failed.
+- Tests in test_mcp_server.py: a running run that finishes during the wait returns its result on that same call; a run still running at the end of the wait returns running after the full wait; a refused id and a finished run return with no wait; a dead child past the grace returns failed with no wait. The fake sleep records its calls.
+- Skills: in adops-test-in-dev step 2 and 'When a run takes a long time', and where adops-share polls run_status, replace 'wait a short while' with: call run_status again right away (it waits on its own); while the state is running, do not end your turn or tell the person the result. Keep the 'call run once, never re-run' rule. Apply each edit byte-identically to the demo and plain templates.
+- test_assistant_skills.py: add a check that both Skills that name run_status say not to end the turn while the state is running.
+
+**Files** — `src/adops/interface/mcp_server.py`, `tests/unit/interface/test_mcp_server.py`, `src/adops/templates/demo/.claude/skills/adops-test-in-dev/SKILL.md`, `src/adops/templates/plain/.claude/skills/adops-test-in-dev/SKILL.md`, `src/adops/templates/demo/.claude/skills/adops-share/SKILL.md`, `src/adops/templates/plain/.claude/skills/adops-share/SKILL.md`, `tests/unit/interface/test_assistant_skills.py`
+
+**Repo guards** — g2: coverage stays at 100% branch: the wait loop early-return, timeout and dead-child branches each have a test through the sleep/elapsed seams; no real sleep in tests; g3: only existing SKILL.md files are edited; no template file is added or removed, so the wheel-listing check is unaffected; g6: domain/ and application/ are untouched; the wait and its time seams live in interface/mcp_server.py; skill tests: Skill edits stay byte-identical across demo and plain templates (test_assistant_skills.py checks this)
+
+**How to verify**
+- In tests/unit/interface/test_mcp_server.py, a test has a fake status file switch from running to succeeded after N fake seconds. One run_status call returns state succeeded with that result, and the fake sleep was called N or N+1 times, not 25
+- A test keeps the run running for the whole wait. One run_status call returns state running, and the summed fake elapsed time reaches RUN_STATUS_WAIT but does not go more than one poll interval past it
+- A test whose fake clock jumps forward more than 1 s per sleep still returns at or just after RUN_STATUS_WAIT. This shows the limit comes from elapsed time, not from a loop count
+- RUN_STATUS_WAIT is a named constant in src/adops/interface/mcp_server.py, at least 20 and at most 30 seconds
+- uv run pytest tests/unit --cov --cov-report=term-missing shows 100% line and branch coverage for mcp_server.py
+- Tests call run_status with a malformed id, an unknown 32-hex id, and a stage-Environment record. Each raises the same refusal text as today (ONLY_RUN_IDS, NO_SUCH_RUN, ONLY_DEV_OR_BRANCH_RUNS) and the fake sleep records zero calls
+- A test with a record already in state succeeded or failed returns it with zero sleeps
+- A test with a running record, a fake is_alive that returns False, and a fake clock more than START_GRACE (timedelta(seconds=60)) past started_at returns state failed with result error 'the run stopped without a result' and zero sleeps
+- A test with a dead child still inside START_GRACE keeps waiting. A child that dies part-way through the wait turns into failed on the first read after the grace has passed, not at the end of the 25 s
+- In src/adops/interface/mcp_server.py, the run_status tool is declared 'async def run_status' and awaits its sleep seam
+- grep -n 'time.sleep' src/adops/interface/mcp_server.py finds nothing
+- A test drives the server (for example through serve_streams or FastMCP call_tool) and shows a second tool call, such as validate, returning while a run_status call is still waiting on a fake sleep that is held open
+- The sleep and elapsed-time seams are module-level names on mcp_server and are listed in MCP_SEAMS in tests/unit/interface/test_mcp_server.py, next to build_run_clock and build_run_liveness
+- grep -rn 'short wait\|short while\|waiting a short' src/adops/templates/*/.claude/skills/adops-test-in-dev/SKILL.md src/adops/templates/*/.claude/skills/adops-share/SKILL.md finds nothing
+- In both templates, adops-test-in-dev step 2, its 'When a run takes a long time' section, and the run_status part of adops-share each tell the Assistant to call run_status again at once and not to end its turn while the state is running
+- POLL_RUN_STATUS and the run_status docstring in src/adops/interface/mcp_server.py both say each call waits up to about 25 seconds and that the Assistant must not end its turn while the state is running
+- tests/unit/interface/test_assistant_skills.py has a new test that fails if any Skill that names mcp__adops__run_status does not say not to end the turn while the state is running
+- Both Skills still say to call run (or preview) once and never start the same run again while one is running
+- git diff --stat for the phase touches no file under src/adops/domain/, src/adops/application/ or src/adops/infrastructure/background_runs.py
+- The run_status reply after a wait has exactly the keys run_id, state, kind, environment, run_log and result, and a finished run's result is passed on unchanged (a test asserts equality with the stored result)
+- Templates edits stay byte-identical: test_demo_and_plain_ship_byte_identical_skills in tests/unit/interface/test_assistant_skills.py passes
+- uv run ruff check passes
+
+**If it fails** — The likeliest failure is a wait loop that counts passes or checks liveness only once before looping, so slow reads or a mid-wait child crash stretch the call to the full 25 s or beyond. Drive the loop from the elapsed-time seam and call _stopped on every pass.
+
+### Phase 7 — Prove slow dev runs with headless Claude
+
+Technical ID: `headless-slow-run-trial` · Background Run · cross-cutting · small blast radius · *depends on Phase 6 since revision 1; attempt 1 blocked, see the ledger*
 
 **Goal** — One headless Claude Code session in a demo Project runs a dev Pipeline that takes longer than about 2 minutes through run, then run_status, to a final reported result, and the trial is recorded in the playbook.
 

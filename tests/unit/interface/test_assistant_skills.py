@@ -7,7 +7,7 @@ import yaml
 from mcp.shared.memory import create_connected_server_and_client_session
 from mcp_harness import write_project
 
-from adops.interface.mcp_server import build_server
+from adops.interface.mcp_server import POLL_RUN_STATUS, build_server
 
 TEMPLATES = Path(__file__).parents[3] / "src" / "adops" / "templates"
 TEMPLATE_NAMES = ("demo", "plain")
@@ -36,6 +36,8 @@ ADOPS_TOOL = re.compile(r"mcp__adops__([A-Za-z0-9_-]+)")
 FOREIGN_TOOL = re.compile(r"mcp__(?!adops__)[A-Za-z0-9_-]+__[A-Za-z0-9_-]*")
 HYPHENATED_NAME = re.compile(r"`([a-z]+(?:-[a-z]+)+)`")
 FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
+KEEP_THE_TURN = "do not end your turn"
+WAIT_ON_ITS_OWN = re.compile(r"short (wait|while)")
 
 STAGE_OR_PROD_COMMANDS = (
     re.compile(r"""\benvironment\b["'`]?\s*[:=]\s*["'`]?(stage|prod)\b""", re.IGNORECASE),
@@ -161,6 +163,29 @@ def test_skill_names_only_registered_adops_tools(skill, registered_tools):
 @skills
 def test_skill_mentions_the_tools_its_workflow_needs(skill):
     assert REQUIRED_TOOLS[skill.parent.name] <= mentioned_tools(skill.read_text())
+
+
+def one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+POLLING_SKILLS = [path for path in SKILL_FILES if "mcp__adops__run_status" in path.read_text()]
+
+
+def test_the_skills_that_start_runs_are_the_ones_that_poll_run_status():
+    assert {path.parent.name for path in POLLING_SKILLS} == {"adops-test-in-dev", "adops-share"}
+
+
+@pytest.mark.parametrize("skill", POLLING_SKILLS, ids=skill_id)
+def test_skill_that_polls_run_status_keeps_the_turn_while_running(skill):
+    text = one_line(skill.read_text())
+
+    assert KEEP_THE_TURN in text.lower()
+    assert WAIT_ON_ITS_OWN.search(text) is None
+
+
+def test_the_reply_that_starts_a_run_says_to_keep_the_turn():
+    assert KEEP_THE_TURN in POLL_RUN_STATUS.lower()
 
 
 @skills

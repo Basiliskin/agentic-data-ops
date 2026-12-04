@@ -71,6 +71,8 @@ from adops.interface.mcp_server import (
     ONLY_RUN_IDS,
     ONLY_RUN_LOGS,
     POLL_RUN_STATUS,
+    RUN_STATUS_POLL,
+    RUN_STATUS_WAIT,
     START_GRACE,
     STOPPED_WITHOUT_RESULT,
     BackgroundRunRequest,
@@ -111,15 +113,18 @@ SEAMS = (
     "build_run_launcher",
     "build_run_clock",
     "build_run_liveness",
+    "build_run_sleep",
 )
 MCP_SEAMS = {
     "build_connection_probe",
     "build_run_launcher",
     "build_run_clock",
     "build_run_liveness",
+    "build_run_sleep",
 }
 RUN_LOG_SEAMS = ["build_run_log_writer", "build_clock"]
 START_SEAMS = ["build_run_clock", "build_run_launcher"]
+STATUS_SEAMS = ["build_run_clock", "build_run_sleep"]
 NOW = datetime(2026, 11, 22, 9, 30, tzinfo=UTC)
 RUN_ID = "0123456789abcdef0123456789abcdef"
 
@@ -240,6 +245,8 @@ class Seams:
     liveness_checks: list[str] = field(default_factory=list)
     on_liveness_check: object = None
     run_clock: FakeRunClock = field(default_factory=FakeRunClock)
+    sleeps: list[float] = field(default_factory=list)
+    on_sleep: object = None
     fingerprints: StageFingerprints = field(default_factory=StageFingerprints)
     sync: AcceptSync = field(default_factory=AcceptSync)
     snapshots: InMemorySnapshots = field(default_factory=InMemorySnapshots)
@@ -260,6 +267,13 @@ class Seams:
         if self.run_child:
             result = runner.invoke(cli.app, request.arguments(project))
             assert result.exit_code == 0, result.output
+
+    async def sleep(self, seconds: float) -> None:
+        """Advance the run clock instead of sleeping; on_sleep may move it further."""
+        self.sleeps.append(seconds)
+        self.run_clock.moment += timedelta(seconds=seconds)
+        if callable(self.on_sleep):
+            await self.on_sleep()
 
     def is_alive(self, run_id: str) -> bool:
         self.liveness_checks.append(run_id)
@@ -290,6 +304,7 @@ def seams(monkeypatch):
         "build_run_launcher": lambda project: lambda request: fake.launch(project, request),
         "build_run_clock": lambda *_: fake.run_clock,
         "build_run_liveness": lambda *_: fake.is_alive,
+        "build_run_sleep": lambda *_: fake.sleep,
     }
 
     def spy(name):
@@ -514,7 +529,7 @@ async def test_a_held_stage_lock_replies_busy_for_a_branch_run(project, seams, l
 
     assert failure(result) == "The stage Warehouse is busy with another run; try again later."
     assert locks.timeouts == [0]
-    assert seams.calls == START_SEAMS + RUN_LOG_SEAMS
+    assert seams.calls == START_SEAMS + RUN_LOG_SEAMS + STATUS_SEAMS
     assert seams.run_logs == [
         (
             "br_feat",
@@ -705,10 +720,11 @@ def test_the_default_launcher_spawns_the_hidden_child_detached_with_its_own_secr
     assert dev["env"]["PATH"] == os.environ["PATH"]
 
 
-def test_the_seams_build_the_real_clock_and_liveness(tmp_path):
+def test_the_seams_build_the_real_clock_liveness_and_sleep(tmp_path):
     clock = mcp_server.build_run_clock(tmp_path)
     assert clock.now().tzinfo is not None
     assert mcp_server.build_run_liveness(tmp_path)(RUN_ID) is False
+    assert mcp_server.build_run_sleep(tmp_path) is anyio.sleep
 
 
 def plant_status(project: Path, run_id: str = RUN_ID, **fields: object) -> None:
@@ -725,7 +741,12 @@ def plant_status(project: Path, run_id: str = RUN_ID, **fields: object) -> None:
     write_status(project, run_id, status)
 
 
-async def test_run_status_of_a_live_run_is_running(project, seams):
+def test_one_run_status_call_waits_well_inside_a_client_timeout():
+    assert timedelta(seconds=20) <= RUN_STATUS_WAIT <= timedelta(seconds=30)
+    assert RUN_STATUS_POLL == timedelta(seconds=1)
+
+
+async def test_run_status_of_a_live_run_waits_the_full_limit_then_is_running(project, seams):
     plant_status(project)
     seams.alive = True
     seams.run_clock.moment = NOW + START_GRACE * 10
@@ -740,18 +761,82 @@ async def test_run_status_of_a_live_run_is_running(project, seams):
         "run_log": None,
         "result": None,
     }
-    assert seams.liveness_checks == [RUN_ID]
+    waited = sum(seams.sleeps)
+    assert waited == RUN_STATUS_WAIT.total_seconds()
+    assert seams.sleeps == [RUN_STATUS_POLL.total_seconds()] * len(seams.sleeps)
+    assert len(seams.liveness_checks) == len(seams.sleeps) + 1
+
+
+async def test_run_status_returns_the_result_on_the_call_during_which_the_run_finished(
+    project, seams
+):
+    plant_status(project)
+    seams.alive = True
+    seams.run_clock.moment = NOW + START_GRACE * 10
+    stored = {"error": "The dev Warehouse is busy with another run; try again later."}
+
+    async def finish_after_three_seconds() -> None:
+        if len(seams.sleeps) == 3:
+            plant_status(project, state="succeeded", result=stored, run_log="r.log")
+
+    seams.on_sleep = finish_after_three_seconds
+
+    result = await status_tool(project, RUN_ID)
+
+    assert result.structuredContent == {
+        "run_id": RUN_ID,
+        "state": "succeeded",
+        "kind": "run",
+        "environment": "dev",
+        "run_log": "r.log",
+        "result": stored,
+    }
+    assert result.structuredContent == mcp_server.background_run_status(project, RUN_ID)
+    assert seams.sleeps == [1.0, 1.0, 1.0]
+
+
+async def test_run_status_stops_at_the_limit_even_when_each_pass_takes_longer(project, seams):
+    plant_status(project)
+    seams.alive = True
+    seams.run_clock.moment = NOW + START_GRACE * 10
+    started = seams.run_clock.moment
+
+    async def slow_read() -> None:
+        seams.run_clock.moment += timedelta(seconds=6)
+
+    seams.on_sleep = slow_read
+
+    result = await status_tool(project, RUN_ID)
+
+    assert result.structuredContent["state"] == "running"
+    assert len(seams.sleeps) == 4
+    elapsed = seams.run_clock.moment - started
+    assert RUN_STATUS_WAIT <= elapsed <= RUN_STATUS_WAIT + RUN_STATUS_POLL + timedelta(seconds=6)
+
+
+async def test_run_status_stops_waiting_once_a_child_that_died_passes_the_start_grace(
+    project, seams
+):
+    plant_status(project)
+    seams.run_clock.moment = NOW + START_GRACE - timedelta(seconds=2)
+
+    result = await status_tool(project, RUN_ID)
+
+    assert result.structuredContent["state"] == "failed"
+    assert result.structuredContent["result"] == {"error": STOPPED_WITHOUT_RESULT}
+    assert seams.sleeps == [1.0, 1.0, 1.0]
 
 
 async def test_run_status_of_a_dead_child_inside_the_start_grace_is_still_running(project, seams):
     plant_status(project, environment="br_feat", kind="preview")
-    seams.run_clock.moment = NOW + START_GRACE
+    seams.run_clock.moment = NOW
 
     result = await status_tool(project, RUN_ID)
 
     assert result.structuredContent["state"] == "running"
     assert result.structuredContent["environment"] == "br_feat"
     assert result.structuredContent["result"] is None
+    assert sum(seams.sleeps) == RUN_STATUS_WAIT.total_seconds()
 
 
 async def test_run_status_of_a_dead_child_after_the_start_grace_is_failed(project, seams):
@@ -762,6 +847,7 @@ async def test_run_status_of_a_dead_child_after_the_start_grace_is_failed(projec
 
     assert result.structuredContent["state"] == "failed"
     assert result.structuredContent["result"] == {"error": STOPPED_WITHOUT_RESULT}
+    assert seams.sleeps == []
     stored = json.loads((runs_dir(project) / f"{RUN_ID}.json").read_text())
     assert stored["state"] == "running"
 
@@ -788,6 +874,7 @@ async def test_run_status_of_a_finished_run_never_checks_liveness(project, seams
 
     assert result.structuredContent["state"] == "succeeded"
     assert seams.liveness_checks == []
+    assert seams.sleeps == []
 
 
 @pytest.fixture
@@ -815,6 +902,7 @@ async def test_run_status_refuses_anything_but_a_run_id_before_reading(
     assert error_text(result) == f"Error executing tool run_status: {ONLY_RUN_IDS}"
     assert status_reads == []
     assert seams.liveness_checks == []
+    assert seams.sleeps == []
 
 
 async def test_run_status_names_an_unknown_run_id(project, seams, status_reads):
@@ -822,6 +910,7 @@ async def test_run_status_names_an_unknown_run_id(project, seams, status_reads):
 
     assert error_text(result) == f"Error executing tool run_status: {NO_SUCH_RUN}"
     assert status_reads == [RUN_ID]
+    assert seams.sleeps == []
 
 
 async def test_run_status_refuses_a_symlinked_status_file(project, seams, tmp_path_factory):
@@ -844,6 +933,38 @@ async def test_run_status_refuses_a_record_outside_dev_and_branches(project, sea
 
     assert error_text(result) == f"Error executing tool run_status: {ONLY_DEV_OR_BRANCH_RUNS}"
     assert seams.liveness_checks == []
+    assert seams.sleeps == []
+
+
+async def test_other_tools_answer_while_run_status_is_waiting(project, seams):
+    plant_status(project)
+    seams.alive = True
+    seams.run_clock.moment = NOW + START_GRACE * 10
+    waiting = anyio.Event()
+    release = anyio.Event()
+
+    async def hold_open() -> None:
+        waiting.set()
+        await release.wait()
+        plant_status(project, state="succeeded", result={"error": "x"})
+
+    seams.on_sleep = hold_open
+    replies: dict[str, CallToolResult] = {}
+    server = mcp_server.build_server(project)
+    async with create_connected_server_and_client_session(server) as session:
+
+        async def poll() -> None:
+            replies["run_status"] = await session.call_tool("run_status", {"run_id": RUN_ID})
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(poll)
+            await waiting.wait()
+            replies["validate"] = await session.call_tool("validate", {})
+            assert "run_status" not in replies
+            release.set()
+
+    assert not replies["validate"].isError
+    assert replies["run_status"].structuredContent["state"] == "succeeded"
 
 
 def test_assert_no_secret_catches_a_secret_in_structured_content():
