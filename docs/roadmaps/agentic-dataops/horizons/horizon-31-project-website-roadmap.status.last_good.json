@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.json",
   "roadmapTask": "Build the adops project website per the agreed website plan (grilled 2026-12-04): hand-written landing page with Terminal Replay, Docs Pages from repo markdown, sourced Comparison with Price List, llms/sitemap/robots/JSON-LD, GoatCounter, GitHub Pages deploy on push, README/pyproject fixes, ending with the adops 0.8.1 release.",
   "createdAt": "2026-12-04T08:40:47Z",
-  "updatedAt": "2026-12-04T12:25:13Z",
+  "updatedAt": "2026-12-04T13:21:13Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -283,9 +283,29 @@
     },
     {
       "phaseId": "release-0-8-1-site-links",
-      "status": "not-started",
-      "attempts": 0,
-      "compensationInvoked": false
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-04T12:40:38Z",
+      "baseRef": "dcc070d779db6a12c0e95a9dab472f207f3ddec7",
+      "baseDirty": false,
+      "notes": "Files: pyproject.toml (Homepage -> site, + Documentation -> /docs/), README.md (status block lines 21-24 only: 0.8.x status, adops init/upgrade, site link), src/adops/__init__.py (0.8.1). Release commit 52f241f; its CI unit job failed on a clock-flaky test (moved-folder timestamp 125433 contained the port 5433 checked as a leak) unrelated to the release; fixed deterministically in f45af61 (tests/unit/interface/test_run_command.py) instead of a rerun. CI run 47340123289 on f45af61 all 6 jobs green; tag v0.8.1 on f45af61 pushed after; release.yml run 47342724757 success; PyPI 0.8.1 project_urls show Homepage and Documentation site URLs; both return 200.",
+      "unplannedFiles": [
+        "tests/unit/interface/test_run_command.py",
+        "docs/roadmaps/agentic-dataops/discoveries.md"
+      ],
+      "failures": [
+        {
+          "at": "2026-12-04T12:55:06Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "gate",
+          "gate": "ci unit (run 47337464842)",
+          "detail": "test_a_warehouse_switch_prints_one_line_with_the_kept_folder_only: leak check found 5433 inside the moved-folder timestamp 20261204T125433...Z; clock-dependent, unrelated to the release diff",
+          "resolvedBy": "gate-fix",
+          "resolution": "f45af61 strips the timestamped folder name before the leak check; CI run 47340123289 all green"
+        }
+      ]
     }
   ]
 }

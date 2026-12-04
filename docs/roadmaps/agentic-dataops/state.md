@@ -63,3 +63,4 @@
 - 2026-12-04 | horizon 30 | replanned | revise-phases, 1 phase added (run-status-waits-while-running) before the headless trial — the client cannot wait between run_status calls
 - 2026-12-04 | horizon 30 | completed | 7 phases (1 replan to rev 1 after trial 1; 0 amendments, 0 overrides); headless >2 min dev run polled via run_status to success
 - 2026-12-04 | horizon 31 | planned | 5 phases (Site Build + guard widening, Landing Page + Terminal Replay, Comparison + Price List, Pages Deploy live, 0.8.1 release); gate passed (0 blockers, 2 majors fixed)
+- 2026-12-04 | horizon 31 | completed | 5 phases (1 amendment, 0 overrides); site live on GitHub Pages, adops 0.8.1 on PyPI with Homepage/Documentation links to it

@@ -317,3 +317,4 @@
 - 2026-12-04 | horizon 31 | The package version lives only in src/adops/__init__.py; there is no CHANGELOG file; pyproject [project.urls] has no Documentation entry
 - 2026-12-04 | horizon 31 | README lines 21-23 still say 'Status: early (0.3)' and 'Starting your own Project from scratch is still thin' while the package is 0.8.0
 - 2026-12-04 | horizon 31 | site checks | Headless Chrome (--headless=new) ignores --disable-javascript; a no-JS check must load a copy of the page with its script tags stripped [site/index.html] → later page phases test no-JS that way
+- 2026-12-04 | horizon 31 | release | test_a_warehouse_switch_prints_one_line_with_the_kept_folder_only was clock-flaky: the moved-folder timestamp can contain '5433'; fixed by stripping the folder name before the leak check
