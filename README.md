@@ -18,9 +18,10 @@ One `uv tool install adops` gives you the whole data pipeline: extract and load,
 schedule, deploy and reverse sync, already wired together. You don't have to connect a loader (such
 as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yourself.
 
-> **Status: early (0.3).** Works end to end on the demo shop, in dev, stage and prod. Promotion
+> **Status: 0.8.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
 > through GitHub (pull request → stage → release → prod) is proven on real self-hosted runners.
-> Starting your own Project from scratch is still thin (see [below](#start-your-own-project)).
+> `adops init` starts your own Project with a working Starter Pipeline, and `adops upgrade` keeps
+> it current. Docs and a comparison with SaaS tools: https://basiliskin.github.io/agentic-data-ops/
 
 ## Why adops
 

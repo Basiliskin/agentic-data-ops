@@ -46,7 +46,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Basiliskin/agentic-data-ops"
+Homepage = "https://basiliskin.github.io/agentic-data-ops/"
+Documentation = "https://basiliskin.github.io/agentic-data-ops/docs/"
 Source = "https://github.com/Basiliskin/agentic-data-ops"
 Issues = "https://github.com/Basiliskin/agentic-data-ops/issues"
 
