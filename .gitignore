@@ -10,3 +10,6 @@ dist/
 
 # Raw Soak Trial output (may hold hostnames, IPs or .env values); only checked results go in docs.
 soak-evidence/
+
+# Site Build output (scripts/build_site.py); deployed by CI, never committed.
+_site/

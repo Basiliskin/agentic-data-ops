@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>adops — the whole data pipeline in one install, self-hosted</title>
+<meta name="description" content="adops is an open-source, self-hosted ELT tool: sync, dbt transform, data quality checks, Dagster schedules and reverse ETL in one install, with checks that stop bad data and an AI assistant that works in dev only.">
+<link rel="canonical" href="{{site_url}}">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+{{json_ld}}
+{{goatcounter}}
+</head>
+<body>
+<header class="site-header">
+<a class="wordmark" href="index.html">adops</a>
+<nav class="site-nav">{{nav}}</nav>
+</header>
+<main class="landing">
+
+<section class="hero">
+<h1>The whole data pipeline in one install. Self-hosted, with checks that stop bad data.</h1>
+<p class="lede">adops copies data from your app's database into a warehouse, transforms it with dbt,
+runs data quality checks, schedules runs on Dagster and sends the results back into your app.
+Pipelines are YAML files in Git, promoted from dev to stage to prod through pull requests.</p>
+<div class="install">
+<code id="install-command">uv tool install adops</code>
+<button type="button" class="copy-button" hidden data-copy="uv tool install adops" aria-label="Copy the install command">Copy</button>
+</div>
+<p class="hero-links"><a href="docs/index.html">Read the docs</a> · <a href="https://github.com/Basiliskin/agentic-data-ops">Source on GitHub</a> · <a href="https://pypi.org/project/adops/">PyPI</a></p>
+</section>
+
+<section class="replay-section" aria-labelledby="replay-heading">
+<h2 id="replay-heading">Watch it stop a breaking change</h2>
+<p>A real run of the demo shop: the app drops a column, adops stops the run before loading anything,
+and one command accepts the change once it was intended.</p>
+<div class="replay" data-replay>
+<pre class="replay-screen" tabindex="0" aria-label="Terminal session: adops stops a run when a source column is dropped">{{replay}}</pre>
+<div class="replay-controls" hidden>
+<button type="button" data-replay-pause aria-label="Pause the terminal replay">Pause</button>
+<button type="button" data-replay-restart aria-label="Play the terminal replay again">Replay</button>
+</div>
+</div>
+</section>
+
+<section class="solo" aria-labelledby="solo-heading">
+<h2 id="solo-heading">Built for the one data engineer who runs it all</h2>
+<p>You don't have to connect a loader, dbt, an orchestrator and a reverse-ETL service yourself.
+One tool does extract and load, transform, test, schedule, deploy and reverse sync, already wired together.</p>
+<ul>
+<li><strong>Checks that stop bad data.</strong> Unique keys, not-null, accepted values, minimum row counts,
+freshness, no row loss, and a max-change guard on reverse sync. A failed check stops the run, so later
+steps never see bad data.</li>
+<li><strong>Schema change detection.</strong> When a source table drops or changes a column, adops stops
+before loading anything. You accept intended changes with one command, and that acceptance reaches stage
+and prod through Git.</li>
+<li><strong>Alerts when a table stops loading</strong>, run traces and metrics over OpenTelemetry, and
+deploys that rerun only what changed.</li>
+<li><strong>Postgres or DuckDB warehouse</strong>; Sources are Postgres, MySQL/MariaDB and SQL Server.</li>
+</ul>
+</section>
+
+<section class="readers" aria-label="Who else it is for">
+<article class="reader-card">
+<h2>For the team lead</h2>
+<p>Separate dev, stage and prod environments, plus a disposable branch environment for every pull request
+that rebuilds only the changed steps. Changes reach stage and prod only through a reviewed pull request.</p>
+<p>It runs on your own machines, with GitHub only for pull requests and deploys. Warehouse passwords stay
+in each machine's <code>.env</code> and never go to GitHub or to the AI model. Apache-2.0.</p>
+</article>
+<article class="reader-card">
+<h2>For the AI-assistant user</h2>
+<p>Every Project includes what Claude Code needs: <code>.mcp.json</code> connects it to adops over MCP
+(stdio), and six Skills in <code>.claude/skills/</code> teach it the workflows: setup, build, test in dev,
+accept a breaking change, share, promote.</p>
+<p>Ask it to add a dbt model and test it in dev; it runs the Pipeline and tells you in plain words whether
+everything passed. The Assistant acts only in dev and in Branch Environments.</p>
+</article>
+</section>
+
+<section class="how" aria-labelledby="how-heading">
+<h2 id="how-heading">How it works</h2>
+<img src="assets/agentic-dataops-platform-overview.png" width="1672" height="941" loading="lazy"
+alt="adops overview: Sources flow through dlt extract and load, dbt transform, Dagster orchestration, data quality checks and reverse ETL, with an AI assistant on top">
+<ul>
+<li><strong>Pipelines</strong> are YAML files in your own Git repo, compiled to Dagster jobs.</li>
+<li><strong>Sync</strong> uses dlt (full refresh, or incremental by cursor); <strong>Transform</strong> is
+plain dbt; <strong>Reverse Sync</strong> writes a keyed diff to an existing Postgres table, protected by a
+max-change guard.</li>
+<li><strong>Schedules</strong> run on an always-on Server per Environment. Promotion runs on a self-hosted
+GitHub runner on that Server, so warehouse secrets never go to GitHub.</li>
+<li><strong>The Assistant</strong> works through an MCP server (<code>adops mcp</code>). The AI proposes,
+plain code runs it, and secrets never reach the model.</li>
+</ul>
+<p><a href="docs/index.html">Read the playbooks and the decisions behind the design →</a></p>
+</section>
+
+<section class="compare" id="compare" aria-labelledby="compare-heading">
+<h2 id="compare-heading">How it compares, including where it loses</h2>
+<p>adops does in one self-hosted install what a hosted stack splits across several services. That saves
+subscriptions, but you run the machine yourself and get fewer connectors, community support and a plainer
+UI. The rows marked <strong>adops is behind</strong> are the ones to weigh before you choose it.</p>
+
+<div class="compare-scroll" tabindex="0" role="region" aria-label="Comparison table, scrolls sideways">
+<table class="compare-table">
+<thead>
+<tr><th scope="col">What</th><th scope="col">adops</th><th scope="col">Fivetran</th><th scope="col">dbt Cloud</th><th scope="col">Dagster+</th><th scope="col">Hightouch</th><th scope="col">Monte Carlo</th><th scope="col">DIY Airbyte + Airflow</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">Copy data in (ingest)</th><td>Yes, through dlt</td><td>Yes, its core product</td><td>No</td><td>Through integrations such as dlt or Sling</td><td>No</td><td>No</td><td>Yes, Airbyte</td></tr>
+<tr><th scope="row">Transform</th><td>Yes, plain dbt</td><td>Yes, runs dbt models (billed per model run)</td><td>Yes, its core product</td><td>Yes, runs dbt as assets</td><td>No</td><td>No</td><td>You wire dbt into Airflow yourself</td></tr>
+<tr><th scope="row">Orchestration</th><td>Yes, Dagster schedules on your Server</td><td>Sync schedules only</td><td>dbt job schedules only</td><td>Yes, its core product</td><td>Sync schedules only</td><td>No</td><td>Yes, Airflow</td></tr>
+<tr><th scope="row">Send results back into apps (reverse sync)</th><td>Yes, to one existing Postgres table per sync, with a max-change guard</td><td>Yes (activations)</td><td>No</td><td>Not built in</td><td>Yes, its core product, 300+ destinations</td><td>No</td><td>You write it yourself</td></tr>
+<tr><th scope="row">Data quality checks</th><td>Yes: keys, nulls, values, row counts, freshness, row loss; a failed check stops the run</td><td>Not its focus</td><td>Yes, dbt tests</td><td>Yes, asset checks</td><td>Not its focus</td><td>Yes, monitors are its core product</td><td>dbt tests, if you wire them in</td></tr>
+<tr class="loses"><th scope="row">Hosting and support <span class="loses-tag">adops is behind</span></th><td>Self-hosted only: you run and patch the VM. Community support through GitHub issues, no SLA</td><td>Managed service, paid support</td><td>Managed service, paid support</td><td>Managed service, paid support</td><td>Managed service, paid support</td><td>Managed service, support SLA from 24 hours (Start plan)</td><td>Self-hosted, community support</td></tr>
+<tr class="loses"><th scope="row">Connectors <span class="loses-tag">adops is behind</span></th><td>3 Source types: Postgres, MySQL/MariaDB, SQL Server. Warehouse is Postgres or DuckDB only, no Snowflake, BigQuery or Redshift</td><td>700+ managed connectors</td><td>Works on your existing warehouse</td><td>Whatever its integrations support</td><td>300+ destinations</td><td>Connects to common warehouses and BI tools</td><td>Large Airbyte catalog</td></tr>
+<tr class="loses"><th scope="row">Observability <span class="loses-tag">adops is behind</span></th><td>Run traces and metrics over OpenTelemetry, a Grafana profile and freshness alerts; no anomaly detection or lineage-wide incident view</td><td>Sync logs and alerts</td><td>Run history and job alerts</td><td>Asset catalog, lineage and alerts</td><td>Sync logs and alerts</td><td>Mature data observability: monitors, lineage, incidents</td><td>Airflow and Airbyte logs, built by you</td></tr>
+<tr class="loses"><th scope="row">UI <span class="loses-tag">adops is behind</span></th><td>A command line, the Dagster UI and Claude Code; no adops web app</td><td>Polished web app</td><td>Polished web IDE</td><td>Polished web app</td><td>Polished web app</td><td>Polished web app</td><td>Airbyte and Airflow UIs</td></tr>
+<tr class="loses"><th scope="row">Team features <span class="loses-tag">adops is behind</span></th><td>Git pull requests and Environments; no SSO, user roles or audit log of its own</td><td>Unlimited users; custom roles and SCIM on Enterprise</td><td>Paid per seat; Starter has 5 developer seats, Enterprise a custom number</td><td>1 user on Solo, up to 3 on Starter, Pro by quote</td><td>Unlimited user seats</td><td>Up to 10 users on Start; SSO and SCIM on Scale</td><td>What you build</td></tr>
+<tr><th scope="row">Software cost</th><td>Free, Apache-2.0</td><td colspan="5">See the Price List below</td><td>Free to self-host (Airbyte Core, Elastic License 2.0; Airflow, Apache 2.0)</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3 id="price-list">Price List</h3>
+<p class="as-of">Prices as of 2026-12-04, copied from each vendor's public pricing page. Every price links to the
+page it came from; check it before you decide, prices change. "Quote only" means the vendor publishes no number.</p>
+<div class="compare-scroll" tabindex="0" role="region" aria-label="Price List table, scrolls sideways">
+<table class="compare-table price-list">
+<thead>
+<tr><th scope="col">Vendor</th><th scope="col">Plan</th><th scope="col">Published price</th><th scope="col">What the price includes</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">Fivetran</th><td>Free</td><td><a href="https://www.fivetran.com/pricing">$0</a></td><td>500,000 monthly active rows (MAR) for connections, 5,000 monthly model runs</td></tr>
+<tr><th scope="row">Fivetran</th><td>Standard, Enterprise, Business Critical</td><td><a href="https://www.fivetran.com/pricing">Quote only</a> (usage-based, no public per-MAR rate)</td><td>Plus a <a href="https://fivetran.com/docs/usage-based-pricing">$5 base charge</a> per connection with 1 to 1M MAR in a month</td></tr>
+<tr><th scope="row">Fivetran</th><td>Transformations</td><td><a href="https://www.fivetran.com/pricing">$0.00 per model run up to 5,000; $0.01 from 5,001 to 30,000</a></td><td>Successful model runs per month; lower rates above 30,000</td></tr>
+<tr><th scope="row">dbt Cloud</th><td>Developer</td><td><a href="https://www.getdbt.com/pricing">Free</a></td><td>1 developer seat, 3,000 successful models built per month, 1 project</td></tr>
+<tr><th scope="row">dbt Cloud</th><td>Starter</td><td><a href="https://www.getdbt.com/pricing">$100 per user per month</a></td><td>15,000 successful models built per month, 1 project</td></tr>
+<tr><th scope="row">dbt Cloud</th><td>Enterprise, Enterprise+</td><td><a href="https://www.getdbt.com/pricing">Quote only</a></td><td>100,000 successful models built per month</td></tr>
+<tr><th scope="row">Dagster+</th><td>Solo</td><td><a href="https://dagster.io/pricing">$10 per month, plus $0.040 per credit and $0.010 per minute of serverless compute</a></td><td>1 user; a credit is one asset materialization or op execution</td></tr>
+<tr><th scope="row">Dagster+</th><td>Starter</td><td><a href="https://dagster.io/pricing">$100 per month, plus $0.035 per credit and $0.010 per minute of serverless compute</a></td><td>Up to 3 users, 5 code locations</td></tr>
+<tr><th scope="row">Dagster+</th><td>Pro</td><td><a href="https://dagster.io/pricing">Quote only</a></td><td>Unlimited code locations and deployments</td></tr>
+<tr><th scope="row">Hightouch</th><td>All plans</td><td><a href="https://hightouch.com/pricing">Quote only</a> (usage-based)</td><td>The Basic Reverse ETL tier allows up to 2 active syncs; no price is shown for any tier</td></tr>
+<tr><th scope="row">Monte Carlo</th><td>Start, Scale, Enterprise, Business Critical</td><td><a href="https://montecarlo.ai/pricing">Quote only</a> (credits, cost per credit depends on tier)</td><td>Pay per monitor; Start allows up to 10 users</td></tr>
+<tr><th scope="row">Airbyte</th><td>Core (self-hosted)</td><td><a href="https://airbyte.com/pricing">Free to self-host</a></td><td>You run it on your own machine</td></tr>
+<tr><th scope="row">Airbyte</th><td>Cloud Standard</td><td><a href="https://airbyte.com/pricing">Starts at $20 per month</a></td><td>5 credits included, about 1 GB of syncs; syncs as often as every hour</td></tr>
+<tr><th scope="row">Airbyte</th><td>Cloud Plus</td><td><a href="https://airbyte.com/pricing">Starts at $189 per month</a></td><td>40 credits; SSO, 15-minute syncs</td></tr>
+<tr><th scope="row">Apache Airflow</th><td>Self-hosted</td><td><a href="https://airflow.apache.org/docs/apache-airflow/stable/license.html">Free, Apache License 2.0</a></td><td>You run it on your own machine</td></tr>
+<tr><th scope="row">Astronomer (hosted Airflow)</th><td>Developer</td><td><a href="https://www.astronomer.io/pricing/">Deployments starting at $0.35 per hour</a></td><td>Scale-to-zero compute, hibernating deployments</td></tr>
+<tr><th scope="row">Astronomer (hosted Airflow)</th><td>Team</td><td><a href="https://www.astronomer.io/pricing/">Deployments starting at $0.42 per hour</a></td><td>Dedicated clusters, high availability, 24x5 support</td></tr>
+<tr><th scope="row">adops</th><td>Open source</td><td><a href="https://github.com/Basiliskin/agentic-data-ops">Free, Apache-2.0</a></td><td>You run it on your own machine</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3 id="worked-cost">Worked monthly cost for a small startup</h3>
+<p>This is an example, not a quote. Replace the assumptions with your own numbers; every subscription figure
+comes from the Price List above.</p>
+<h4 id="cost-assumptions">Assumptions</h4>
+<ul class="assumptions">
+<li>3 Source connections, about 200,000 monthly active rows in total.</li>
+<li>One Pipeline of 20 steps (sync tables, dbt models and checks) that runs every hour: 720 runs and
+14,400 step runs a month, 10,800 of them from 15 dbt models; each run takes 2 minutes of compute.</li>
+<li>One data engineer (1 seat), paid $75 an hour, and no team features needed.</li>
+<li>A self-hosted machine costs $20 a month for adops and $40 a month for Airbyte plus Airflow, which need more memory.</li>
+<li>Owner's time each month: 6 hours to run adops, 12 hours to run DIY Airbyte + Airflow, 2 hours per hosted service.</li>
+</ul>
+<div class="compare-scroll" tabindex="0" role="region" aria-label="Worked monthly cost table, scrolls sideways">
+<table class="compare-table worked-cost">
+<thead>
+<tr><th scope="col">Option</th><th scope="col">Covers</th><th scope="col">Subscription</th><th scope="col">Machine</th><th scope="col">Owner's time</th><th scope="col">Monthly total</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">adops</th><td>Ingest, transform, orchestration, checks, reverse sync</td><td>$0</td><td>$20</td><td>6 h × $75 = $450</td><td>$470</td></tr>
+<tr><th scope="row">Fivetran Free</th><td>Ingest (200,000 MAR is under the 500,000 Free limit)</td><td>$0</td><td>$0</td><td>2 h × $75 = $150</td><td>$150</td></tr>
+<tr><th scope="row">dbt Cloud Starter</th><td>Transform, checks (10,800 models is over Developer's 3,000, under Starter's 15,000)</td><td>1 seat × $100 = $100</td><td>$0</td><td>2 h × $75 = $150</td><td>$250</td></tr>
+<tr><th scope="row">Dagster+ Solo</th><td>Orchestration</td><td>$10 + 14,400 credits × $0.040 = $576 + 1,440 min × $0.010 = $14.40; total $600.40</td><td>$0</td><td>2 h × $75 = $150</td><td>$750.40</td></tr>
+<tr><th scope="row">Hightouch</th><td>Reverse sync</td><td>Quote only</td><td>$0</td><td>2 h × $75 = $150</td><td>$150 + quote</td></tr>
+<tr><th scope="row">Monte Carlo</th><td>Data observability</td><td>Quote only</td><td>$0</td><td>2 h × $75 = $150</td><td>$150 + quote</td></tr>
+<tr><th scope="row">Hosted stack: Fivetran + dbt Cloud + Dagster+ + Hightouch</th><td>Same parts as adops</td><td>$0 + $100 + $600.40 + quote = $700.40 + quote</td><td>$0</td><td>8 h × $75 = $600</td><td>$1,300.40 + Hightouch quote</td></tr>
+<tr><th scope="row">DIY Airbyte Core + Airflow</th><td>Ingest, orchestration; transform and checks if you add dbt</td><td>$0</td><td>$40</td><td>12 h × $75 = $900</td><td>$940</td></tr>
+</tbody>
+</table>
+</div>
+<p>With these numbers adops costs the least for the full set of parts, mostly because there is no per-step
+charge. A single hosted tool can be cheaper when it is all you need: Fivetran Free alone is $150 here. If your
+owner's time is worth more, or you need support with an SLA, the hosted options close the gap.</p>
+</section>
+
+</main>
+<footer class="site-footer">
+<a href="https://github.com/Basiliskin/agentic-data-ops">Source on GitHub</a> · Apache-2.0
+</footer>
+<script src="scripts/copy.js" defer></script>
+<script src="scripts/replay.js" defer></script>
+</body>
+</html>

@@ -109,6 +109,18 @@ def test_mask_never_shows_the_value() -> None:
         ("src/adops/x.json", False),
         ("docs/x.yml", False),
         ("scripts/x.py", False),
+        ("site/index.html", True),
+        ("site/replay/x.json", True),
+        ("site/styles/base.css", True),
+        ("site/replay/player.js", True),
+        ("site/llms.txt", True),
+        ("site/sitemap.xml", True),
+        ("site/favicon.svg", True),
+        ("site/assets/x.png", False),
+        ("site/favicon.ico", False),
+        ("_site/index.html", False),
+        ("sites/index.html", False),
+        ("docs/site/x.html", False),
     ],
 )
 def test_scan_scope(path: str, expected: bool) -> None:
@@ -173,6 +185,20 @@ def test_default_mode_scans_tracked_md_and_docs_json(
     assert "NOTES.md:1: public-ipv4" in out
     assert "untracked" not in out
     assert "config.yml" not in out
+    assert PUBLIC_IP not in out
+
+
+def test_staged_site_file_with_a_public_ip_is_reported(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write("site/index.html", f"<p>host {PUBLIC_IP}</p>\n")
+    write("_site/index.html", f"<p>host {PUBLIC_IP}</p>\n")
+    git("add", "-f", "site/index.html", "_site/index.html")
+
+    assert guard.main(["--staged"]) == 1
+    out = capsys.readouterr().out
+    assert "site/index.html:1: public-ipv4" in out
+    assert "_site/" not in out
     assert PUBLIC_IP not in out
 
 

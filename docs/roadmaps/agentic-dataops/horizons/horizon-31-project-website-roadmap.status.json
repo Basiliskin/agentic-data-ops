@@ -1,0 +1,231 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.json",
+  "roadmapTask": "Build the adops project website per the agreed website plan (grilled 2026-12-04): hand-written landing page with Terminal Replay, Docs Pages from repo markdown, sourced Comparison with Price List, llms/sitemap/robots/JSON-LD, GoatCounter, GitHub Pages deploy on push, README/pyproject fixes, ending with the adops 0.8.1 release.",
+  "createdAt": "2026-12-04T08:40:47Z",
+  "updatedAt": "2026-12-04T11:58:05Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "site-build-docs-pages",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-04T08:40:47Z",
+      "baseRef": "d963500b74d0b45db1971923a0b7a71019bfe808",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.md | Changed: .gitignore, pyproject.toml, uv.lock, scripts/identifier_guard.py, tests/unit/test_identifier_guard.py, scripts/build_site.py, site/templates/doc.html, site/styles/{base,theme,docs}.css, site/favicon.svg, site/llms-summary.md. Guard in_scope() now also scans site/ text files; build_site.py renders 7 playbooks + 20 ADRs + GLOSSARY + docs index (29 pages) into git-ignored _site/ with llms.txt, llms-full.txt, sitemap.xml, robots.txt, a self-test and a link+anchor check. GoatCounter code is a placeholder ('adops') until the user creates the account (blockers.md).",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-04T08:50:10Z",
+      "gateRun": "g5 uv sync --locked: pass; g3 ruff: pass; g2 identifier guard: pass; g1 identifier guard --staged: pass; g4 unit+coverage (3310 passed, 100%): pass; site build + link check: pass; site self-test: pass; g6/g7/g8 not run (paths unchanged)",
+      "gradeResult": {
+        "phaseId": "site-build-docs-pages",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "published-set-only",
+            "score": 9,
+            "pass": true,
+            "evidence": "29 pages, explicit inputs, no roadmap text in llms-full.txt; allow-list assertion covers HTML only and is untested"
+          },
+          {
+            "dimensionId": "link-rewrite-and-anchors",
+            "score": 9,
+            "pass": true,
+            "evidence": "0 broken links, -- slugs, self-test rewrites to GitHub blob URLs, broken anchor in a scratch copy reported; self-test is not a pytest case"
+          },
+          {
+            "dimensionId": "guard-widened-to-site",
+            "score": 10,
+            "pass": true,
+            "evidence": "first-path-part match, every suffix and exclusion tested plus near-miss prefixes; staged test proves leak caught and _site excluded"
+          },
+          {
+            "dimensionId": "repeatable-build-and-generated-files",
+            "score": 10,
+            "pass": true,
+            "evidence": "byte-identical rebuild, planted stale files pruned, sitemap parses with 29 SITE_URL locs, no @import, single GoatCounter constant, markdown-it-py dev-only"
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "landing-page-terminal-replay",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-04T08:51:41Z",
+      "baseRef": "d963500b74d0b45db1971923a0b7a71019bfe808",
+      "baseDirty": true,
+      "notes": "already dirty at start: .gitignore,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,pyproject.toml,scripts/identifier_guard.py,tests/unit/test_identifier_guard.py,uv.lock,docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.status.last_good.json,scripts/build_site.py,site/\nPhase 1 files (site/, scripts/build_site.py) were untracked at start, so git cannot separate this phase's edits; this phase wrote: site/index.html, site/replay/drift-demo.json, site/scripts/replay.js, site/scripts/copy.js, site/styles/landing.css, site/styles/replay.css, site/styles/theme.css (+--ok/--fail), scripts/build_site.py (STYLE_ORDER, landing render with JSON-LD from __version__, transcript spans with data-t, PNG copy, llms.txt home link), evidence md. Change: Landing Page with a real recorded drift demo replayed as text; static transcript built into the <pre>, JS retypes only when motion allowed. Evidence (browser checks, validator 0 errors/0 warnings, guard): docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/landing-page-terminal-replay.md. Amendment 1: PNG copied at build time, not stored in site/assets/.\nGrading payload: notes + 8 files read directly (untracked), ~420 lines, plus built _site checks and 3 headless Chrome runs. Grade 9/9/9/10, all gates green.",
+      "unplannedFiles": [
+        "site/scripts/copy.js",
+        "site/styles/theme.css",
+        "docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/landing-page-terminal-replay.md",
+        "docs/roadmaps/agentic-dataops/discoveries.md"
+      ],
+      "amendments": [
+        {
+          "at": "2026-12-04T08:57:37Z",
+          "by": "execute",
+          "reason": "filesAffected listed site/assets/agentic-dataops-platform-overview.png while changes say to copy the existing PNG into the site output; the build copies assets/ PNG into _site/assets/ instead of committing a 1.5 MB duplicate under site/.",
+          "grounding": "discoveryFindings needs: existing assets — only assets/agentic-dataops-platform-overview.png exists; changes[5] \"Copy ... into the site output; no new diagram\"",
+          "before": {
+            "filesAffected": [
+              "site/index.html",
+              "site/replay/drift-demo.json",
+              "site/scripts/replay.js",
+              "site/styles/landing.css",
+              "site/styles/replay.css",
+              "site/assets/agentic-dataops-platform-overview.png",
+              "scripts/build_site.py (append landing.css and replay.css to STYLE_ORDER, fill JSON-LD softwareVersion from __version__, copy the overview PNG, add index.html to sitemap.xml and llms.txt)"
+            ]
+          },
+          "after": {
+            "filesAffected": [
+              "site/index.html",
+              "site/replay/drift-demo.json",
+              "site/scripts/replay.js",
+              "site/styles/landing.css",
+              "site/styles/replay.css",
+              "_site/assets/agentic-dataops-platform-overview.png (copied from assets/ by scripts/build_site.py at build time; no second copy in site/)",
+              "scripts/build_site.py (append landing.css and replay.css to STYLE_ORDER, fill JSON-LD softwareVersion from __version__, copy the overview PNG, add index.html to sitemap.xml and llms.txt)"
+            ]
+          }
+        }
+      ],
+      "completedAt": "2026-12-04T09:04:01Z",
+      "gradeResult": {
+        "phaseId": "landing-page-terminal-replay",
+        "dimensionScores": [
+          {
+            "dimensionId": "replay-real-text-no-js",
+            "score": 9,
+            "pass": true,
+            "evidence": "Static <pre> holds all 28 events; reduced-motion returns before typing; fixed 24rem height; aria-labelled buttons keep their space; colours from theme.css vars; headless Chrome rechecked 10/28 lines at 3/30 s. Evidence lists results, not exact commands → 9."
+          },
+          {
+            "dimensionId": "transcript-faithful-and-redacted",
+            "score": 9,
+            "pass": true,
+            "evidence": "28 [number,string] events, non-decreasing, ends 18.5 s; failure and accept-schema blocks match README 171-188; no paths/user/host; guard clean tracked+staged; one disclosed '  ...' elision line → 9."
+          },
+          {
+            "dimensionId": "claims-match-shipped-product",
+            "score": 9,
+            "pass": true,
+            "evidence": "AI card names .mcp.json, MCP (stdio), six Skills, dev/Branch only; install text and data-copy exactly 'uv tool install adops'; no forbidden claims; PNG served from _site/assets with alt text."
+          },
+          {
+            "dimensionId": "json-ld-valid",
+            "score": 10,
+            "pass": true,
+            "evidence": "One ld+json SoftwareApplication via json.dumps; softwareVersion from __version__ at build; validator.schema.org 0 errors 0 warnings recorded; home in sitemap and llms.txt; 0 broken links; build fails on unfilled placeholders."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": "site-build: pass; g3 ruff check: pass; ruff format: pass; g5 uv sync --locked: pass; g2 identifier guard: pass; g1 identifier guard --staged (scratch index with site/ staged): pass; g4 unit+coverage: pass"
+    },
+    {
+      "phaseId": "comparison-price-list",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-04T09:07:03Z",
+      "baseRef": "d963500b74d0b45db1971923a0b7a71019bfe808",
+      "baseDirty": true,
+      "notes": "already dirty at start: same set as landing-page-terminal-replay (site/, scripts/build_site.py untracked), so git cannot separate this phase's edits; this phase wrote: site/index.html (Comparison section id=compare: 7-option table with 5 'adops is behind' rows, Price List dated 2026-12-04 with every price linked to the vendor page, worked startup cost with visible Assumptions), site/styles/compare.css (new), scripts/build_site.py (compare.css in STYLE_ORDER; 'Compare' nav item -> index.html#compare), site/llms-summary.md (losing points, dated price summary, worked totals), evidence md. Pricing pages fetched 2026-12-04 and listed in docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/comparison-price-list.md. Fivetran paid plans, Hightouch, Monte Carlo, dbt Enterprise, Dagster+ Pro are 'Quote only' (no public number). No amendments.\npreHealRef (file hashes): site/index.html@7e14c5b5c78e,docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/comparison-price-list.md@0a71315acc07\nRe-graded prices-sourced-never-guessed only (8 -> 10 after healer fix); other three dimensions carried forward from the first sheet. Final grade 10/9/10/10, all gates green (lockfile, ruff, identifier guard, site build + link check, unit + 100% coverage).",
+      "unplannedFiles": [
+        "docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/comparison-price-list.md"
+      ],
+      "gateRun": [
+        {
+          "name": "lockfile",
+          "command": "uv sync --locked",
+          "pass": true
+        },
+        {
+          "name": "lint (g3)",
+          "command": "uv run ruff check",
+          "pass": true
+        },
+        {
+          "name": "identifier-guard (g2)",
+          "command": "uv run python scripts/identifier_guard.py",
+          "pass": true
+        },
+        {
+          "name": "site-build + link check",
+          "command": "uv run python scripts/build_site.py",
+          "pass": true
+        },
+        {
+          "name": "unit + 100% coverage (g4)",
+          "command": "uv run pytest tests/unit --cov",
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "comparison-price-list",
+        "dimensionScores": [
+          {
+            "dimensionId": "prices-sourced-never-guessed",
+            "score": 10,
+            "pass": true,
+            "evidence": "Re-grade after healer fix: Fivetran model-run cell now links to www.fivetran.com/pricing, whose Transformations table shows $0.00/$0.01/$0.007/$0.002 exactly; $5 base charge matches its docs link; evidence file records every fetched page with redirects and the figures taken — the stated bar for a 10."
+          },
+          {
+            "dimensionId": "honest-losing-rows",
+            "score": 9,
+            "pass": true,
+            "evidence": "7 option columns; 5 'adops is behind' rows each state a concrete limit; connector count matches SOURCE_TYPES (postgres, mysql, mssql) and README; competitor spot-checks correct. Not 10: some competitor cells generic."
+          },
+          {
+            "dimensionId": "worked-cost-assumptions",
+            "score": 10,
+            "pass": true,
+            "evidence": "Visible assumptions with numbers; every column recomputed correctly; page also derives the intermediate quantities (720 runs, 14,400 step runs, 10,800 model runs, 1,440 minutes), so totals are reproducible from the page alone; adops includes VM and owner hours."
+          },
+          {
+            "dimensionId": "compare-readable-and-in-llms",
+            "score": 10,
+            "pass": true,
+            "evidence": "Grader measured independently at 375 px (iframe): document 375 = viewport; wrappers scroll inside; sticky first column at 1 px after scrollLeft=400; nav #compare resolves; 0 broken links; llms.txt repeats the as-of date and the losing points; only compare.css holds the rules."
+          }
+        ],
+        "overallPass": true
+      },
+      "failures": [
+        {
+          "kind": "grade",
+          "at": "2026-12-04T10:51:36Z",
+          "dimensionIds": [
+            "prices-sourced-never-guessed"
+          ],
+          "detail": "prices-sourced-never-guessed 8 < minScore 9: Fivetran transformation-rate cell linked to a docs page without the $0.01 rate",
+          "by": "execute",
+          "attempt": 1,
+          "resolvedBy": "healer-fix",
+          "resolution": "Fivetran transformation-rate cell relinked to www.fivetran.com/pricing; evidence file corrected; re-grade 10"
+        }
+      ],
+      "completedAt": "2026-12-04T10:57:17Z"
+    },
+    {
+      "phaseId": "pages-deploy-live",
+      "status": "in-progress",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-04T11:58:05Z",
+      "baseRef": "d963500b74d0b45db1971923a0b7a71019bfe808",
+      "baseDirty": true,
+      "notes": "already dirty at start: .gitignore,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,pyproject.toml,scripts/identifier_guard.py,tests/unit/test_identifier_guard.py,uv.lock,docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/,docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-31-project-website-roadmap.status.last_good.json,scripts/build_site.py,site/"
+    },
+    {
+      "phaseId": "release-0-8-1-site-links",
+      "status": "not-started",
+      "attempts": 0,
+      "compensationInvoked": false
+    }
+  ]
+}

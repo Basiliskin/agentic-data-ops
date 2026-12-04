@@ -238,3 +238,7 @@
 - 2026-12-03 | horizon 30 | own_environment_env drops only names other Environments reference and the own one (stage for a Branch) does not; shared names, alert webhook, HEARTBEAT_URL, OTEL_*, DAGSTER_PG_PASSWORD stay
 - 2026-12-04 | horizon 30 | A busy DuckDB file raises WarehouseBusy, a WarehouseUnreachable subclass, so every older handler still works; read-only checks map it and a held Warehouse Lock to 'warehouse busy, try again later'
 - 2026-12-04 | horizon 30 | run_status waits on the server up to ~25 s while a run is running (async tool, sleep/elapsed seams on mcp_server) and Skills say never end the turn while running — not client-side waits; user choice after trial 1
+- 2026-12-04 | horizon 31 | Site source lives in site/, build output in git-ignored _site/, built by scripts/build_site.py (outside coverage, ruff-clean) and deployed by GitHub Actions to Pages on push to main — user choice
+- 2026-12-04 | horizon 31 | Site publishes the 7 playbooks with their hand-checked soak results, GLOSSARY.md and the ADRs only; raw soak-evidence/, roadmaps and the spec stay off the site; links to unpublished — see horizon-31 roadmap.md
+- 2026-12-04 | horizon 31 | Hero animation is a built-in player replaying a hand-recorded real demo transcript as text (no GIF, no CDN); site prices are sourced with link + 'as of' date, never guessed — user choice
+- 2026-12-04 | horizon 31 | The website horizon ends by releasing adops 0.8.1 so PyPI shows Homepage/Documentation links to the site — user choice

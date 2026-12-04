@@ -1,0 +1,60 @@
+.compare-scroll {
+  max-width: 100%;
+  margin: 1rem 0 1.5rem;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.compare-table {
+  min-width: 56rem;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.9rem;
+}
+
+.price-list,
+.worked-cost {
+  min-width: 44rem;
+}
+
+.compare-table th,
+.compare-table td {
+  padding: 0.5rem 0.75rem;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.compare-table thead th {
+  background: var(--bg-soft);
+}
+
+.compare-table th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 9rem;
+  max-width: 12rem;
+  background: var(--bg-soft);
+}
+
+.compare-table .loses td:nth-child(2) {
+  color: var(--fail);
+}
+
+.loses-tag {
+  display: block;
+  color: var(--fail);
+  font-size: 0.75rem;
+  font-weight: normal;
+}
+
+.as-of {
+  color: var(--fg-muted);
+}
+
+.assumptions li {
+  margin: 0.25rem 0;
+}

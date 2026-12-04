@@ -1,0 +1,64 @@
+.replay {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--code-bg);
+}
+
+.replay-screen {
+  height: 24rem;
+  margin: 0;
+  overflow: auto;
+  padding: 1rem;
+  color: var(--fg);
+  font-size: 0.85rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.replay-screen .cmd {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.replay-screen .ok {
+  color: var(--ok);
+}
+
+.replay-screen .fail {
+  color: var(--fail);
+  font-weight: 600;
+}
+
+.replay-screen .typing::after {
+  content: "▌";
+  color: var(--fg-muted);
+}
+
+.replay-controls {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0.5rem 1rem;
+  border-top: 1px solid var(--border);
+}
+
+.replay-controls button {
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-soft);
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.replay-controls button:disabled {
+  color: var(--fg-muted);
+  cursor: default;
+}
+
+.replay-controls[hidden] {
+  display: flex;
+  visibility: hidden;
+}

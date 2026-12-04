@@ -1,0 +1,28 @@
+# adops
+
+> adops is an open-source, self-hosted ELT tool: it copies data from an app's database (Postgres,
+> MySQL/MariaDB or SQL Server) into a Postgres or DuckDB warehouse, transforms it with dbt, runs
+> data quality checks, schedules runs on Dagster and syncs results back (reverse ETL). Pipelines are
+> YAML files in Git, promoted dev → stage → prod through pull requests, and an AI assistant (such as
+> Claude Code, over MCP) builds and tests them in dev only.
+
+- Install: `uv tool install adops` (Python 3.12+), then `adops init` to start a Project.
+- For: a small team or startup that wants an analytics warehouse, dbt models and synced-back
+  results with tests and environments, without running a data platform.
+- Runs on your own machines; warehouse passwords stay in each machine's `.env` and never go to
+  GitHub or the AI model. Licence: Apache-2.0.
+- The home page shows a replay of a real terminal session and a Comparison section against
+  Fivetran, dbt Cloud, Dagster+, Hightouch, Monte Carlo and DIY Airbyte + Airflow.
+- Where adops is behind: self-hosted only with community support and no SLA; 3 Source types
+  (Postgres, MySQL/MariaDB, SQL Server) and a Postgres or DuckDB warehouse only; no anomaly
+  detection; no web app of its own (CLI, Dagster UI, Claude Code); no SSO or user roles.
+- Prices as of 2026-12-04, from each vendor's public pricing page: Fivetran Free $0 up to 500,000
+  MAR, paid plans quote only; dbt Cloud Developer free, Starter $100 per user per month; Dagster+
+  Solo $10 per month plus $0.040 per credit, Starter $100 per month plus $0.035 per credit;
+  Hightouch and Monte Carlo quote only; Airbyte Core free to self-host, Cloud Standard from $20 per
+  month; Airflow free (Apache 2.0); Astronomer from $0.35 per deployment hour.
+- Worked example on the home page (stated assumptions: 1 engineer at $75/hour, hourly 20-step
+  Pipeline, 200,000 MAR): adops $470/month (incl. a $20 VM and 6 hours of the owner's time),
+  DIY Airbyte + Airflow $940, a hosted Fivetran + dbt Cloud + Dagster+ stack $1,300.40 plus a
+  Hightouch quote. A single hosted tool can be cheaper if it is all you need.
+- Source: https://github.com/Basiliskin/agentic-data-ops · Package: https://pypi.org/project/adops/

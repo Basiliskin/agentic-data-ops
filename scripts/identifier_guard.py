@@ -32,6 +32,7 @@ ACCOUNT_ID = re.compile(r"(?<![\w.])\d{12}(?!\w|\.\d)")
 ENV_MIN_LENGTH = 8
 NUMBER = re.compile(r"[+-]?\d+(?:\.\d+)?")
 IGNORED_ENV_DIRS = {".venv", "node_modules"}
+SITE_TEXT_SUFFIXES = {".html", ".css", ".js", ".json", ".txt", ".xml", ".svg"}
 
 
 @dataclass(frozen=True)
@@ -53,7 +54,10 @@ def in_scope(path: str) -> bool:
     parts = PurePosixPath(path)
     if parts.suffix == ".md":
         return True
-    return parts.parts[:1] == ("docs",) and parts.suffix == ".json"
+    top = parts.parts[:1]
+    if top == ("site",):
+        return parts.suffix in SITE_TEXT_SUFFIXES
+    return top == ("docs",) and parts.suffix == ".json"
 
 
 def _is_public_ip(text: str, match: re.Match[str]) -> bool:

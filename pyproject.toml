@@ -55,6 +55,7 @@ adops = "adops.interface.cli:main"
 
 [dependency-groups]
 dev = [
+    "markdown-it-py>=4.0,<5",
     "pytest>=9.2,<10",
     "pytest-cov>=7.1,<8",
     "ruff>=0.17.5,<0.18",
