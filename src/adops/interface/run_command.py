@@ -1,6 +1,6 @@
 import os
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager, suppress
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, NamedTuple, NoReturn
@@ -12,38 +12,34 @@ from opentelemetry.util.re import parse_env_headers
 from adops.application.environment_warehouse import (
     EnvironmentWarehouse,
     Opener,
-    RunWarehouse,
     SyncRewind,
 )
 from adops.application.ports import (
     Clock,
-    DeployStateStore,
     Orchestrator,
     ProjectFiles,
+    ProjectReadError,
     ResolvedWarehouse,
     ReverseSyncPreview,
+    RunLogWriter,
     RunResult,
-    RunTelemetry,
-    StepReport,
     StepStatus,
     WarehouseLocked,
-    WarehouseUnreachable,
+)
+from adops.application.run_all import run_all as run_in_dependency_order
+from adops.application.run_lifecycle import (
+    EnvironScope,
+    OpenWarehouse,
+    RunContext,
+    run_and_record,
+    save_settings_marker,
 )
 from adops.application.run_pipeline import (
-    DeployRun,
     Segment,
-    StepFingerprinting,
-    WarehouseUnreachableError,
-    current_fingerprints,
-    plan_branch_run,
-    run_pipeline,
-    stage_branch_name,
-    stage_environment,
 )
 from adops.application.secrets import (
     MissingSecretError,
     own_environment_env,
-    redact_secret_values,
     resolve_secret_references,
     resolve_warehouse,
     secret_references,
@@ -51,29 +47,11 @@ from adops.application.secrets import (
 from adops.domain.accepted_change_record import AcceptedChangeRecord, load_accepted_record
 from adops.domain.branch_environment import (
     FINGERPRINT_ENVIRONMENTS,
-    STAGE,
     SchemaLayout,
-)
-from adops.domain.deploy_rerun import (
-    DeployPlan,
-    DeployPlanKind,
-    DeployState,
-    plan_deploy,
-    settings_marker,
 )
 from adops.domain.environment import Environment, ProjectSettings
 from adops.domain.errors import PipelineValidationError
-from adops.domain.loader import load_pipeline, load_project_settings
-from adops.domain.pipeline import Pipeline
-from adops.domain.pipeline_dependency import (
-    RunGroup,
-    SourceTable,
-    dbt_source_reads,
-    first_transform_index,
-    run_all_order,
-)
-from adops.domain.run_log import is_plain_name
-from adops.domain.transform import TransformStep
+from adops.domain.loader import load_project_settings
 from adops.infrastructure.clock import SystemClock
 from adops.infrastructure.dagster_orchestrator import DagsterOrchestrator, JobCompileError
 from adops.infrastructure.environment_warehouse import ProjectEnvironmentWarehouse
@@ -102,7 +80,7 @@ BRANCH_WITH_ENV = "cannot be combined with --env: a Branch Environment always de
 CHANGED_FORM = "use `adops run --all --changed --env stage` or `--env prod`"
 
 
-class ProjectFileError(Exception):
+class ProjectFileError(ProjectReadError):
     pass
 
 
@@ -138,10 +116,10 @@ def build_clock() -> Clock:
     return SystemClock()
 
 
-RunLogWriter = Callable[[Path, str, str, datetime, str], Path | None]
+RunLogFileWriter = Callable[[Path, str, str, datetime, str], Path | None]
 
 
-def build_run_log_writer() -> RunLogWriter:
+def build_run_log_writer() -> RunLogFileWriter:
     return write_run_log
 
 
@@ -216,11 +194,7 @@ def run(
             raise typer.BadParameter(
                 "cannot be combined with a Pipeline name", param_hint="'--all'"
             )
-        pipelines = _pipelines_by_stem(root)
-        if not pipelines:
-            fail(f"No Pipelines in {PIPELINES_DIR}/")
-        for group in run_all_order(pipelines, _dbt_reads(root, pipelines)):
-            _run_group(root, group, pipelines, env or "dev", branch, changed)
+        _run_every_pipeline(root, env or "dev", branch, changed)
     elif pipeline is None:
         raise typer.BadParameter(
             "give a Pipeline name, or --all to run every Pipeline", param_hint="'PIPELINE'"
@@ -231,47 +205,22 @@ def run(
         _save_settings_marker_or_fail(root, env)
 
 
-def _pipelines_by_stem(project: Path) -> dict[str, Pipeline]:
-    return {path.stem: _load_pipeline_file(project, path) for path in pipeline_files(project)}
+def _run_every_pipeline(project: Path, env: str, branch: str | None, changed: bool) -> None:
+    source = ProjectFolder(project)
+    if not source.pipeline_stems():
+        fail(f"No Pipelines in {PIPELINES_DIR}/")
 
+    def run_part(stem: str, segment: Segment) -> RunResult:
+        return _run_or_fail(project, stem, env, branch, changed, segment=segment)
 
-def _load_pipeline_file(project: Path, path: Path) -> Pipeline:
-    relative = _relative(project, path)
     try:
-        return load_pipeline(_read(project, Path(relative)))
-    except PipelineValidationError as error:
-        fail(*(f"{relative}: {problem}" for problem in error.problems))
-
-
-def _dbt_reads(project: Path, pipelines: Mapping[str, Pipeline]) -> dict[str, set[SourceTable]]:
-    files = build_project_files(project)
-    dbt_projects = {
-        step.project
-        for pipeline in pipelines.values()
-        for step in pipeline.steps
-        if isinstance(step, TransformStep)
-    }
-    return {name: dbt_source_reads(files.read_tree(name)) for name in sorted(dbt_projects)}
-
-
-def _run_group(
-    project: Path,
-    group: RunGroup,
-    pipelines: Mapping[str, Pipeline],
-    env: str,
-    branch: str | None,
-    changed: bool,
-) -> None:
-    """A cycle loads every member before any member builds, each part its own locked run."""
-    if not group.loads_first:
-        for stem in group.stems:
-            run_one(project, stem, env, branch, changed)
-        return
-    for stem in group.stems:
-        if first_transform_index(pipelines[stem]) != 0:
-            run_one(project, stem, env, branch, changed, segment=Segment.LOADS)
-    for stem in group.stems:
-        run_one(project, stem, env, branch, changed, segment=Segment.BUILDS)
+        passed = run_in_dependency_order(
+            source, build_project_files(project), run_part, _print_result
+        )
+    except RUN_ERRORS as error:
+        fail(*error_lines(error))
+    if not passed:
+        raise typer.Exit(1)
 
 
 def _refuse_changed_misuse(
@@ -295,7 +244,9 @@ def _refuse_changed_misuse(
 def _save_settings_marker_or_fail(project: Path, environment: str) -> None:
     """Called only once every Pipeline passed, so a failed deploy reruns everything next time."""
     try:
-        save_settings_marker(project, environment)
+        save_settings_marker(
+            ProjectFolder(project), _warehouse_opener(project), environment, DEFAULT_LOCK_TIMEOUT
+        )
     except RUN_ERRORS as error:
         fail(*error_lines(error))
     except Exception as error:
@@ -304,18 +255,6 @@ def _save_settings_marker_or_fail(project: Path, environment: str) -> None:
             f"Settings Marker not saved in {environment}: deploy state store: "
             f"{type(error).__name__}; the next deploy reruns every Pipeline in full"
         )
-
-
-def save_settings_marker(
-    project: Path, environment: str, *, lock_timeout: float = DEFAULT_LOCK_TIMEOUT
-) -> None:
-    settings = load_project_settings(read_settings(project))
-    warehouse = build_environment_warehouse(
-        project, settings, environment, None, Opener.PERSON, env=project_env(project)
-    )
-    # The marker covers every Pipeline, so it waits for every run.
-    with warehouse.for_repair(lock_timeout) as opened:
-        opened.deploy_state.save_marker(settings_marker(settings, environment))
 
 
 def pipeline_files(project: Path) -> list[Path]:
@@ -363,8 +302,24 @@ def run_one(
     rewind: SyncRewind | None = None,
     segment: Segment = Segment.WHOLE,
 ) -> None:
+    result = _run_or_fail(project, pipeline, env, branch, changed, rewind=rewind, segment=segment)
+    _print_result(result)
+    if not result.succeeded:
+        raise typer.Exit(1)
+
+
+def _run_or_fail(
+    project: Path,
+    pipeline: str,
+    env: str,
+    branch: str | None,
+    changed: bool,
+    *,
+    rewind: SyncRewind | None = None,
+    segment: Segment = Segment.WHOLE,
+) -> RunResult:
     try:
-        result = run_project(
+        return run_project(
             project, pipeline, env, branch, changed=changed, rewind=rewind, segment=segment
         )
     except RUN_ERRORS as error:
@@ -372,10 +327,11 @@ def run_one(
     except Exception as error:
         # Only the type: an unexpected error was never redacted and may hold a secret.
         fail(f"unexpected {type(error).__name__} while running {pipeline}")
+
+
+def _print_result(result: RunResult) -> None:
     for line in result_output(result):
         typer.echo(line.text, err=line.err)
-    if not result.succeeded:
-        raise typer.Exit(1)
 
 
 def run_project(
@@ -402,119 +358,38 @@ def run_project(
     `run_log_written` gets the name of the Run Log the run wrote, if it wrote one.
     A `segment` other than WHOLE runs only the Steps before, or from, the first Transform.
     """
-    telemetry = None if branch is not None else build_otel_export(project_env(project), environment)
-    try:
-        result = _run_and_log(
+    return run_and_record(
+        run_context(
             project,
-            pipeline,
-            environment,
-            branch,
+            build_orchestrator(project),
             lock_timeout,
-            changed,
-            telemetry,
-            rewind,
-            opener,
-            run_log_written,
-            segment,
-        )
-    except Exception:
-        _shut_down(telemetry)
-        raise
-    export_run_lines(project, result, telemetry)
-    return result
+            environ_scope=_process_environ(project),
+            run_log=ProjectRunLog(project),
+        ),
+        pipeline,
+        environment,
+        branch,
+        changed=changed,
+        rewind=rewind,
+        opener=opener,
+        segment=segment,
+        run_log_written=run_log_written,
+    )
 
 
-def _run_and_log(
-    project: Path,
-    pipeline: str,
-    environment: str,
-    branch: str | None,
-    lock_timeout: float,
-    changed: bool,
-    telemetry: RunTelemetry | None,
-    rewind: SyncRewind | None,
-    opener: Opener,
-    run_log_written: Callable[[str], None],
-    segment: Segment,
-) -> RunResult:
-    try:
-        result = _run_project(
-            project,
-            pipeline,
-            environment,
-            branch,
-            lock_timeout,
-            changed,
-            telemetry,
-            rewind,
-            opener,
-            segment,
-        )
-    except RUN_ERRORS as error:
-        # A Run Log problem never changes the run's outcome.
-        with suppress(Exception):
-            _report_run_log(
-                run_log_written, _log_failure(project, pipeline, environment, branch, error)
-            )
-        raise
-    with suppress(Exception):
-        _report_run_log(
-            run_log_written,
-            _write_run_log(project, result.environment, result.pipeline, result_lines(result)),
-        )
-    return result
+def _process_environ(project: Path) -> EnvironScope:
+    """os.environ for the run's dbt and Dagster: the shell's, the Project's Dagster settings,
+    and, for an Assistant's run, only its own Environment's Secret References."""
+
+    def scope(own_environment: str | None) -> AbstractContextManager[None]:
+        environ = {**os.environ, **_dagster_environ(project)}
+        return _scoped_environ(_own_env(project, own_environment, environ))
+
+    return scope
 
 
-def _report_run_log(run_log_written: Callable[[str], None], name: str | None) -> None:
-    if name is not None:
-        run_log_written(name)
-
-
-def _run_project(
-    project: Path,
-    pipeline: str,
-    environment: str,
-    branch: str | None,
-    lock_timeout: float,
-    changed: bool,
-    telemetry: RunTelemetry | None,
-    rewind: SyncRewind | None,
-    opener: Opener,
-    segment: Segment,
-) -> RunResult:
-    own_environment = (environment if branch is None else STAGE) if _filtered(opener) else None
-    environ = {**os.environ, **_dagster_environ(project)}
-    with _scoped_environ(_own_env(project, own_environment, environ)):
-        if branch is None:
-            return run_in_environment(
-                project,
-                pipeline,
-                environment,
-                build_orchestrator(project),
-                lock_timeout=lock_timeout,
-                changed=changed,
-                telemetry=telemetry,
-                rewind=rewind,
-                opener=opener,
-                segment=segment,
-            )
-        settings_text, pipeline_text = read_project_files(project, pipeline)
-        return _run_branch(
-            project,
-            pipeline,
-            branch,
-            settings_text,
-            pipeline_text,
-            _own_env(project, own_environment, project_env(project)),
-            lock_timeout,
-            opener=opener,
-            segment=segment,
-        )
-
-
-def _filtered(opener: Opener) -> bool:
-    """Only an Assistant's run sees just its own Environment's Secret References."""
-    return opener is Opener.ASSISTANT
+def _keep_environ(own_environment: str | None) -> AbstractContextManager[None]:
+    return nullcontext()
 
 
 def _own_env(project: Path, own_environment: str | None, env: dict[str, str]) -> dict[str, str]:
@@ -523,61 +398,6 @@ def _own_env(project: Path, own_environment: str | None, env: dict[str, str]) ->
         return env
     settings = load_project_settings(read_settings(project))
     return own_environment_env(settings, own_environment, env)
-
-
-def _log_failure(
-    project: Path, pipeline: str, environment: str, branch: str | None, error: Exception
-) -> str | None:
-    name = run_environment_name(project, environment, branch)
-    if name is None or not is_plain_name(pipeline):
-        return None
-    return _write_run_log(project, name, pipeline, error_lines(error))
-
-
-def run_environment_name(project: Path, environment: str, branch: str | None) -> str | None:
-    """The Environment a run uses, or None when it cannot be named safely."""
-    if branch is None:
-        return environment if is_plain_name(environment) else None
-    try:
-        stage = stage_environment(load_project_settings(read_settings(project)).environments)
-        return stage_branch_name(stage, branch)
-    except RUN_ERRORS:
-        return None
-
-
-def _write_run_log(
-    project: Path, environment: str, pipeline: str, lines: Sequence[str]
-) -> str | None:
-    """The written Run Log's name; None when it was not written or is already pruned."""
-    text = redact_secret_values("".join(f"{line}\n" for line in lines), _secret_values(project))
-    written = build_run_log_writer()(project, environment, pipeline, build_clock().now(), text)
-    return written.name if written is not None and written.is_file() else None
-
-
-def export_run_lines(project: Path, result: RunResult, telemetry: OtlpRunTelemetry | None) -> None:
-    """Send a recorded run's masked result lines with its run_id, then flush and stop.
-
-    A run without a run_id recorded no loads (dev, Branch, never started), so it sends none.
-    Every exporter error is swallowed: a down collector only means missing data.
-    """
-    if telemetry is None:
-        return
-    if result.run_id is not None:
-        with suppress(Exception):
-            telemetry.export_result_lines(
-                result.run_id,
-                result.pipeline,
-                result.environment,
-                result_lines(result),
-                _secret_values(project),
-            )
-    _shut_down(telemetry)
-
-
-def _shut_down(telemetry: OtlpRunTelemetry | None) -> None:
-    if telemetry is not None:
-        with suppress(Exception):
-            telemetry.shutdown(OTEL_TIMEOUT_SECONDS)
 
 
 def _secret_values(project: Path) -> list[str]:
@@ -599,215 +419,78 @@ def _dagster_environ(project: Path) -> dict[str, str]:
     }
 
 
-def run_in_environment(
+def run_context(
     project: Path,
-    pipeline: str,
-    environment: str,
     orchestrator: Orchestrator,
-    *,
-    lock_timeout: float = DEFAULT_LOCK_TIMEOUT,
-    changed: bool = False,
-    telemetry: RunTelemetry | None = None,
-    resume_from: str | None = None,
-    rewind: SyncRewind | None = None,
-    opener: Opener = Opener.PERSON,
-    segment: Segment = Segment.WHOLE,
-) -> RunResult:
-    """Run a Pipeline in a named Environment, holding its Warehouse lock for the whole run.
-
-    With `changed`, the Deploy Plan is made inside the lock, from the Environment's saved
-    fingerprints and Deploy State. The Project files and .env are read at call time.
-    `telemetry` gets the Load Records the run writes. `resume_from` starts at that Step.
-    `rewind` reloads one Incremental table from its start. A run the Assistant opened sees
-    only the Environment's own Secret References. `segment` picks the Steps before, or from,
-    the first Transform.
-    """
-    settings_text, pipeline_text = read_project_files(project, pipeline)
-    settings = load_project_settings(settings_text)
-    env = project_env(project)
-    if _filtered(opener):
-        env = own_environment_env(settings, environment, env)
-    warehouse = build_environment_warehouse(project, settings, environment, None, opener, env=env)
-
-    def run(opened: RunWarehouse) -> RunResult:
-        records = load_project_records(project)
-        fingerprinting = opened.fingerprinting
-        deploy = None
-        if changed:
-            store = opened.deploy_state
-            name = load_pipeline(pipeline_text).name
-            try:
-                state, saved = store.load(), fingerprinting.store.load(name)
-            except Exception as error:
-                return _deploy_state_unreadable(pipeline_text, environment, error)
-            deploy = _deploy_run(
-                store,
-                state,
-                saved,
-                settings_text,
-                pipeline_text,
-                environment,
-                fingerprinting,
-                records,
-            )
-        return run_pipeline(
-            pipeline_text,
-            settings_text,
-            environment,
-            env,
-            opened.sync(pipeline, rewind),
-            opened.snapshots,
-            build_clock(),
-            orchestrator,
-            opened.transform(),
-            opened.reverse_sync(),
-            fingerprinting,
-            records=records,
-            deploy=deploy,
-            load_history=opened.load_history,
-            telemetry=telemetry,
-            resume_from=resume_from,
-            segment=segment,
-            load_baseline=opened.load_baseline,
-            backfill_table=None if rewind is None else rewind.table,
-        )
-
-    return _holding_lock(warehouse, pipeline_text, environment, run, lock_timeout)
-
-
-def _deploy_run(
-    store: DeployStateStore,
-    state: DeployState,
-    saved_fingerprints: Mapping[str, str],
-    settings_text: str,
-    pipeline_text: str,
-    environment: str,
-    fingerprinting: StepFingerprinting,
-    records: Sequence[AcceptedChangeRecord],
-) -> DeployRun:
-    pipeline = load_pipeline(pipeline_text)
-    marker = settings_marker(load_project_settings(settings_text), environment)
-    unseen = [
-        record.id
-        for record in records
-        if record.pipeline == pipeline.name and record.id not in state.seen_record_ids
-    ]
-    plan = plan_deploy(
-        pipeline,
-        current_fingerprints(pipeline.steps, fingerprinting.files),
-        saved_fingerprints,
-        marker != state.settings_marker,
-        unseen,
-    )
-    return DeployRun(_start_index(plan), store)
-
-
-def _start_index(plan: DeployPlan) -> int | None:
-    if plan.kind is DeployPlanKind.FULL:
-        return 0
-    return plan.start_index
-
-
-def _deploy_state_unreadable(pipeline_text: str, environment: str, error: Exception) -> RunResult:
-    # Only the type: the store's error text may hold a Warehouse secret.
-    return _first_step_failed(
-        pipeline_text,
-        environment,
-        lambda step: f"Step {step}: deploy state store: {type(error).__name__}",
-        retryable=False,
-    )
-
-
-def _run_branch(
-    project: Path,
-    pipeline: str,
-    branch: str,
-    settings_text: str,
-    pipeline_text: str,
-    env: Mapping[str, str],
     lock_timeout: float,
     *,
-    opener: Opener = Opener.PERSON,
-    segment: Segment = Segment.WHOLE,
-) -> RunResult:
-    settings = load_project_settings(settings_text)
-    name = stage_branch_name(stage_environment(settings.environments), branch)
-    warehouse = build_environment_warehouse(project, settings, STAGE, branch, opener, env=env)
-
-    def run(opened: RunWarehouse) -> RunResult:
-        return _run_branch_locked(
-            project, pipeline, opened, settings_text, pipeline_text, env, segment
-        )
-
-    return _holding_lock(warehouse, pipeline_text, name, run, lock_timeout)
-
-
-def _run_branch_locked(
-    project: Path,
-    pipeline: str,
-    opened: RunWarehouse,
-    settings_text: str,
-    pipeline_text: str,
-    env: Mapping[str, str],
-    segment: Segment,
-) -> RunResult:
-    fingerprinting = opened.fingerprinting
-    plan = plan_branch_run(pipeline_text, opened.environment, fingerprinting)
-    return run_pipeline(
-        pipeline_text,
-        settings_text,
-        opened.environment,
-        env,
-        opened.sync(pipeline),
-        opened.snapshots,
-        build_clock(),
-        build_orchestrator(project),
-        opened.transform(plan.first_changed),
-        opened.reverse_sync(plan.first_changed),
-        fingerprinting,
-        plan,
-        records=load_project_records(project),
-        segment=segment,
+    environ_scope: EnvironScope = _keep_environ,
+    run_log: RunLogWriter | None = None,
+) -> RunContext:
+    return RunContext(
+        source=ProjectFolder(project),
+        open_warehouse=_warehouse_opener(project),
+        clock=build_clock(),
+        orchestrator=orchestrator,
+        notice=typer.echo,
+        lock_timeout=lock_timeout,
+        environ_scope=environ_scope,
+        result_lines=result_lines,
+        error_lines=error_lines,
+        known_errors=RUN_ERRORS,
+        run_log=run_log,
+        telemetry_for=lambda environment: build_otel_export(project_env(project), environment),
+        telemetry_timeout=OTEL_TIMEOUT_SECONDS,
     )
 
 
-def _holding_lock(
-    warehouse: EnvironmentWarehouse,
-    pipeline_text: str,
-    environment: str,
-    run: Callable[[RunWarehouse], RunResult],
-    lock_timeout: float,
-) -> RunResult:
-    pipeline = load_pipeline(pipeline_text)
-    with ExitStack() as stack:
-        try:
-            opened = stack.enter_context(warehouse.for_run(pipeline, lock_timeout))
-        except WarehouseUnreachable:
-            return _warehouse_unreachable(pipeline_text, environment)
-        if opened.state_folder_message is not None:
-            typer.echo(opened.state_folder_message)
-        return run(opened)
+def _warehouse_opener(project: Path) -> OpenWarehouse:
+    def open_warehouse(
+        settings: ProjectSettings,
+        environment: str,
+        branch: str | None,
+        opener: Opener,
+        env: Mapping[str, str],
+    ) -> EnvironmentWarehouse:
+        return build_environment_warehouse(project, settings, environment, branch, opener, env=env)
+
+    return open_warehouse
 
 
-def _warehouse_unreachable(pipeline_text: str, environment: str) -> RunResult:
-    """Reported as the first Step's failure, as a Sync would, so the Server retries it."""
-    name = load_pipeline(pipeline_text).name
-    return _first_step_failed(
-        pipeline_text,
-        environment,
-        lambda step: str(WarehouseUnreachableError(name, step)),
-        retryable=True,
-    )
+class ProjectFolder:
+    """The Project as files in a folder, read when asked."""
+
+    def __init__(self, project: Path) -> None:
+        self._project = project
+
+    def settings_text(self) -> str:
+        return read_settings(self._project)
+
+    def pipeline_stems(self) -> list[str]:
+        return [path.stem for path in pipeline_files(self._project)]
+
+    def pipeline_text(self, stem: str) -> str:
+        return _read(self._project, PIPELINES_DIR / f"{stem}.yaml")
+
+    def accepted_records(self) -> tuple[AcceptedChangeRecord, ...]:
+        return load_project_records(self._project)
+
+    def env(self) -> dict[str, str]:
+        return project_env(self._project)
+
+    def secret_values(self) -> list[str]:
+        return _secret_values(self._project)
 
 
-def _first_step_failed(
-    pipeline_text: str, environment: str, error: Callable[[str], str], *, retryable: bool
-) -> RunResult:
-    pipeline = load_pipeline(pipeline_text)
-    first, *rest = pipeline.steps
-    failed = StepReport(first.name, StepStatus.FAILED, error=error(first.name), retryable=retryable)
-    skipped = (StepReport(step.name, StepStatus.SKIPPED) for step in rest)
-    return RunResult(pipeline.name, environment, (failed, *skipped))
+class ProjectRunLog:
+    """Run Logs under the Project's .adops/logs/, written by the writer in use at write time."""
+
+    def __init__(self, project: Path) -> None:
+        self._project = project
+
+    def write(self, environment: str, pipeline: str, timestamp: datetime, text: str) -> str | None:
+        written = build_run_log_writer()(self._project, environment, pipeline, timestamp, text)
+        return written.name if written is not None and written.is_file() else None
 
 
 def resolve_environment_warehouse(
@@ -819,7 +502,8 @@ def resolve_environment_warehouse(
 
 def read_project_files(project: Path, pipeline: str) -> tuple[str, str]:
     """adops.yaml and the Pipeline file, as text."""
-    return read_settings(project), _read(project, PIPELINES_DIR / f"{pipeline}.yaml")
+    folder = ProjectFolder(project)
+    return folder.settings_text(), folder.pipeline_text(pipeline)
 
 
 def read_settings(project: Path) -> str:

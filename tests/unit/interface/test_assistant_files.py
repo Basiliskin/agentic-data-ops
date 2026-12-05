@@ -50,9 +50,10 @@ def refused(project: Path, relative: str) -> None:
 
 
 def test_an_allowed_file_resolves_inside_the_project(project):
-    assert resolve_project_file(project, "pipelines/a.yaml") == (
-        project / "pipelines" / "a.yaml"
-    ).resolve()
+    assert (
+        resolve_project_file(project, "pipelines/a.yaml")
+        == (project / "pipelines" / "a.yaml").resolve()
+    )
 
 
 def test_a_symlink_to_dotenv_is_refused(project):

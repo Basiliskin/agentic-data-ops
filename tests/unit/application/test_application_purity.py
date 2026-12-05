@@ -23,9 +23,8 @@ def test_application_imports_only_stdlib_domain_and_itself():
     for source in APPLICATION.glob("*.py"):
         for module in imported_modules(source):
             top = module.split(".")[0]
-            allowed = (
-                module.startswith(("adops.domain", "adops.application"))
-                or (top in sys.stdlib_module_names and top not in BANNED_STDLIB)
+            allowed = module.startswith(("adops.domain", "adops.application")) or (
+                top in sys.stdlib_module_names and top not in BANNED_STDLIB
             )
             if not allowed:
                 offenders.setdefault(source.name, []).append(module)

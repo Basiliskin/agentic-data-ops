@@ -34,6 +34,7 @@ from adops.application.ports import (
     WarehouseLocked,
     WarehouseUnreachable,
 )
+from adops.application.run_lifecycle import run_environment_name
 from adops.application.run_pipeline import (
     StepError,
     pick_environment,
@@ -761,7 +762,7 @@ def background_run(
             "run_id": run_id,
             "state": "failed",
             "kind": _run_kind(preview),
-            "environment": run_command.run_environment_name(project, DEV, branch),
+            "environment": run_environment_name(run_command.ProjectFolder(project), DEV, branch),
             "run_log": run_logs[-1] if run_logs else None,
             "result": {"error": str(error)},
         }

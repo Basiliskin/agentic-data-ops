@@ -1,8 +1,9 @@
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 from adops.application.environment_warehouse import Opener, SyncRewind
 from adops.application.ports import (
@@ -335,15 +336,47 @@ class FakeLoadBaselineReader:
         return self.rows.get(table, [])[:limit]
 
 
+class ResultLines(NamedTuple):
+    run_id: str
+    pipeline: str
+    environment: str
+    lines: tuple[str, ...]
+    secret_values: tuple[str, ...]
+
+
 @dataclass
 class FakeTelemetry:
-    """Keeps each export call's records, one entry per call, unless told to fail."""
+    """Keeps every call, in `calls` by name and each one's arguments; with `fail_with`, every
+    call raises it after being kept."""
 
     exports: list[tuple[LoadRecord, ...]] = field(default_factory=list)
+    result_lines: list[ResultLines] = field(default_factory=list)
+    shutdowns: list[float] = field(default_factory=list)
+    calls: list[str] = field(default_factory=list)
     fail_with: Exception | None = None
 
     def export(self, records: Sequence[LoadRecord]) -> None:
         self.exports.append(tuple(records))
+        self._called("export")
+
+    def export_result_lines(
+        self,
+        run_id: str,
+        pipeline: str,
+        environment: str,
+        lines: Iterable[str],
+        secret_values: Iterable[str],
+    ) -> None:
+        sent = ResultLines(run_id, pipeline, environment, tuple(lines), tuple(secret_values))
+        self.result_lines.append(sent)
+        self._called("export_result_lines")
+
+    def shutdown(self, timeout_seconds: float) -> None:
+        self.shutdowns.append(timeout_seconds)
+        self._called("shutdown")
+
+    def _called(self, name: str) -> None:
+        self.calls.append(name)
         if self.fail_with is not None:
             raise self.fail_with
 

@@ -1,9 +1,10 @@
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
+from adops.domain.accepted_change_record import AcceptedChangeRecord
 from adops.domain.checks import CheckResult, LoadFacts, SourceFacts
 from adops.domain.deploy_rerun import DeployState
 from adops.domain.freshness import AlertedState
@@ -92,13 +93,13 @@ class SyncResult:
 class Sync(Protocol):
     """Copies a Step's allowlisted tables from a Source into the Warehouse and measures them."""
 
-    def preflight(self, step: SyncStep, source: ResolvedConnection) -> Mapping[str, SourceFacts]:
-        ...
+    def preflight(
+        self, step: SyncStep, source: ResolvedConnection
+    ) -> Mapping[str, SourceFacts]: ...
 
     def sync(
         self, step: SyncStep, source: ResolvedConnection, warehouse: ResolvedWarehouse
-    ) -> SyncResult:
-        ...
+    ) -> SyncResult: ...
 
     def make_columns_nullable(
         self,
@@ -236,6 +237,34 @@ class DeployStateStore(Protocol):
 class ProjectFiles(Protocol):
     def read_tree(self, relative_dir: str) -> Mapping[str, bytes]:
         """Every file under a Project folder, keyed by its POSIX path relative to that folder."""
+        ...
+
+
+class ProjectReadError(Exception):
+    """A Project file a run needs is missing; the message names it relative to the Project."""
+
+
+class ProjectSource(Protocol):
+    """The Project a run reads: its settings, its Pipelines, its records and its variables."""
+
+    def settings_text(self) -> str: ...
+
+    def pipeline_stems(self) -> list[str]:
+        """The stems of pipelines/*.yaml, in name order."""
+        ...
+
+    def pipeline_text(self, stem: str) -> str:
+        """The text of pipelines/<stem>.yaml."""
+        ...
+
+    def accepted_records(self) -> Sequence[AcceptedChangeRecord]: ...
+
+    def env(self) -> dict[str, str]:
+        """The Project's variables, the process environment winning over its .env."""
+        ...
+
+    def secret_values(self) -> list[str]:
+        """The values to mask in what a run reports; best effort, empty when unreadable."""
         ...
 
 
@@ -383,6 +412,27 @@ class LoadBaselineReader(Protocol):
 @runtime_checkable
 class RunTelemetry(Protocol):
     def export(self, records: Sequence[LoadRecord]) -> None: ...
+
+    def export_result_lines(
+        self,
+        run_id: str,
+        pipeline: str,
+        environment: str,
+        lines: Iterable[str],
+        secret_values: Iterable[str],
+    ) -> None:
+        """Send a recorded run's result lines, masking every one of `secret_values`."""
+        ...
+
+    def shutdown(self, timeout_seconds: float) -> None:
+        """Flush and stop, giving up after about `timeout_seconds`."""
+        ...
+
+
+class RunLogWriter(Protocol):
+    def write(self, environment: str, pipeline: str, timestamp: datetime, text: str) -> str | None:
+        """The written Run Log's name; None when it was not written or is already pruned."""
+        ...
 
 
 @runtime_checkable

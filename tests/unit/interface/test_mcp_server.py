@@ -128,8 +128,9 @@ MCP_SEAMS = {
 }
 REAL_BUILD_ENVIRONMENT_WAREHOUSE = run_command.build_environment_warehouse
 REAL_WAREHOUSE_LOCK = environment_warehouse.warehouse_lock
+RUN_SEAMS = ["build_orchestrator", "build_clock"]
 OPENING_SEAMS = ["build_environment_warehouse"]
-RUN_LOG_SEAMS = ["build_run_log_writer", "build_clock"]
+RUN_LOG_SEAMS = ["build_run_log_writer"]
 START_SEAMS = ["build_run_clock", "build_run_launcher"]
 STATUS_SEAMS = ["build_run_clock", "build_run_sleep"]
 NOW = datetime(2026, 11, 22, 9, 30, tzinfo=UTC)
@@ -516,7 +517,7 @@ async def test_a_held_stage_lock_replies_busy_for_a_branch_run(project, seams, l
 
     assert failure(result) == "The stage Warehouse is busy with another run; try again later."
     assert locks.timeouts == [0]
-    assert seams.calls == START_SEAMS + OPENING_SEAMS + RUN_LOG_SEAMS + STATUS_SEAMS
+    assert seams.calls == START_SEAMS + RUN_SEAMS + OPENING_SEAMS + RUN_LOG_SEAMS + STATUS_SEAMS
     assert seams.run_logs == [
         (
             "br_feat",

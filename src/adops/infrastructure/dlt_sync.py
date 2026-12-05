@@ -363,9 +363,7 @@ def should_replay(package_tables: Collection[str], existing: Collection[str]) ->
 
     dlt creates its own _dlt_ tables on any load, so only data tables count.
     """
-    return all(
-        name in existing for name in package_tables if not name.startswith(DLT_TABLE_PREFIX)
-    )
+    return all(name in existing for name in package_tables if not name.startswith(DLT_TABLE_PREFIX))
 
 
 def _finish_pending_load(pipeline: dlt.Pipeline) -> tuple[str, ...]:

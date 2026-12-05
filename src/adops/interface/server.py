@@ -20,11 +20,11 @@ from adops.application.environment_warehouse import Opener
 from adops.application.freshness_check import check_freshness
 from adops.application.ports import (
     RunResult,
-    RunTelemetry,
     StepReport,
     StepStatus,
     WarehouseBusy,
 )
+from adops.application.run_lifecycle import RunContext, run_and_record
 from adops.application.run_pipeline import InOrderOrchestrator
 from adops.domain.environment import ProjectSettings
 from adops.domain.loader import load_pipeline, load_project_settings
@@ -43,18 +43,17 @@ from adops.infrastructure.dagster_server import (
     build_server_definitions,
 )
 from adops.infrastructure.heartbeat import HEARTBEAT_URL_VARIABLE, HeartbeatPinger
+from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT
 from adops.infrastructure.webhook_alerts import WebhookAlertSender
 from adops.interface.run_command import (
     RUN_ERRORS,
     build_clock,
     build_environment_warehouse,
-    build_otel_export,
     error_lines,
-    export_run_lines,
     pipeline_files,
     project_env,
     read_settings,
-    run_in_environment,
+    run_context,
 )
 from adops.interface.validate_command import validate_project
 
@@ -181,36 +180,25 @@ def _pipelines(project: Path) -> dict[str, Pipeline]:
 
 def _runner(project: Path, environment: str, first_steps: Mapping[str, str]) -> Runner:
     def run(pipeline: str, resume_from: str | None) -> RunResult:
-        # Built per run, so a retry is its own trace; the Server writes no Run Log file.
-        telemetry = build_otel_export(project_env(project), environment)
-        result = _run_once(
-            project, pipeline, environment, first_steps[pipeline], resume_from, telemetry
-        )
-        export_run_lines(project, result, telemetry)
-        return result
+        context = run_context(project, InOrderOrchestrator(), DEFAULT_LOCK_TIMEOUT)
+        return _run_once(context, pipeline, environment, first_steps[pipeline], resume_from)
 
     return run
 
 
 def _run_once(
-    project: Path,
+    context: RunContext,
     pipeline: str,
     environment: str,
     first_step: str,
     resume_from: str | None,
-    telemetry: RunTelemetry | None,
 ) -> RunResult:
     # A run waiting for its lock holds its Run Slot. On Postgres that is only its own Pipeline's
     # slot; on DuckDB it is the Server's one slot, so later runs queue behind it. This is accepted.
+    # The Server writes no Run Log file, and each run, a retry too, builds its own exporter.
     try:
-        return run_in_environment(
-            project,
-            pipeline,
-            environment,
-            InOrderOrchestrator(),
-            telemetry=telemetry,
-            resume_from=resume_from,
-            opener=Opener.SERVER,
+        return run_and_record(
+            context, pipeline, environment, None, opener=Opener.SERVER, resume_from=resume_from
         )
     except RUN_ERRORS as error:
         message = "; ".join(error_lines(error))

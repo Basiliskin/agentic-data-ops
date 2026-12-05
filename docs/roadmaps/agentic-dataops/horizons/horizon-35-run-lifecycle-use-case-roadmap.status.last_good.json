@@ -1,0 +1,280 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.json",
+  "roadmapTask": "Move the run lifecycle into application/ (refactor candidate 3 from the Environment Warehouse design): the run sequence in run_command.py — open the Environment Warehouse, dlt State Folder check, run_pipeline, Load Records, run log, settings marker — becomes one application use case shared by the CLI, Server and MCP, leaving interface as thin adapters. Merging the five adops-schema stores (candidate 4) stays out of scope.",
+  "createdAt": "2026-12-05T17:09:38Z",
+  "updatedAt": "2026-12-05T19:51:39Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "move-deploy-planning-to-application",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-05T17:09:38Z",
+      "baseRef": "86e4bba7f7b756a8c610ba962882325462308d66",
+      "baseDirty": true,
+      "notes": "Already dirty at start (not this phase): docs/roadmaps/agentic-dataops/{decisions,discoveries,state}.md, horizon-31-evidence and h33 review moved to archive/, horizon-35 roadmap .json/.md untracked. Changed: src/adops/application/run_lifecycle.py (new), src/adops/interface/run_command.py, tests/unit/application/test_run_lifecycle_deploy.py (new), tests/unit/interface/test_run_command.py. Moved _deploy_run/_start_index/_deploy_state_unreadable/_warehouse_unreachable/_first_step_failed into application/run_lifecycle.py as plan_deploy_run/deploy_state_unreadable/warehouse_unreachable/first_step_failed (_start_index stays private there); run_command calls them, old copies deleted, no shim. 10 application tests on fakes; CLI tests slimmed: settings-change test removed (covered in application), unseen-records test keeps only the this-Pipeline wiring, unreadable-deploy-state test drops the exact step-line list. Local: ruff clean, unit gate 3548 passed, 100%.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-05T17:24:20Z",
+      "gateRun": "ruff: pass; unit+coverage (g1,g3,g4): pass; identifier-guard (g5/g6): pass",
+      "gradeResult": {
+        "phaseId": "move-deploy-planning-to-application",
+        "dimensionScores": [
+          {
+            "dimensionId": "deploy-plan-parity",
+            "score": 10,
+            "pass": true,
+            "evidence": "Line-for-line move; exact-value application tests for every plan branch incl. other-Pipeline and seen records; 100% from the application file alone; fingerprints via StepFingerprinting on fakes."
+          },
+          {
+            "dimensionId": "early-failure-report-shape",
+            "score": 10,
+            "pass": true,
+            "evidence": "Whole RunResult.steps tuple asserted by equality (exact error text, retryable flags, each SKIPPED Step by name); secret absent; environments asserted; no Path in signatures."
+          },
+          {
+            "dimensionId": "single-copy-no-shim",
+            "score": 9,
+            "pass": true,
+            "evidence": "Both greps clean, run_in_environment def unchanged, --changed CLI tests remain and pass; wiring to plan_deploy_run proven only through CLI behaviour, no spy."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "move-environment-run-to-use-case",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-05T17:26:16Z",
+      "baseRef": "86e4bba7f7b756a8c610ba962882325462308d66",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/comparison-price-list.md,docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/landing-page-terminal-replay.md,docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/pages-deploy-live.live-check.txt,docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/pages-deploy-live.md,docs/roadmaps/agentic-dataops/horizons/horizon-33-volume-anomaly-checks-roadmap.review.md,docs/roadmaps/agentic-dataops/state.md,src/adops/interface/run_command.py,tests/unit/interface/test_run_command.py,docs/roadmaps/agentic-dataops/archive/horizon-31-evidence/,docs/roadmaps/agentic-dataops/archive/horizon-33-volume-anomaly-checks-roadmap.review.md,docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.status.last_good.json,src/adops/application/run_lifecycle.py,tests/unit/application/test_run_lifecycle_deploy.py | Files changed: src/adops/application/ports.py (ProjectSource, ProjectReadError), src/adops/application/run_lifecycle.py (RunContext, run_in_environment, holding_lock, sees_own_environment_only), src/adops/interface/run_command.py (thin run_in_environment adapter, run_context, ProjectFolder; ProjectFileError subclasses ProjectReadError; Branch path uses holding_lock with typer.echo), tests/unit/application/run_lifecycle_fakes.py (new), tests/unit/application/test_run_lifecycle_environment.py (new, 25 tests), tests/unit/interface/test_run_command.py (run_pipeline patches retargeted to run_lifecycle; 5 moved tests removed), tests/unit/interface/test_server.py (4 run_pipeline patches retargeted). Also in run_command.py and test_run_command.py: phase-1 changes, uncommitted. Note: build_clock() now runs in the adapter before the lock, while Clock.now still runs inside the run. Unit gate 3568 passed, 1 skipped, 100% line+branch; ruff clean; disk 130 GiB free; local e2e 'test_server and duckdb' 4 passed (7m44s). conftest.py and test_mcp_server.py needed no change.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-05T17:59:53Z",
+      "gateRun": [
+        {
+          "name": "unit",
+          "command": "ADOPS_TEST_POSTGRES_DSN=postgresql://postgres:adops@localhost:55432/postgres uv run pytest tests/unit --cov",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff",
+          "command": "uv run ruff check .",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "e2e-server-duckdb",
+          "command": "uv run pytest -m e2e tests/e2e -k 'test_server and duckdb'",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "move-environment-run-to-use-case",
+        "dimensionScores": [
+          {
+            "dimensionId": "lifecycle-order-preserved",
+            "score": 9,
+            "pass": true,
+            "evidence": "Reads before lock, records/plan/notice inside, pinned by FakeLocks.events tests; Assistant filter tested. Not 10: Clock.now-inside-run not pinned by a mark test; build_clock() now runs in the adapter."
+          },
+          {
+            "dimensionId": "lock-timeout-adapter-choice",
+            "score": 9,
+            "pass": true,
+            "evidence": "No default on RunContext.lock_timeout; application test asserts [7]; MCP [0] and CLI [1800] tests pass. Not 10: no Server-adapter timeouts test."
+          },
+          {
+            "dimensionId": "seams-resolved-at-call-time",
+            "score": 9,
+            "pass": true,
+            "evidence": "open_warehouse closure resolves build_environment_warehouse at call time; ProjectFileError subclasses ProjectReadError; texts and RUN_ERRORS unchanged; test_server patches retargeted. Not 10: build_clock resolved at context build; no explicit issubclass assertion."
+          },
+          {
+            "dimensionId": "server-path-unchanged",
+            "score": 10,
+            "pass": true,
+            "evidence": "server.py passes Opener.SERVER and resume_from; resume test through run_lifecycle.run_pipeline; verifier independently reran local e2e subset 4/4 first try."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "move-branch-run-and-dispatch",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-05T18:02:08Z",
+      "baseRef": "86e4bba7f7b756a8c610ba962882325462308d66",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/comparison-price-list.md,docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/landing-page-terminal-replay.md,docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/pages-deploy-live.live-check.txt,docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/pages-deploy-live.md,docs/roadmaps/agentic-dataops/horizons/horizon-33-volume-anomaly-checks-roadmap.review.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/ports.py,src/adops/interface/run_command.py,tests/unit/interface/test_run_command.py,tests/unit/interface/test_server.py,docs/roadmaps/agentic-dataops/archive/horizon-31-evidence/,docs/roadmaps/agentic-dataops/archive/horizon-33-volume-anomaly-checks-roadmap.review.md,docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.status.last_good.json,src/adops/application/run_lifecycle.py,tests/unit/application/run_lifecycle_fakes.py,tests/unit/application/test_run_lifecycle_deploy.py,tests/unit/application/test_run_lifecycle_environment.py | Files changed: src/adops/application/run_lifecycle.py (run_once dispatch inside RunContext.environ_scope, run_on_branch, EnvironScope field), src/adops/interface/run_command.py (_run_and_log calls run_once with run_context(build_orchestrator once, _process_environ scope); _run_project/_run_branch/_run_branch_locked deleted; run_context default scope _keep_environ = nullcontext for the Server), tests/unit/application/test_run_lifecycle_branch.py (new, 26 tests), tests/unit/application/run_lifecycle_fakes.py (EnvironScopes recorder), tests/unit/interface/test_run_command.py (4 Branch tests moved out; dispatch test retargeted to run_lifecycle.run_in_environment; sight fixture; default-scope test), test_backfill_command.py (patches run_lifecycle.run_in_environment), test_mcp_server.py (exact seam order adds RUN_SEAMS build_orchestrator, build_clock), test_server.py (os.environ unchanged before/during/after a scheduled run; mutation-checked). Implementation gates: unit 3592 passed, 1 skipped, 100% line+branch; ruff clean; df 129 GiB free; local e2e 'test_server and duckdb' 4 passed (6m58s). | Graded 10/9/9/10, all pass; grading payload: notes + ~400 diff lines across run_lifecycle/run_command/tests.",
+      "unplannedFiles": [
+        "tests/unit/application/run_lifecycle_fakes.py"
+      ],
+      "completedAt": "2026-12-05T18:35:24Z",
+      "gradeResult": {
+        "phaseId": "move-branch-run-and-dispatch",
+        "dimensionScores": [
+          {
+            "dimensionId": "own-environment-choice",
+            "score": 10,
+            "pass": true,
+            "evidence": "test_run_lifecycle_branch.py parametrizes PERSON/SERVER->None, ASSISTANT dev->'dev', ASSISTANT Branch->'stage'; scope entered before env() and left after, including on a raising run, for both run kinds; no os.environ in run_lifecycle.py."
+          },
+          {
+            "dimensionId": "branch-run-parity",
+            "score": 9,
+            "pass": true,
+            "evidence": "first_changed passed to transform+reverse_sync asserted; unreachable reports br_feat; no telemetry/load_history; records+clock inside lock; Segment.LOADS Branch run. Not 10: held-lock test does not assert the lock error's name."
+          },
+          {
+            "dimensionId": "adapter-process-env",
+            "score": 9,
+            "pass": true,
+            "evidence": "_scoped_environ/_dagster_environ/_own_env stay in interface; scope rebuilt per call; Server no-op scope pinned by test_server.py; dotenv/Dagster/env-restore tests pass. Not 10: verifier did not re-run e2e (implementer run 4 passed)."
+          },
+          {
+            "dimensionId": "orchestrator-built-once",
+            "score": 10,
+            "pass": true,
+            "evidence": "old helpers gone; no build_orchestrator in run_lifecycle; exact MCP seam order with RUN_SEAMS passes and would catch a doubled build; backfill patches run_lifecycle.run_in_environment."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": "unit (g1,g3,g4,g11): pass; ruff (g2): pass; e2e test_server and duckdb (g7): pass (implementer run, 4 passed; not re-run by verifier)"
+    },
+    {
+      "phaseId": "move-run-log-and-telemetry",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-05T18:37:03Z",
+      "baseRef": "86e4bba7f7b756a8c610ba962882325462308d66",
+      "baseDirty": true,
+      "notes": "Already dirty at start (all earlier h35 phases uncommitted): docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/comparison-price-list.md,docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/landing-page-terminal-replay.md,docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/pages-deploy-live.live-check.txt,docs/roadmaps/agentic-dataops/horizons/horizon-31-evidence/pages-deploy-live.md,docs/roadmaps/agentic-dataops/horizons/horizon-33-volume-anomaly-checks-roadmap.review.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/ports.py,src/adops/interface/run_command.py,tests/unit/interface/test_backfill_command.py,tests/unit/interface/test_mcp_server.py,tests/unit/interface/test_run_command.py,tests/unit/interface/test_server.py,docs/roadmaps/agentic-dataops/archive/horizon-31-evidence/,docs/roadmaps/agentic-dataops/archive/horizon-33-volume-anomaly-checks-roadmap.review.md,docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.status.last_good.json,src/adops/application/run_lifecycle.py,tests/unit/application/run_lifecycle_fakes.py,tests/unit/application/test_run_lifecycle_branch.py,tests/unit/application/test_run_lifecycle_deploy.py,tests/unit/application/test_run_lifecycle_environment.py | pre-phase working tree snapshot: git tree b970a79303dcdba32b53e69f6af7534e45bb056b | Files changed (vs pre-phase tree b970a79303dcdba32b53e69f6af7534e45bb056b; after-tree ea27ba5727ed3f9f7e07c131047366ee6bedc5d7): src/adops/application/ports.py (RunTelemetry gains export_result_lines + shutdown; RunLogWriter Protocol; ProjectSource.secret_values), src/adops/application/run_lifecycle.py (RunContext gains result_lines/error_lines/known_errors/run_log/telemetry_for/telemetry_timeout; run_and_record, run_environment_name moved in; run_once takes resume_from), src/adops/interface/run_command.py (run_project thin over run_and_record; ProjectRunLog adapter over build_run_log_writer at write time; ProjectFolder.secret_values; run_context sets the CLI choices, run_log default None; _run_and_log/_report_run_log/_log_failure/_write_run_log/run_environment_name deleted; export_run_lines/_shut_down/run_in_environment kept for the Server; _shut_down lost its now-unreachable None guard; build_otel_export keeps its stage/prod check because server._runner still relies on it until move-server-run-onto-use-case), src/adops/interface/mcp_server.py (run_environment_name from run_lifecycle over ProjectFolder), tests/unit/application/test_run_lifecycle_records.py (new, 38 tests), run_lifecycle_fakes.py (FakeRunLogWriter, printed_lines/printed_error, KNOWN_ERRORS, secret_values), fakes.py (FakeTelemetry records export_result_lines/shutdown/calls, fail_with on every call), test_run_command.py (3 _write_run_log tests retargeted to ProjectRunLog, clock-failure test moved to application, ProjectFolder.secret_values test, resume_from in dispatch capture; CLI Run Log/telemetry integration tests kept as adapter checks), test_mcp_server.py (RUN_LOG_SEAMS drops build_clock: the Run Log uses the run's clock), test_backfill_command.py + test_run_lifecycle_branch.py (resume_from now passed through). test_cli.py needed no change and still asserts lock_timeout==0 and Opener.ASSISTANT. Implementation gates: unit 3630 passed, 1 skipped, 100% line+branch; ruff clean; df 127 GiB free; local e2e 'test_server and duckdb' 4 passed (7m34s). | Graded 9/10/9, all pass; grading payload: notes + src diff + fakes/test diffs + new records tests, ~900 lines.",
+      "unplannedFiles": [
+        "tests/unit/interface/test_backfill_command.py",
+        "tests/unit/application/test_run_lifecycle_branch.py"
+      ],
+      "completedAt": "2026-12-05T19:26:49Z",
+      "gradeResult": {
+        "phaseId": "move-run-log-and-telemetry",
+        "dimensionScores": [
+          {
+            "dimensionId": "run-log-per-adapter",
+            "score": 9,
+            "pass": true,
+            "evidence": "Every case pinned with exact text in test_run_lifecycle_records.py; known_errors injected; run_log=None has no default writer. Not 10: run_log=None tests cannot assert a writer got no call, and the known-error variant asserts only the raise."
+          },
+          {
+            "dimensionId": "telemetry-decision-and-shutdown",
+            "score": 10,
+            "pass": true,
+            "evidence": "Ordered call logs (['export_result_lines','shutdown'], ['shutdown']) plus shutdowns==[TIMEOUT] pin both the shutdown count and export-before-shutdown order on every path, including a failing shutdown during an exception; telemetry_for never called for dev/qa/Branch."
+          },
+          {
+            "dimensionId": "mcp-and-cli-wiring",
+            "score": 9,
+            "pass": true,
+            "evidence": "run_project is one run_and_record call; mcp imports run_environment_name from run_lifecycle; test_cli asserts lock_timeout==0 and Opener.ASSISTANT; MCP Run Log test passes; e2e 4/4. Not 10: CLI-level Run Log/telemetry tests kept in test_run_command.py rather than moved, so rules are pinned twice."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": [
+        {
+          "name": "ruff",
+          "pass": true
+        },
+        {
+          "name": "unit+coverage",
+          "pass": true,
+          "detail": "3630 passed, 1 skipped, 100% line+branch"
+        },
+        {
+          "name": "e2e test_server and duckdb",
+          "pass": true,
+          "detail": "4 passed, 7m56s, 127Gi free"
+        }
+      ]
+    },
+    {
+      "phaseId": "move-server-run-onto-use-case",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-05T19:28:23Z",
+      "baseRef": "86e4bba7f7b756a8c610ba962882325462308d66",
+      "baseDirty": true,
+      "notes": "Already dirty at start: phases 1-4 of horizon 35 (uncommitted), incl. server.py-untouched, run_command.py, mcp_server.py, ports.py, run_lifecycle.py, tests/unit/** and roadmap docs. | Phase 5 changed: src/adops/interface/server.py (_runner builds run_command.run_context(project, InOrderOrchestrator(), DEFAULT_LOCK_TIMEOUT) per run; _run_once calls run_lifecycle.run_and_record(..., None, opener=Opener.SERVER, resume_from=...) and keeps the error-to-failed-RunResult mapping), src/adops/interface/run_command.py (deleted run_in_environment, export_run_lines, _shut_down, run_named_environment import, unused RunTelemetry import), tests/unit/interface/test_server.py (run_and_record seam, retry resume/opener/no-Run-Log/lock-timeout test, per-attempt exporter incl. retry), tests/unit/interface/test_run_command.py (server_context helper replaces run_command.run_in_environment). Unit gate 3631 passed, 100% coverage; ruff clean; df -h 127Gi free; local e2e test_server and duckdb: 4 passed. | unplannedFiles: a repo-wide ruff format rewrapped lines only (19+/33-, no logic change); revert was denied by the permission classifier.",
+      "unplannedFiles": [
+        "src/adops/application/run_pipeline.py",
+        "src/adops/infrastructure/dlt_sync.py",
+        "tests/unit/application/test_accept_schema.py",
+        "tests/unit/application/test_application_purity.py",
+        "tests/unit/application/test_run_pipeline.py",
+        "tests/unit/domain/test_assistant_access.py",
+        "tests/unit/infrastructure/test_environment_warehouse.py",
+        "tests/unit/infrastructure/test_webhook_alerts.py",
+        "tests/unit/interface/test_assistant_files.py"
+      ],
+      "completedAt": "2026-12-05T19:51:39Z",
+      "gateRun": [
+        {
+          "name": "ruff",
+          "command": "uv run ruff check .",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "unit+coverage",
+          "command": "ADOPS_TEST_POSTGRES_DSN=postgresql://postgres:adops@localhost:55432/postgres uv run pytest tests/unit --cov -q",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "e2e subset",
+          "command": "uv run pytest -m e2e tests/e2e -k 'test_server and duckdb'",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "move-server-run-onto-use-case",
+        "dimensionScores": [
+          {
+            "dimensionId": "server-telemetry-per-retry",
+            "score": 9,
+            "pass": true,
+            "evidence": "Per-run run_context; exporter-count test incl. Retry (built==runs==2); exported lines == result_lines(result); unexpected-error mapping tested via server.run_and_record; grep clean. 9: no new test of the RUN_ERRORS mapping through the new seam."
+          },
+          {
+            "dimensionId": "server-choices-preserved",
+            "score": 9,
+            "pass": true,
+            "evidence": "Retry test pins resume_from, Opener.SERVER, timeouts [DEFAULT_LOCK_TIMEOUT], no .adops/logs; run_log None asserted; os.environ test passes; State Folder order test passes via server_context helper rather than server._runner (why 9)."
+          },
+          {
+            "dimensionId": "server-path-proven-locally",
+            "score": 10,
+            "pass": true,
+            "evidence": "Both greps clean, no shim; e2e test_server and duckdb 4 passed first try in the independent grader run (7m15s), matching the implementer 4/4."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "move-run-all-and-prove-in-ci",
+      "status": "not-started",
+      "attempts": 0,
+      "compensationInvoked": false
+    }
+  ]
+}

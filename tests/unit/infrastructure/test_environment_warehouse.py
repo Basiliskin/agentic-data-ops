@@ -166,9 +166,7 @@ def postgres_opening(
     def opening(
         environment: str = "stage", branch: str | None = None, opener: Opener = Opener.PERSON
     ):
-        return ProjectEnvironmentWarehouse(
-            tmp_path, settings, environment, branch, opener, env=env
-        )
+        return ProjectEnvironmentWarehouse(tmp_path, settings, environment, branch, opener, env=env)
 
     return opening
 
@@ -688,9 +686,7 @@ def test_a_transform_from_a_run_that_does_not_wait_refuses_a_busy_dbt_lock(
                 transform.run(transform_step(pipeline, "transform_shop"), run.warehouse)
 
 
-def test_a_run_builds_its_reverse_sync_for_this_environment(
-    duckdb_opening, tmp_path, monkeypatch
-):
+def test_a_run_builds_its_reverse_sync_for_this_environment(duckdb_opening, tmp_path, monkeypatch):
     calls = built(monkeypatch, "PostgresReverseSync")
 
     with duckdb_opening("prod").for_run(sync_only()) as run:

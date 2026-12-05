@@ -1,0 +1,1029 @@
+{
+  "task": "Move the run lifecycle into application/ (refactor candidate 3 from the Environment Warehouse design): the run sequence in run_command.py — open the Environment Warehouse, dlt State Folder check, run_pipeline, Load Records, run log, settings marker — becomes one application use case shared by the CLI, Server and MCP, leaving interface as thin adapters. Merging the five adops-schema stores (candidate 4) stays out of scope.",
+  "analysis": {
+    "objective": "Move the whole run lifecycle out of src/adops/interface/run_command.py into one framework-free application use case (beside application/run_pipeline.py) — opening the Environment Warehouse, the dlt State Folder check, run_pipeline, Load Records, Run Log, Settings Marker check/save, run --all Pipeline Dependency ordering with the loads-then-builds cycle split, changed-only deploys (--changed + Deploy State), Branch runs and the OTel telemetry export decision — so the CLI (run, run --all, backfill), the Server (_run_once) and MCP (_guarded_run / assistant-run child) all call it and stay thin adapters, with no behaviour change.",
+    "successDefinition": "(1) One application use case owns the run sequence; CLI run/run --all/backfill, Server run_in_environment/_run_once and MCP run/preview (incl. the hidden assistant-run child) all reach run_pipeline through it, and no adapter duplicates any lifecycle step. (2) interface/ keeps only argument reading, printing (typer.echo, result_lines/result_output formatting), the os.environ swap (_scoped_environ) and Dagster process env setup, adapter-specific refusals (MCP dev/Branch-only refusal, MCP busy-on-first-try vs CLI 30-min lock wait, --changed misuse refusal), and wiring real infrastructure into ports; run_command.py shrinks accordingly. (3) Every file/IO touch of the use case (Run Log writer, State Folder stamp/move-aside, Settings Marker, Deploy State, Load Records, telemetry, project file reads, Clock) goes through application/ ports; guards g3 and g4 pass; no new pragma: no cover. (4) Observable behaviour unchanged: same result lines, exit codes, Run Log text/naming; Run Logs only for CLI and MCP runs (scheduled Server runs write none but still export result lines as OTel logs on stage/prod); Load Records and telemetry only stage/prod; uuid4 run id per run; per-Pipeline lock scope and Postgres Warehouse-wide + Pipeline Lock identity; fingerprints forgotten from the failing Step on; Server Retry resume semantics; run --all dependency order and cycle split, Server not ordered; backfill rewind and is_backfill only on the rewound table; Assistant-only secret filter and External Access off. (5) Unit gate at 100% line+branch with ADOPS_TEST_POSTGRES_DSN set; ruff passes; lifecycle tests move to application-level tests on tests/unit/application/fakes.py, interface tests only check adapter wiring. (6) Both CI e2e matrix jobs green on the pushed commit. No local Server run, AWS trial or release.",
+    "assumptions": [
+      "confirmed: scope moves the whole run lifecycle incl. run --all ordering, changed deploys, Branch runs, telemetry decision",
+      "confirmed: done = unit tests 100% + both CI e2e jobs green; no local Server run, AWS trial or release",
+      "Horizon 34 is committed as 86e4bba with CI green; the use case opens Warehouses only through the Environment Warehouse port and Opener.",
+      "The use case lives in application/ next to run_pipeline.py; 'one use case' means one shared entry point, possibly a small module cluster.",
+      "Lifecycle needs not yet behind ports (Run Log writer, State Folder stamp/move-aside, Settings Marker read/save, Deploy State, telemetry export, project file / Pipeline YAML loading, secret values for masking) get thin ports in application/ports.py, implemented by existing infrastructure modules unchanged.",
+      "os.environ swap and Dagster process env setup (_scoped_environ, _dagster_environ, _own_env) stay in interface (h9/h30); the use case receives a ready Orchestrator/env.",
+      "Per-adapter differences (Run Log on/off, lock timeout/busy, Opener) are explicit parameters chosen by each adapter, never detected in the use case.",
+      "Pipeline YAML parsing and Pipeline Dependency computation get pure cores; file reading stays behind a ProjectFiles-style port.",
+      "The e2e LOCK_PROBE seam now patches adops.infrastructure.environment_warehouse.warehouse_lock and adops.interface.cli.app (to verify in Discovery), so guard g7 holds if those names stay.",
+      "Public helpers imported from run_command may move; every importer is updated in this horizon, no compatibility shims (h34 precedent).",
+      "confirmed: preview accepted as 5 phases",
+      "confirmed: phases 2-4 end with the local Docker e2e subset 'test_server and duckdb'",
+      "Per-adapter fixed choices (formatters, Run Log writer or None, telemetry factory/timeout) live on RunContext; run_and_record takes only per-run values",
+      "Presentation stays in interface; the use case gets line formatters and a notice callback injected",
+      "Lock timeout is a required parameter: CLI/Server 30 min, MCP 0",
+      "Shared reader helpers stay in run_command.py; no compatibility shims",
+      "If only the known Postgres flake fails in CI, rerun once and record both runs"
+    ],
+    "risks": [
+      "h1 decision + guard g3: Path, os.environ, typer.echo, file reads, Dagster env must not leak into application/; too much left behind misses the objective.",
+      "h11/h22: a shared use case could make Server runs write Run Logs or stop their OTel log export; needs a test pinning each adapter's choice.",
+      "The 3606-line test_run_command.py pins behaviour via interface entry points and monkeypatched build_* factories; migrating it can silently drop branch assertions (failure-path Run Logs, log-write failure ignored, telemetry silence, deploy-state-unreadable, warehouse-unreachable, first-step-failed).",
+      "Ordering is fragile: Settings Marker check before / save after under the exclusive key; State Folder check before Sync; fingerprint forget per Step; Load Records before telemetry; per-Pipeline lock per segment in the cycle split.",
+      "Branch runs and changed-only deploys have separate paths (_run_branch/_run_branch_locked, _deploy_run/_start_index); merging could change which Steps rerun.",
+      "Lock policy differs by adapter (CLI 30 min, MCP try-once busy, Server Retry + resume_from); must be a parameter.",
+      "Open e2e flake (killed CLI backfill on Postgres) can make the CI bar look red for unrelated reasons.",
+      "The h26 CLI Run Liveness Lock must stay CLI-only and not move into the shared use case."
+    ],
+    "outOfScope": [
+      "Merging the five adops-schema stores (candidate 4): excluded by the task; stores stay separate per h18/h21.",
+      "The os.environ swap, Dagster process env setup and Run Liveness Lock wiring: stay in interface (h9/h30/h26, h1, g3).",
+      "Printing/presentation (typer.echo, result_lines/result_output/_preview_lines): stays in interface by the user's scope answer.",
+      "Adapter-specific refusals (MCP stage/prod refusal, --changed misuse, invalid --env/Pipeline names): stay in adapters (h9).",
+      "Any behaviour change (new timeouts, DuckDB lock->busy on snapshot reads, Server run --all ordering, Server Run Logs): behaviour-preserving refactor.",
+      "A port for the five non-Warehouse factories and moving WarehouseSchemas/LocalBranchState out of the Environment Warehouse: YAGNI per h34.",
+      "Local Server run, AWS trial, PyPI release: user's quality bar.",
+      "Fixing the open e2e flake blocker: separate.",
+      "Refactoring other interface commands (drop-branch, freshness, accept-schema, check-connection, read-logs) beyond import updates."
+    ],
+    "domainShape": "technical",
+    "domainShapeReason": "An internal layering refactor moving existing orchestration from interface/ into application/ behind ports, with no new DataOps business rule.",
+    "ubiquitousLanguage": [
+      {
+        "term": "Run Lifecycle",
+        "meaning": "The ordered sequence around one or many Pipeline runs: open the Environment Warehouse, Settings Marker and Deploy State checks, run --all order and cycle split, dlt State Folder check, run_pipeline, Load Records, Run Log, telemetry export, Settings Marker save."
+      },
+      {
+        "term": "Run Use Case",
+        "meaning": "The single application/ entry point owning the Run Lifecycle, shared by CLI, Server and MCP."
+      },
+      {
+        "term": "Thin Adapter",
+        "meaning": "An interface/ caller that only reads arguments, sets process env, applies its refusals and lock policy, wires infrastructure into ports, and prints."
+      },
+      {
+        "term": "Environment Warehouse",
+        "meaning": "The h34 port, opened once with an Opener, through which every Warehouse store, lock and connection is reached."
+      },
+      {
+        "term": "Opener",
+        "meaning": "Who starts the run (person, Server, Assistant); decides the Assistant-only secret filter and dbt External Access off."
+      },
+      {
+        "term": "Run Log",
+        "meaning": "Secret-masked per-Pipeline log in .adops/logs/<env>/, written only by CLI and MCP runs; text equals printed result lines; failed write never changes outcome."
+      },
+      {
+        "term": "Settings Marker",
+        "meaning": "sha256 of an Environment's canonical settings saved in Deploy State; changed-only deploys compare it."
+      },
+      {
+        "term": "Lifecycle Port",
+        "meaning": "A new application/ports.py protocol (Run Log writer, State Folder, Settings Marker/Deploy State, telemetry, project files) keeping the Run Use Case free of os, pathlib, typer, dagster."
+      }
+    ]
+  },
+  "discoveryFindings": [
+    {
+      "area": "run_command function map: lifecycle (moves)",
+      "finding": "Lifecycle: _pipelines_by_stem/_load_pipeline_file/_dbt_reads/_run_group (234-274, run --all order + loads-then-builds cycle split via run_all_order/first_transform_index/Segment); save_settings_marker (309-318, for_repair + deploy_state.save_marker); run_project (381-424, telemetry decision: none for Branch, build_otel_export only stage/prod + endpoint; export after run, shutdown on exception); _run_and_log/_report_run_log (427-470, Run Log on success and on RUN_ERRORS, suppress(Exception)); _filtered (515); _log_failure/run_environment_name/_write_run_log (528-554); export_run_lines/_shut_down (557-580); run_in_environment (602-675: read files, own_environment_env filter, open warehouse, load_project_records inside lock, changed-deploy plan inside lock, run_pipeline); _deploy_run/_start_index/_deploy_state_unreadable (678-718); _run_branch/_run_branch_locked (721-771); _holding_lock/_warehouse_unreachable/_first_step_failed (774-810). Path is a parameter of nearly all; _load_pipeline_file calls fail() (typer.Exit); _holding_lock calls typer.echo (788); _run_project uses os.environ (486).",
+      "filePath": "src/adops/interface/run_command.py",
+      "implication": "~405 lines move. Under g3 the use case cannot take pathlib.Path: project must be an opaque handle / ports. fail() and typer.echo need replacing by exceptions or callbacks."
+    },
+    {
+      "area": "run_command function map: presentation / CLI adapter (stays)",
+      "finding": "Presentation: OutputLine/result_lines/result_output/_summary_lines/_preview_lines/_sample_key_lines/fail (855-935, ~81 lines, pure except typer in fail). CLI adapter: run() typer command (165-231; lines 214-223 run --all orchestration and 230-231 marker save are lifecycle), run_one (356-378, catches RUN_ERRORS, echoes, Exit 1), _save_settings_marker_or_fail (295-306). Error mapping: ProjectFileError/RUN_ERRORS/error_lines (105-122).",
+      "filePath": "src/adops/interface/run_command.py",
+      "implication": "CLI run --all loop and marker save must call the use case; CLI keeps arg parsing, run_one printing, fail()."
+    },
+    {
+      "area": "run_command function map: process env (stays)",
+      "finding": "_run_project (473-512) mixes the os.environ swap (_scoped_environ with {**os.environ, **_dagster_environ}) with Branch/non-Branch dispatch. _own_env (520-525) filters env for the Assistant. _dagster_environ (591-599). _scoped_environ (842-852). Branch path re-reads project_env inside the swap (508).",
+      "filePath": "src/adops/interface/run_command.py",
+      "implication": "Split _run_project: interface sets the scoped environ then calls the use case inside it; Branch vs Environment dispatch moves into the use case."
+    },
+    {
+      "area": "run_command function map: adapter refusals (stay)",
+      "finding": "_refuse_changed_misuse (277-292, typer.BadParameter); --branch with --env refusal (210-211); --all with a Pipeline name / no-Pipeline refusals (214-227); 'No Pipelines in pipelines/' fail (220-221).",
+      "filePath": "src/adops/interface/run_command.py",
+      "implication": "Stay in interface."
+    },
+    {
+      "area": "run_command function map: project-file reading",
+      "finding": "pipeline_files/accepted_record_files/load_project_records/_load_record/_relative (321-353, Path.glob, .yml refusal); read_project_files/read_settings/project_env/_read (820-839, Path.read_text, dotenv_values, os.environ); _secret_values (583-588 via interface/project_secrets.py which calls back into run_command.read_settings/project_env); resolve_environment_warehouse (813-817, only tests/unit/interface/conftest.py:64).",
+      "filePath": "src/adops/interface/run_command.py",
+      "implication": "Use case needs a project-source port (settings text, pipeline text by stem, stems, accepted records, env, secret values); readers need a stable interface home since many commands import them."
+    },
+    {
+      "area": "run_command function map: factories (wiring, stay)",
+      "finding": "build_environment_warehouse (125-134), build_clock (137), RunLogWriter alias + build_run_log_writer (141-145), build_orchestrator (148, DagsterOrchestrator(release=project)), build_otel_export (152-158, OTEL env vars, FINGERPRINT_ENVIRONMENTS gate, 5s timeout), build_project_files (161, ProjectTree). Called lazily: build_clock() inside the lock (660,763,553); build_orchestrator inside the Branch lock (764) but outside it for non-Branch (493).",
+      "filePath": "src/adops/interface/run_command.py",
+      "implication": "Factories become adapter wiring passed as ports; tests that monkeypatch run_command.build_* move to injecting fakes. Building the Branch orchestrator before the lock is a small timing change to note."
+    },
+    {
+      "area": "conflict: presentation needed by the lifecycle",
+      "finding": "Run Log text is result_lines(result) (463) and error_lines(error) (534); OTel export sends result_lines(result) (571). Server tests check exported lines equal run_command.result_lines (test_server.py:1231).",
+      "filePath": "src/adops/interface/run_command.py",
+      "implication": "Either inject a line formatter (RunResult->lines, Exception->lines) into the use case, or move the pure result_lines/error_lines to application. Plan must pick one."
+    },
+    {
+      "area": "conflict: State Folder line printed from the lifecycle",
+      "finding": "_holding_lock prints opened.state_folder_message with typer.echo (787-788) before run(). Tests pin order: test_run_command.py:3290 and 3315 (Server).",
+      "filePath": "src/adops/interface/run_command.py",
+      "implication": "Use case needs a notice callback invoked before run_pipeline."
+    },
+    {
+      "area": "State Folder check location",
+      "finding": "Already behind the Environment Warehouse: ProjectEnvironmentWarehouse.for_run calls _check_state_folder inside warehouse_lock (infrastructure/environment_warehouse.py:263-264, 332-345); surfaces as RunWarehouse.state_folder_message.",
+      "filePath": "src/adops/infrastructure/environment_warehouse.py",
+      "implication": "No new State Folder port; only forward the message to the notice callback."
+    },
+    {
+      "area": "needs: Environment Warehouse port + Opener",
+      "finding": "present: EnvironmentWarehouse/RunWarehouse/RepairWarehouse with for_run(pipeline, lock_timeout), for_repair(wait), deploy_state, load_history, load_baseline, fingerprinting, sync(pipeline_file, rewind); Opener PERSON/SERVER/ASSISTANT; SyncRewind.",
+      "filePath": "src/adops/application/environment_warehouse.py",
+      "implication": "Use case takes an EnvironmentWarehouse factory (settings, environment, branch, opener, env) since it opens one per Pipeline and per Segment."
+    },
+    {
+      "area": "needs: Clock / Orchestrator / ProjectFiles / DeployStateStore / LoadHistory ports",
+      "finding": "present: Clock (ports.py:243), Orchestrator (389), ProjectFiles.read_tree (236), DeployStateStore load/save_seen_records/save_marker (219), LoadHistory (369), LoadBaselineReader (374).",
+      "filePath": "src/adops/application/ports.py",
+      "implication": "Reuse; Settings Marker save already goes through RepairWarehouse deploy_state.save_marker, no new marker port."
+    },
+    {
+      "area": "needs: telemetry port covering result-line export and shutdown",
+      "finding": "missing (partly): RunTelemetry (ports.py:384) has only export(records). export_run_lines/_shut_down use OtlpRunTelemetry.export_result_lines(run_id, pipeline, environment, lines, secrets) and shutdown(timeout) (infrastructure/otel_export.py:164,190), typed against the concrete class (run_command.py:557,577).",
+      "filePath": "src/adops/application/ports.py",
+      "implication": "Extend the telemetry port with export_result_lines and shutdown; the build decision (endpoint, stage/prod only, none for Branch) needs a factory port or per-run argument; run --all needs one exporter per Pipeline (test 3057)."
+    },
+    {
+      "area": "needs: Run Log writer port",
+      "finding": "missing as a Protocol: RunLogWriter is a Callable alias in interface (run_command.py:141) over write_run_log(project: Path, environment, pipeline, timestamp, text) -> Path | None (infrastructure/run_log_store.py:13); lifecycle uses written.name and written.is_file() (554).",
+      "filePath": "src/adops/infrastructure/run_log_store.py",
+      "implication": "Add a Path-free Run Log port returning the name if present; its absence expresses the Server's 'no Run Log'."
+    },
+    {
+      "area": "needs: secret values for masking",
+      "finding": "missing: _secret_values -> interface/project_secrets.project_secret_values(project), best effort; redact_secret_values already in application/secrets.py.",
+      "filePath": "src/adops/interface/project_secrets.py",
+      "implication": "Port/callable for secret values; project_secrets imports run_command so moving readers updates it."
+    },
+    {
+      "area": "needs: Pipeline YAML / project file / Accepted Records loading port",
+      "finding": "missing: read_project_files, pipeline_files, load_project_records in interface with Path. Pure cores exist: domain.loader.load_pipeline/load_project_settings, domain.accepted_change_record.load_accepted_record, domain.pipeline_dependency.run_all_order/dbt_source_reads.",
+      "filePath": "src/adops/interface/run_command.py",
+      "implication": "Add a project-source port; keep error text exactly (ProjectFileError 'pipelines/x.yaml: file not found', relative-path prefixes)."
+    },
+    {
+      "area": "needs: DEFAULT_LOCK_TIMEOUT reachable from application",
+      "finding": "missing in application: DEFAULT_LOCK_TIMEOUT=30*60 in infrastructure/warehouse_lock.py:21, imported by run_command (83-85) as default.",
+      "filePath": "src/adops/infrastructure/warehouse_lock.py",
+      "implication": "Make lock timeout a required parameter chosen by each adapter (CLI/Server 30 min, MCP 0)."
+    },
+    {
+      "area": "importers: other interface commands",
+      "finding": "cli.py:14 run; backfill_command.py:14 PIPELINES_DIR, RUN_ERRORS, error_lines, fail, read_project_files, run_one; server.py:47-57 RUN_ERRORS, build_clock, build_environment_warehouse, build_otel_export, error_lines, export_run_lines, pipeline_files, project_env, read_settings, run_in_environment; mcp_server.py:77,91 RUN_ERRORS, error_lines, read_settings, project_env, build_environment_warehouse, ProjectFileError, run_project, run_environment_name, pipeline_files; accept_schema_command.py ACCEPTED_RECORDS_DIR, BRANCH_WITH_ENV, PIPELINES_DIR, ProjectFileError, fail, read_project_files, project_env, build_environment_warehouse, load_project_records, build_clock; rollback_command.py RUN_ERRORS, error_lines, fail, project_env, read_settings, build_environment_warehouse; drop_branch_command.py ProjectFileError, fail, read_settings, project_env, build_environment_warehouse; recover_command.py project_env, read_settings; validate_command.py ACCEPTED_RECORDS_DIR, accepted_record_files; assistant_files.py ProjectFileError; project_secrets.py read_settings, project_env.",
+      "filePath": "src/adops/interface/run_command.py",
+      "implication": "Shared helpers are needed by non-run commands: keep in run_command or move to a small interface module (interface/project_files.py exists, 38 lines) and update every importer without shims; tests monkeypatch run_command.<name> attributes."
+    },
+    {
+      "area": "importers: tests outside test_run_command.py",
+      "finding": "tests/unit/interface/conftest.py:76 patches run_command.build_environment_warehouse (warehouses fixture) and uses resolve_environment_warehouse (64). test_server.py patches run_command.run_pipeline (252,283,732,1217), build_environment_warehouse (282), OTEL_TIMEOUT_SECONDS (1267). test_mcp_server.py SEAMS patch build_environment_warehouse/build_orchestrator/build_project_files/build_run_log_writer/build_clock (278-307), spy read_settings/read_project_files (1716-1717), use load_project_records (1542), run_project (550). test_cli.py patches build_run_log_writer (104,208), run_project (224,248) asserting lock_timeout==0 and opener is Opener.ASSISTANT. test_backfill_command.py patches run_in_environment (100,229) with fake (project, pipeline, environment, orchestrator, **options), build_orchestrator (101,230,257). test_rollback (325), test_validate (446), test_accept_schema (105) also patch run_command. test_init_command imports DAGSTER_FILE and pipeline_files.",
+      "filePath": "tests/unit/interface/conftest.py",
+      "implication": "Each phase moving a seam updates these patch targets; budget for test_server, test_mcp_server, test_cli, test_backfill too."
+    },
+    {
+      "area": "Server path",
+      "finding": "_runner (server.py:182-191) builds telemetry per run with build_otel_export(project_env(project), environment), calls _run_once, then export_run_lines; no Run Log. _run_once (195-219) calls run_in_environment(project, pipeline, environment, InOrderOrchestrator(), telemetry=..., resume_from=..., opener=Opener.SERVER) with default 30-min lock; no env swap; maps RUN_ERRORS/unexpected errors to a failed first-step RunResult. Server freshness (309-320) uses build_environment_warehouse/build_clock. server._pipelines reads files with Path.read_text (175-179).",
+      "filePath": "src/adops/interface/server.py",
+      "implication": "Single-Pipeline entry needs resume_from, injected orchestrator, optional telemetry, optional Run Log writer (None for Server). Server keeps its error-to-RunResult mapping and per-retry telemetry."
+    },
+    {
+      "area": "MCP path",
+      "finding": "_guarded_run (mcp_server.py:728-746) calls run_command.run_project(project, pipeline, environment, branch, lock_timeout=ASSISTANT_LOCK_TIMEOUT (=0), opener=Opener.ASSISTANT, run_log_written=callback). background_run (749-777) called by the hidden assistant_run child (984-1003) wrapped in background_runs.hold_alive/write_status; infrastructure/background_runs.py never touches the run. _sanitized_errors maps WarehouseLocked to busy. run_environment_name used for failed status (764).",
+      "filePath": "src/adops/interface/mcp_server.py",
+      "implication": "MCP takes the same path as the CLI (env swap + Run Log + telemetry decision) with lock 0, ASSISTANT, run_log_written. Interface run_project wrapper (env swap + use case) can stay as the CLI/MCP entry; background_runs unchanged."
+    },
+    {
+      "area": "guard g7: LOCK_PROBE seam",
+      "finding": "LOCK_PROBE (tests/e2e/test_demo_sync.py:578-597) replaces adops.infrastructure.environment_warehouse.warehouse_lock and calls adops.interface.cli.app; it patches nothing in run_command (guard text stale).",
+      "filePath": "tests/e2e/test_demo_sync.py",
+      "implication": "g7 holds if ProjectEnvironmentWarehouse.for_run/for_repair keep calling module-global warehouse_lock (lines 254, 312) and cli.app exists; neither may be renamed."
+    },
+    {
+      "area": "guard g3: application purity",
+      "finding": "test_application_purity.py bans os, sys, io, pathlib, subprocess, socket, sqlite3 and third-party imports in src/adops/application/*.py (AST scan, top-level glob only).",
+      "filePath": "tests/unit/application/test_application_purity.py",
+      "implication": "Use case takes everything through ports/callables, no Path in signatures; must be a flat file (e.g. application/run_lifecycle.py) or the scan extended."
+    },
+    {
+      "area": "guard g1: 100% branch coverage",
+      "finding": "Lifecycle branches covered today only through CLI tests: Run Log write failure ignored (1995-2041), clock failure (2072), telemetry shutdown on exception (3071-3084), deploy-state unreadable (2722), warehouse unreachable (1799,1815,3230), marker save failure type-only (2694-2709).",
+      "filePath": "tests/unit/interface/test_run_command.py",
+      "implication": "Each moved branch needs an application test on fakes.py in the same phase; no pragma."
+    },
+    {
+      "area": "test_run_command.py structure",
+      "finding": "3606 lines, 178 tests (139 via cli.app invoke helpers, 25 direct run_project/run_in_environment). Autouse fixtures depend on conftest warehouses fixture. 21 setattr(run_command, ...) calls: run_pipeline x4, build_orchestrator x3, build_run_log_writer x3, load_project_records x3, run_project x3, build_clock x2, build_environment_warehouse x1, run_in_environment x1, OTEL_TIMEOUT_SECONDS x1. run --all tests use a run_project_calls fixture (1310-1340) with positional fake (project_dir, pipeline, environment, branch=None, *, changed, rewind, segment); pipeline_calls (2831) captures run_pipeline kwargs.",
+      "filePath": "tests/unit/interface/test_run_command.py",
+      "implication": "Positional-signature fakes break when signatures change; each phase updates them with its move."
+    },
+    {
+      "area": "test_run_command.py groups: move vs stay",
+      "finding": "Move to application tests (~110): Branch runs (1127-1293), run --all ordering + cycle split (1402-1618), lock scope/release (1676-1815), Run Log (1842-2072), Accepted Records loading inside lock (2137-2273), changed deploys excl. refusals (2444-2722), Load Records (2749-2912), telemetry export (2953-3156), lock wait per opener (3186-3273), state folder notice (3290-3374). Stay (~65): printing/format (280-405, 946-1025, 2082-2109), dotenv + Dagster env (408-460), real-adapter DuckDB integration (523-861), --changed refusals/help (2376-2437), pin warnings (3401-3440), Assistant secret filter/env restore (3508-3600).",
+      "filePath": "tests/unit/interface/test_run_command.py",
+      "implication": "One test-migration slice per lifecycle area alongside its code move. fakes.py has FakeEnvironmentWarehouse/FakeRunHandle/FakeRepairHandle/FakeLocks/FakeTelemetry/FakeDeployStateStore/FakeProjectFiles/FixedClock/TickingClock; need FakeRunLogWriter, fake project source, result-line telemetry fake."
+    },
+    {
+      "area": "needs: Run Liveness Lock stays CLI/Server-only",
+      "finding": "present and outside run_command: infrastructure/run_liveness.py used by recover_command and dagster orchestrator; run_command does not reference liveness.",
+      "filePath": "src/adops/infrastructure/run_liveness.py",
+      "implication": "No liveness wiring to move; risk removed."
+    },
+    {
+      "area": "size estimate per category",
+      "finding": "run_command.py 935 lines: imports/constants ~120; factories ~38; CLI command + run_one ~90; refusals 16; marker wrapper 12; lifecycle ~405; process env ~65; project-file reading ~60; presentation ~81.",
+      "filePath": "src/adops/interface/run_command.py",
+      "implication": "Suggested cut: (1) ports + project-source + result-line seam; (2) single-Environment run (run_in_environment + deploy + holding_lock, ~210 lines; Server, backfill); (3) Branch run (~50); (4) Run Log + telemetry wrapper (~110; CLI, MCP); (5) run --all order + cycle split + marker save (~55). run_command ends ~450-500 lines."
+    }
+  ],
+  "repoGuards": [
+    {
+      "id": "g1",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (job unit) + pyproject.toml [tool.coverage]",
+      "trigger": "on pull request and push to main",
+      "effect": "requires",
+      "enforces": "Unit tests must pass with 100% line+branch coverage of the adops package (fail_under=100, branch=true; only 'if TYPE_CHECKING:' excluded), with ADOPS_TEST_POSTGRES_DSN set (local: postgresql://postgres:adops@localhost:55432/postgres).",
+      "paths": []
+    },
+    {
+      "id": "g2",
+      "mechanism": "lint-rule",
+      "source": "pyproject.toml [tool.ruff] + ci.yml Lint step",
+      "trigger": "on lint / CI unit job",
+      "effect": "blocks",
+      "enforces": "ruff check E,F,W,I,B,UP, line length 100.",
+      "paths": []
+    },
+    {
+      "id": "g3",
+      "mechanism": "lint-rule",
+      "source": "tests/unit/application/test_application_purity.py",
+      "trigger": "on unit tests",
+      "effect": "blocks",
+      "enforces": "src/adops/application/*.py may import only adops.domain, adops.application and stdlib except os, sys, io, pathlib, subprocess, socket, sqlite3 (no third-party).",
+      "paths": [
+        "src/adops/application/"
+      ]
+    },
+    {
+      "id": "g4",
+      "mechanism": "lint-rule",
+      "source": "tests/unit/domain/test_domain_purity.py",
+      "trigger": "on unit tests",
+      "effect": "blocks",
+      "enforces": "src/adops/domain/ may import only adops.domain and stdlib except os, sys, io, pathlib, random, time, subprocess, socket, sqlite3.",
+      "paths": [
+        "src/adops/domain/"
+      ]
+    },
+    {
+      "id": "g5",
+      "mechanism": "git-hook",
+      "source": ".githooks/pre-commit -> scripts/identifier_guard.py",
+      "trigger": "pre-commit",
+      "effect": "blocks",
+      "enforces": "Blocks commits whose staged docs contain machine identifiers (IPs, EC2 hostnames, account ids) or .env values.",
+      "paths": [
+        "docs/**",
+        "*.md"
+      ]
+    },
+    {
+      "id": "g6",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (Identifier Guard step)",
+      "trigger": "on pull request and push to main",
+      "effect": "blocks",
+      "enforces": "Identifier Guard scans tracked files and fails on any hit.",
+      "paths": [
+        "docs/**",
+        "*.md"
+      ]
+    },
+    {
+      "id": "g7",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (job e2e)",
+      "trigger": "on pull request and push to main",
+      "effect": "requires",
+      "enforces": "Docker e2e 2-job matrix ('test_demo_sync or (test_server and duckdb)'; 'test_server and postgres'), 20 min each; tests/e2e/test_demo_sync.py LOCK_PROBE monkeypatches a run_command seam.",
+      "paths": [
+        "tests/e2e/"
+      ]
+    },
+    {
+      "id": "g8",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml ('Project templates ship in the wheel')",
+      "trigger": "on pull request and push to main",
+      "effect": "requires",
+      "enforces": "Built wheel contains every listed template file.",
+      "paths": [
+        "src/adops/templates/"
+      ]
+    },
+    {
+      "id": "g9",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (connector-mysql, connector-mssql)",
+      "trigger": "on pull request and push to main",
+      "effect": "requires",
+      "enforces": "Connector Test Suite passes on MySQL 8.4, MariaDB 11.4, SQL Server 2022.",
+      "paths": []
+    },
+    {
+      "id": "g10",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/pages.yml",
+      "trigger": "on push to main",
+      "effect": "requires",
+      "enforces": "Site builds and deploys on every push to main.",
+      "paths": [
+        "site/"
+      ]
+    },
+    {
+      "id": "g11",
+      "mechanism": "lint-rule",
+      "source": "pyproject.toml [tool.pytest.ini_options]",
+      "trigger": "on pytest",
+      "effect": "blocks",
+      "enforces": "--strict-markers: only the 'e2e' marker.",
+      "paths": [
+        "tests/"
+      ]
+    }
+  ],
+  "requiredMaterials": [],
+  "phases": [
+    {
+      "id": "move-deploy-planning-to-application",
+      "order": 0,
+      "name": "Move changed-deploy planning into application",
+      "goal": "Create src/adops/application/run_lifecycle.py and move into it the pure changed-deploy planning and early-failure reports (_deploy_run, _start_index, _deploy_state_unreadable, _warehouse_unreachable, _first_step_failed); run_command.run_in_environment keeps its signature and calls them.",
+      "rationale": "A changed-only deploy (adops run --all --changed --env stage|prod) reruns each Pipeline from its first changed Step. The code deciding that is pure logic but lives in the CLI module; it depends on nothing CLI-specific, so it is the smallest safe first move and creates the module later phases extend.",
+      "filesAffected": [
+        "src/adops/application/run_lifecycle.py (new)",
+        "src/adops/interface/run_command.py",
+        "tests/unit/application/test_run_lifecycle_deploy.py (new)",
+        "tests/unit/interface/test_run_command.py"
+      ],
+      "changes": [
+        "Create flat src/adops/application/run_lifecycle.py importing only adops.domain, adops.application and allowed stdlib (no os, pathlib, typer, dotenv, opentelemetry, infrastructure).",
+        "Move _deploy_run, _start_index, _deploy_state_unreadable, _warehouse_unreachable, _first_step_failed there unchanged under public names (plan_deploy_run, deploy_state_unreadable, warehouse_unreachable, first_step_failed); they take pipeline/settings text, DeployState, saved fingerprints, StepFingerprinting, Accepted-Change Records and return DeployRun or RunResult, never a Path.",
+        "Change run_command.run_in_environment and _holding_lock to call the moved functions; delete the old private copies, no re-export shim.",
+        "Add tests/unit/application/test_run_lifecycle_deploy.py on fakes.py: FULL plan -> start 0, partial plan -> start index, changed Settings Marker, unseen records for this Pipeline only, deploy-state error reports only its type and is not retryable, unreachable Warehouse reported as first Step failing retryable with the rest skipped.",
+        "Move the pure-planning assertions (test_run_command.py ~2444-2722) and unreachable/first-step-failed assertions to the new file; CLI tests that prove --changed wiring stay, slimmed.",
+        "Run the unit gate with ADOPS_TEST_POSTGRES_DSN set and ruff."
+      ],
+      "boundedContext": "Run Lifecycle (changed-only deploy planning)",
+      "layer": "application",
+      "blastRadius": "small",
+      "inputs": [
+        "src/adops/interface/run_command.py lines ~678-810",
+        "src/adops/application/run_pipeline.py (DeployRun, StepFingerprinting, current_fingerprints)",
+        "src/adops/domain/deploy_rerun.py",
+        "tests/unit/application/fakes.py"
+      ],
+      "expectedResult": "src/adops/application/run_lifecycle.py holds the changed-deploy planning and first-Step failure reports, used by run_command.run_in_environment, with the unit gate at 100% line+branch.",
+      "dependsOn": [],
+      "guardNotes": [
+        "g1: every moved branch (FULL vs partial plan, deploy-state unreadable, unreachable) gets an application test in this phase; no pragma: no cover",
+        "g2: ruff passes, imports sorted",
+        "g3: run_lifecycle.py is a top-level application/*.py file importing only domain, application and allowed stdlib",
+        "g11: no new pytest markers"
+      ],
+      "rubric": [
+        {
+          "id": "deploy-plan-parity",
+          "label": "Changed-deploy planning gives the same start Step",
+          "ruleStatement": "run_lifecycle.plan_deploy_run returns the same DeployRun start index that the old run_command._deploy_run did, for every plan kind. 10 = every branch below is pinned by an application test with exact expected values; 8 = all branches are covered but one is asserted only loosely (e.g. 'is not None'); below 7 = any branch is changed or untested.",
+          "passCriteria": [
+            "A FULL plan gives start index 0 and a partial plan gives plan.start_index (today run_command.py returns 0 for DeployPlanKind.FULL); tests/unit/application/test_run_lifecycle_deploy.py asserts both with exact integers",
+            "Only Accepted-Change Records whose pipeline equals this Pipeline's name and whose id is not in DeployState.seen_record_ids count as unseen (today's filter `record.pipeline == pipeline.name`); a test passes a record for another Pipeline and a seen record, and asserts that neither forces a rerun",
+            "A changed Settings Marker (marker differs from DeployState.settings_marker) forces a full rerun, asserted in a test",
+            "`pytest tests/unit/application/test_run_lifecycle_deploy.py --cov=adops.application.run_lifecycle --cov-branch --cov-report=term-missing` shows 100% for run_lifecycle.py from the application tests alone",
+            "For a 10: the tests build fingerprints through StepFingerprinting on tests/unit/application/fakes.py (FakeFingerprintStore / FakeProjectFiles), not by stubbing current_fingerprints"
+          ],
+          "failureExamples": [
+            "The unseen-record filter drops the `record.pipeline == pipeline.name` check, so a record for another Pipeline makes this one rerun from Step 0. No test catches it because every fixture record names the same Pipeline",
+            "Coverage reaches 100% only because the old interface tests still run the moved code; the application test file alone leaves the partial-plan branch uncovered"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "early-failure-report-shape",
+          "label": "First-Step failure reports keep their text, retryability and skipped rest",
+          "ruleStatement": "deploy_state_unreadable and warehouse_unreachable return a RunResult whose first Step failed with the same message and retryable flag as today, with every later Step SKIPPED. 10 = message text, retryable flag and every SKIPPED status are asserted exactly; 8 = all are asserted but the skipped rest is checked only by count; below 7 = the text or the retryable flag differs.",
+          "passCriteria": [
+            "deploy_state_unreadable's failed Step error is exactly `Step <name>: deploy state store: <ExceptionType>` and retryable is False; a test raises an exception whose message holds a fake secret and asserts the secret is absent from every StepReport",
+            "warehouse_unreachable's failed Step is retryable=True (so the Server retries it) and its error equals str(WarehouseUnreachableError(pipeline name, first step))",
+            "Every Step after the first has StepStatus.SKIPPED, and RunResult.environment equals the environment passed in",
+            "None of the moved functions takes or returns a pathlib.Path (their signatures take text, DeployState, mappings, StepFingerprinting and records)"
+          ],
+          "failureExamples": [
+            "The moved deploy_state_unreadable formats str(error) instead of type(error).__name__, leaking a Warehouse password from a driver error into the Run Log",
+            "warehouse_unreachable is ported with retryable=False, so the Server stops retrying an unreachable Warehouse; unit tests still pass because only the CLI path was asserted"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "single-copy-no-shim",
+          "label": "Old private copies deleted, CLI calls the moved functions",
+          "ruleStatement": "run_command.py keeps no copy or re-export of the moved planning functions, and run_in_environment still produces identical --changed behaviour. 10 = grep is clean and one interface wiring test proves --changed reaches plan_deploy_run; 8 = grep is clean, wiring proven only indirectly; below 7 = a copy or alias remains.",
+          "passCriteria": [
+            "`grep -nE \"def (_deploy_run|_start_index|_deploy_state_unreadable|_warehouse_unreachable|_first_step_failed)\" src/adops/interface/run_command.py` prints nothing",
+            "`grep -nE \"^(_deploy_run|_warehouse_unreachable|_first_step_failed) *=\" src/adops/interface/run_command.py` prints nothing (no alias shims)",
+            "run_command.run_in_environment's signature is unchanged (`git diff` shows no change to its def line or keyword defaults)",
+            "tests/unit/interface/test_run_command.py still contains at least one `adops run --all --changed --env stage` CLI test, and it passes"
+          ],
+          "failureExamples": [
+            "`_warehouse_unreachable = warehouse_unreachable` is left in run_command.py 'for the tests', which is the compatibility shim the plan forbids",
+            "The whole --changed CLI test block is moved, leaving no interface test that proves `adops run --all --changed` still plans a deploy"
+          ],
+          "minScore": 8
+        }
+      ],
+      "healerHint": "If the application-only coverage run shows missing branches, add fakes-based tests in test_run_lifecycle_deploy.py for the FULL/partial and unreadable/unreachable cases instead of keeping the interface tests as their only cover."
+    },
+    {
+      "id": "move-environment-run-to-use-case",
+      "order": 1,
+      "name": "Move the single-Environment run into application",
+      "goal": "Move the body of run_command.run_in_environment (read settings and Pipeline, Assistant env filter, open the Environment Warehouse, load Accepted-Change Records and plan a changed deploy inside the lock, run_pipeline, State Folder notice before the first Step) into run_lifecycle.run_in_environment with project files, Warehouse opener, Clock, Orchestrator, notice callback and lock timeout injected.",
+      "rationale": "Every run in a named Environment (dev/stage/prod) goes through this sequence; the Server and CLI share it, yet it lives in the CLI module and reads files and prints with typer directly. Behind small injected interfaces the core run sits in one framework-free place that the Server, CLI, backfill and Assistant share.",
+      "filesAffected": [
+        "src/adops/application/run_lifecycle.py",
+        "src/adops/application/ports.py",
+        "src/adops/interface/run_command.py",
+        "src/adops/interface/server.py",
+        "tests/unit/application/run_lifecycle_fakes.py (new)",
+        "tests/unit/application/test_run_lifecycle_environment.py (new)",
+        "tests/unit/interface/test_run_command.py",
+        "tests/unit/interface/test_server.py",
+        "tests/unit/interface/conftest.py"
+      ],
+      "changes": [
+        "Add a ProjectSource Protocol to application/ports.py: settings_text(), pipeline_text(stem), accepted_records(), env(). Add ProjectReadError base in ports.py; interface ProjectFileError subclasses it. RUN_ERRORS and all error texts unchanged.",
+        "Add a ProjectFolder adapter in run_command.py implementing ProjectSource over read_settings, read_project_files, load_project_records, project_env (helpers stay; same error texts).",
+        "Add a frozen RunContext dataclass in run_lifecycle.py: source, open_warehouse (settings, environment, branch, opener, env) -> EnvironmentWarehouse, clock, orchestrator, notice (one-line callable, called with opened.state_folder_message before the run), lock_timeout (required, no default in application).",
+        "Move the sequence into run_lifecycle.run_in_environment(context, pipeline, environment, *, changed, telemetry, resume_from, rewind, opener, segment) keeping the exact order: files read before the lock, records + deploy plan inside the lock, Clock.now inside the run, Assistant-only own_environment_env filter.",
+        "Make run_command.run_in_environment a thin adapter building RunContext from ProjectFolder(project), a lambda resolving run_command.build_environment_warehouse at call time (keeps the conftest warehouses patch working), build_clock(), the given orchestrator, typer.echo as notice, and the caller's lock timeout (CLI/Server DEFAULT_LOCK_TIMEOUT, MCP 0). The Server still calls this wrapper.",
+        "Add FakeProjectSource and a notice recorder to tests/unit/application/run_lifecycle_fakes.py on fakes.py's FakeEnvironmentWarehouse, FakeRunHandle, FakeLocks, FixedClock, FakeDeployStateStore.",
+        "Move to test_run_lifecycle_environment.py: lock scope/release (~1676-1815), records inside the lock (~2137-2273), Load Records (~2749-2912), lock wait per opener (~3186-3273, asserting lock_timeout reaches for_run), State Folder notice order (~3290-3374). Interface keeps only wiring tests.",
+        "Retarget test_server.py run_command.run_pipeline patches (~252, 283, 732, 1217) to adops.application.run_lifecycle.run_pipeline; update setattr(run_command, run_pipeline/load_project_records/build_clock) uses in test_run_command.py.",
+        "Run the unit gate with ADOPS_TEST_POSTGRES_DSN set and ruff.",
+        "Check free disk first (df -h), then run the local Docker e2e subset `pytest -m e2e tests/e2e -k 'test_server and duckdb'` and record its pass count in the ledger notes."
+      ],
+      "boundedContext": "Run Lifecycle (single-Environment run)",
+      "layer": "application",
+      "blastRadius": "medium",
+      "inputs": [
+        "application/run_lifecycle.py from move-deploy-planning-to-application",
+        "src/adops/application/environment_warehouse.py (EnvironmentWarehouse, RunWarehouse, Opener, SyncRewind)",
+        "src/adops/application/ports.py (Clock, Orchestrator, DeployStateStore, RunTelemetry)",
+        "tests/unit/application/fakes.py"
+      ],
+      "expectedResult": "run_lifecycle.run_in_environment runs a Pipeline in a named Environment through injected ProjectSource, Warehouse opener, Clock, Orchestrator, notice and lock timeout, with run_command.run_in_environment a thin adapter over it; unit gate at 100% line+branch.",
+      "dependsOn": [
+        "move-deploy-planning-to-application"
+      ],
+      "guardNotes": [
+        "g1: each moved branch (lock unreachable, notice present/absent, changed vs not, rewind vs not, Assistant filter) covered by an application test in this phase; no pragma",
+        "g2: ruff passes",
+        "g3: ProjectSource and RunContext take no Path; run_lifecycle.py imports no os, pathlib, typer or infrastructure; DEFAULT_LOCK_TIMEOUT stays in infrastructure, passed in by adapters",
+        "g7: ProjectEnvironmentWarehouse.for_run keeps calling module-global warehouse_lock and cli.app is untouched, so LOCK_PROBE still works",
+        "g11: no new pytest markers",
+        "g7: the local e2e subset 'test_server and duckdb' passes before the phase closes"
+      ],
+      "rubric": [
+        {
+          "id": "lifecycle-order-preserved",
+          "label": "Read, lock, plan, run and notice happen in today's order",
+          "ruleStatement": "run_lifecycle.run_in_environment reads the project files before taking the lock, loads Accepted-Change Records and plans the deploy inside it, reads the Clock inside the run, and calls notice after the lock and before the first Step. 10 = each ordering is pinned by a FakeLocks.events / mark() test; 8 = all orderings are tested, one only by call count; below 7 = any step moved across the lock boundary.",
+          "passCriteria": [
+            "A test in tests/unit/application/test_run_lifecycle_environment.py with a missing Pipeline file asserts that ProjectReadError is raised and FakeLocks.timeouts is empty (no lock taken)",
+            "A test where FakeProjectSource.accepted_records() calls locks.mark('records') asserts the events order enter -> records -> exit (today records load inside the lock at run_command.py `records = load_project_records(project)`)",
+            "With state_folder_message set, the notice recorder receives exactly that one line after ('enter', env) and before the first Step runs; with it None, notice is never called",
+            "A WarehouseUnreachable from for_run returns the retryable first-Step failure, runs no Step and calls no notice",
+            "For a 10: the Assistant secret filter test shows that another Environment's secret is absent from the env passed to the Sync, and present for Opener.PERSON"
+          ],
+          "failureExamples": [
+            "accepted_records() is called before entering for_run, so a records file written while waiting for a 30-minute lock is missed; the records-inside-lock test was not moved",
+            "notice is called before for_run, so the State Folder message prints even when the lock is refused"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "lock-timeout-adapter-choice",
+          "label": "Lock wait is a required parameter chosen by each adapter",
+          "ruleStatement": "RunContext.lock_timeout has no default in application/, and each adapter's existing wait reaches for_run unchanged: CLI and Server 30 min, MCP 0. 10 = one test per adapter asserts FakeLocks.timeouts; 8 = an application test plus the existing MCP test; below 7 = a default creeps into application/ or MCP waits.",
+          "passCriteria": [
+            "`grep -n \"lock_timeout\" src/adops/application/run_lifecycle.py` shows no `= DEFAULT_LOCK_TIMEOUT` and no numeric default on RunContext.lock_timeout",
+            "An application test sets lock_timeout=7 on RunContext and asserts FakeLocks.timeouts == [7]",
+            "tests/unit/interface/test_mcp_server.py's busy test still asserts `locks.timeouts == [0]` (MCP passes ASSISTANT_LOCK_TIMEOUT = 0) and passes",
+            "test_run_project_keeps_the_cli_wait_by_default in test_mcp_server.py still asserts [DEFAULT_LOCK_TIMEOUT] and passes"
+          ],
+          "failureExamples": [
+            "The adapter builds RunContext with DEFAULT_LOCK_TIMEOUT whatever the lock_timeout argument is, so an MCP run blocks for 30 minutes instead of replying busy",
+            "RunContext.lock_timeout gets `= 30 * 60` as a default 'for convenience', copying an infrastructure constant into application/"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "seams-resolved-at-call-time",
+          "label": "Existing test seams and error texts keep working",
+          "ruleStatement": "The thin adapter resolves run_command.build_environment_warehouse and build_clock when a run starts, ProjectFileError subclasses ProjectReadError, and every file error text is unchanged. 10 = all bullets hold and no interface test was weakened to pass; 8 = all hold, with one test assertion loosened for a stated reason; below 7 = a seam is bound early or a text changes.",
+          "passCriteria": [
+            "`monkeypatch.setattr(run_command, \"build_environment_warehouse\", ...)` in tests/unit/interface/conftest.py still controls the Warehouse that `adops run` uses (no test opens a real DuckDB file it did not open before)",
+            "A missing Pipeline file still raises ProjectFileError with the text `pipelines/<name>.yaml: file not found` (run_command.py `_read`), and `issubclass(ProjectFileError, ProjectReadError)` holds",
+            "test_server.py patches `adops.application.run_lifecycle.run_pipeline` (not run_command.run_pipeline), and its four patched tests pass",
+            "RUN_ERRORS still lists the same five error types"
+          ],
+          "failureExamples": [
+            "RunContext is given `open_warehouse=build_environment_warehouse` bound at import time, so the conftest monkeypatch no longer applies and interface tests quietly open real DuckDB files",
+            "ProjectReadError is added but ProjectFileError is left a plain Exception, so the use case's `except ProjectReadError` misses CLI file errors"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "server-path-unchanged",
+          "label": "Server runs still go through the shared core with the Server's choices",
+          "ruleStatement": "server._run_once still reaches run_pipeline through run_command.run_in_environment with Opener.SERVER and resume_from, and the local Docker subset proves it. 10 = unit tests plus a passing local e2e subset on this phase's tree; 8 = unit tests plus e2e after one rerun of a known unrelated flake; below 7 = e2e not run or failing.",
+          "passCriteria": [
+            "server.py still passes `opener=Opener.SERVER` and resume_from to run_in_environment",
+            "A test_server.py test asserts that a Retry's resume_from reaches the patched run_lifecycle.run_pipeline",
+            "After `df -h` shows enough free disk, `pytest -m e2e tests/e2e -k 'test_server and duckdb'` exits 0 on this phase's working tree"
+          ],
+          "failureExamples": [
+            "The Server wrapper drops resume_from when it builds the new call, so a Retry reruns from the first Step; unit tests still pass because the retry test only checks the result status",
+            "The e2e subset is skipped because Docker was down, leaving the real Server path unproven"
+          ],
+          "minScore": 7
+        }
+      ],
+      "healerHint": "When interface tests start hitting real infrastructure, the adapter bound a build_* factory too early: wrap it in a lambda that looks up run_command.<name> at call time."
+    },
+    {
+      "id": "move-branch-run-and-dispatch",
+      "order": 2,
+      "name": "Move Branch runs and run dispatch into application",
+      "goal": "Move _run_branch/_run_branch_locked and the Branch-vs-Environment choice from run_command._run_project into run_lifecycle.run_once; the adapter still swaps os.environ through an injected environ-scope callable.",
+      "rationale": "A Branch run rebuilds only the Steps that differ from stage, in the Branch's own schemas; it is the second way a run can go, and the choice between the two is still made in the CLI module. Moving both means CLI, backfill and the Assistant reach every kind of run through one entry; only Dagster's process-environment swap stays in interface.",
+      "filesAffected": [
+        "src/adops/application/run_lifecycle.py",
+        "src/adops/interface/run_command.py",
+        "tests/unit/application/test_run_lifecycle_branch.py (new)",
+        "tests/unit/interface/test_run_command.py",
+        "tests/unit/interface/test_backfill_command.py",
+        "tests/unit/interface/test_mcp_server.py",
+        "tests/unit/interface/test_server.py"
+      ],
+      "changes": [
+        "Add run_lifecycle.run_once(context, pipeline, environment, branch, *, changed, telemetry, rewind, opener, segment): compute own_environment (the run's Environment, or stage for a Branch; only for an Assistant opener), enter context.environ_scope(own_environment) (new RunContext field returning a context manager), dispatch to run_in_environment or a moved run_on_branch.",
+        "Move _run_branch/_run_branch_locked as run_on_branch: reads source.env() inside the scope, Assistant filter, opens STAGE + branch, Clock inside the lock, plan_branch_run, transform/reverse_sync from plan.first_changed, records and segment; Branch runs still take no telemetry.",
+        "Pass the Orchestrator via RunContext, built once by the adapter (DagsterOrchestrator.__init__ only stores arguments, so building before the lock changes no behaviour); delete build_orchestrator calls inside the lock.",
+        "Keep _scoped_environ, _dagster_environ, _own_env in run_command.py; the CLI/MCP adapter builds environ_scope as own_environment -> _scoped_environ(_own_env(project, own_environment, {**os.environ, **_dagster_environ(project)})); the Server passes a no-op scope.",
+        "Replace run_command._run_project with a call to run_once; delete _run_branch, _run_branch_locked, _filtered from interface, no shims.",
+        "Move Branch tests (~1127-1293) to test_run_lifecycle_branch.py; add tests that the scope gets the right own_environment for PERSON vs ASSISTANT and Branch vs named Environment. Interface keeps dotenv/Dagster env and Assistant secret-filter/env-restore tests (~408-460, ~3508-3600).",
+        "Retarget test_backfill_command.py patches of run_in_environment (~100, 229) and build_orchestrator (~101, 230, 257), and test_mcp_server.py SEAMS build_orchestrator (~278-307).",
+        "Run the unit gate with ADOPS_TEST_POSTGRES_DSN set and ruff.",
+        "Check free disk first (df -h), then run the local Docker e2e subset `pytest -m e2e tests/e2e -k 'test_server and duckdb'` and record its pass count in the ledger notes.",
+        "run_command.run_in_environment, which the Server still calls until the Server phase (move-server-run-onto-use-case), builds its RunContext with a no-op environ_scope; add a test_server.py test that os.environ is unchanged before, during and after a Server run."
+      ],
+      "boundedContext": "Run Lifecycle (Branch runs and dispatch)",
+      "layer": "application",
+      "blastRadius": "medium",
+      "inputs": [
+        "run_lifecycle.run_in_environment and RunContext from move-environment-run-to-use-case",
+        "src/adops/application/run_pipeline.py (plan_branch_run, stage_branch_name, stage_environment)",
+        "tests/unit/application/run_lifecycle_fakes.py"
+      ],
+      "expectedResult": "run_lifecycle.run_once chooses between a Branch run and a named-Environment run inside an injected environ scope, and run_command._run_project and _run_branch* are gone; unit gate at 100% line+branch.",
+      "dependsOn": [
+        "move-environment-run-to-use-case"
+      ],
+      "guardNotes": [
+        "g1: Branch path, dispatch and own_environment choice each get application tests in this phase; no pragma",
+        "g2: ruff passes",
+        "g3: environ_scope is a plain callable returning a context manager; run_lifecycle.py imports no os and never touches os.environ",
+        "g11: no new pytest markers",
+        "g7: the local e2e subset 'test_server and duckdb' passes before the phase closes"
+      ],
+      "rubric": [
+        {
+          "id": "own-environment-choice",
+          "label": "Environ scope gets the right own Environment for each Opener",
+          "ruleStatement": "run_once passes environ_scope the run's Environment for an Assistant run in a named Environment, 'stage' for an Assistant Branch run, and None for person or Server runs, exactly as run_command.py's `own_environment = (environment if branch is None else STAGE) if _filtered(opener) else None`. 10 = all four combinations asserted in tests/unit/application/test_run_lifecycle_branch.py; 8 = three of the four; below 7 = Server or person runs get filtered.",
+          "passCriteria": [
+            "Tests record the argument passed to a fake environ_scope for (PERSON, dev), (PERSON, Branch), (ASSISTANT, dev) and (ASSISTANT, Branch), and assert None, None, 'dev', 'stage'",
+            "The scope is entered before any ProjectSource.env() read and exited after the run returns or raises (a test raises from the fake Orchestrator and asserts the scope exited)",
+            "`grep -n \"os\\.\\|environ\\[\" src/adops/application/run_lifecycle.py` finds no os.environ access"
+          ],
+          "failureExamples": [
+            "own_environment is computed as the Branch's own name (br_feat) instead of stage, so an Assistant Branch run loses stage's Secret References and cannot open the Warehouse",
+            "SERVER is treated like ASSISTANT, which filters a scheduled run's secrets"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "branch-run-parity",
+          "label": "Branch run opens stage's Warehouse and rebuilds only changed Steps",
+          "ruleStatement": "run_on_branch opens STAGE with the branch, holds stage's lock under the stage-branch name, plans with plan_branch_run inside the lock, and passes plan.first_changed to transform and reverse_sync, with no telemetry. 10 = each fact asserted with FakeEnvironmentWarehouse.first_changed / sync_calls; 8 = all but no-telemetry asserted; below 7 = any of them differs.",
+          "passCriteria": [
+            "A Branch test asserts that FakeEnvironmentWarehouse.first_changed equals the plan's first changed index for both transform and reverse_sync",
+            "The failed-to-lock case reports under the Branch Environment's name (stage_branch_name), e.g. `br_feat`, not under `stage`",
+            "run_on_branch passes no telemetry to run_pipeline (a FakeTelemetry passed into the context receives no export call for a Branch run)",
+            "Accepted-Change Records and Clock.now are read inside the lock (FakeLocks events show enter before the marks)",
+            "segment reaches run_pipeline for a Branch run (a Segment.LOADS Branch test runs only the Steps before the first Transform)"
+          ],
+          "failureExamples": [
+            "The ported Branch path reuses run_in_environment's warehouse_unreachable call with environment='stage', so the reported Environment changes from br_feat to stage",
+            "plan_branch_run is called before for_run to 'fail fast', reading stage fingerprints without the lock"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "adapter-process-env",
+          "label": "Process-env swap stays in interface/ and the Server never swaps it",
+          "ruleStatement": "The CLI/MCP adapter's environ_scope is _scoped_environ over _own_env(project, own_environment, {**os.environ, **_dagster_environ(project)}); the Server passes a no-op scope; Dagster and dotenv tests stay in interface/. 10 = the Server's no-op scope is pinned by a test and local e2e is green; 8 = both, but the Server scope is checked only by reading the code; below 7 = the Server swaps os.environ.",
+          "passCriteria": [
+            "_scoped_environ, _dagster_environ and _own_env are still defined in src/adops/interface/run_command.py",
+            "A test_server.py test asserts that os.environ has the same contents before a Server run, during it (inside the patched run_pipeline) and after it",
+            "test_run_command.py still has the dotenv / DAGSTER_HOME env tests and the Assistant env-restore test, and they pass",
+            "`pytest -m e2e tests/e2e -k 'test_server and duckdb'` exits 0 on this phase's tree after `df -h`"
+          ],
+          "failureExamples": [
+            "The Server is given the CLI scope, so two Postgres Run Slots swap the process-wide os.environ under each other; unit tests pass because they run one Pipeline at a time",
+            "The adapter evaluates _own_env once, when it builds RunContext, from a stale os.environ snapshot, so it misses a .env edited between runs"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "orchestrator-built-once",
+          "label": "Orchestrator built once by the adapter, dispatch helpers gone",
+          "ruleStatement": "build_orchestrator is called once per run by the adapter and never inside the lock; _run_project, _run_branch, _run_branch_locked and _filtered are gone from interface/. 10 = grep is clean and the MCP exact seam-order test is updated to the new order and passes; 8 = grep is clean, the seam test relaxed to a membership check; below 7 = old helpers remain.",
+          "passCriteria": [
+            "`grep -nE \"def (_run_project|_run_branch|_run_branch_locked|_filtered)\\b\" src/adops/interface/run_command.py` prints nothing",
+            "`grep -n \"build_orchestrator\" src/adops/application/run_lifecycle.py` prints nothing",
+            "test_mcp_server.py's exact `seams.calls == ...` assertion for a busy Branch run lists build_orchestrator once, in its new position, and passes",
+            "test_backfill_command.py patches the new seam (a run_lifecycle function or RunContext) instead of run_command.run_in_environment / build_orchestrator, and its rewind assertions still pass"
+          ],
+          "failureExamples": [
+            "The seam-order assertion is replaced by `assert 'build_environment_warehouse' in seams.calls`, hiding that build_clock is now called twice",
+            "A Branch run still calls build_orchestrator inside run_on_branch through a leftover import, so the orchestrator is built twice"
+          ],
+          "minScore": 8
+        }
+      ],
+      "healerHint": "If Assistant Branch runs cannot resolve secrets, check that run_once passes 'stage' (not the Branch name) as own_environment and that source.env() is read inside the entered scope."
+    },
+    {
+      "id": "move-run-log-and-telemetry",
+      "order": 3,
+      "name": "Move Run Log and telemetry export into application",
+      "goal": "Move run_project's wrapping steps (telemetry decision: none for Branch, stage/prod only; secret-masked Run Log on success and known failures; reporting its name; exporting result lines; exporter shutdown) into run_lifecycle.run_and_record, called by the CLI and MCP (incl. the assistant-run child); RunContext.run_log may be None, which the Server uses from the next phase.",
+      "rationale": "Each run ends by writing a cleaned Run Log and, on stage/prod, sending result lines as OpenTelemetry logs; today this lives in the CLI module's run_project wrapper. Moving it for the CLI and MCP first keeps this change to one pair of adapters, and makes the 'no Run Log file' rule an explicit RunContext choice the Server can take next.",
+      "filesAffected": [
+        "src/adops/application/run_lifecycle.py",
+        "src/adops/application/ports.py",
+        "src/adops/interface/run_command.py",
+        "src/adops/interface/mcp_server.py",
+        "tests/unit/application/fakes.py",
+        "tests/unit/application/run_lifecycle_fakes.py",
+        "tests/unit/application/test_run_lifecycle_records.py (new)",
+        "tests/unit/interface/test_run_command.py",
+        "tests/unit/interface/test_mcp_server.py",
+        "tests/unit/interface/test_cli.py"
+      ],
+      "changes": [
+        "Extend RunTelemetry in ports.py with export_result_lines(run_id, pipeline, environment, lines, secrets) and shutdown(timeout_seconds) (OtlpRunTelemetry already has both); FakeTelemetry records both with a fail_with option. Add a RunLogWriter Protocol write(environment, pipeline, timestamp, text) -> str | None returning the name only if the file still exists after pruning.",
+        "Add ProjectSource.secret_values() (best effort, empty on read errors) implemented in ProjectFolder over project_secrets.project_secret_values; add a RunLogWriter adapter in run_command.py over build_run_log_writer() resolved at call time.",
+        "Add the fixed per-adapter choices to RunContext (lines and error_lines formatters, run_log: RunLogWriter | None with None for the Server, telemetry_for, telemetry_timeout) and add run_lifecycle.run_and_record(context, pipeline, environment, branch, *, changed, rewind, opener, segment, resume_from, run_log_written) taking only per-run values; telemetry_for is called only when branch is None and environment is in FINGERPRINT_ENVIRONMENTS.",
+        "Keep the order exactly: Run Log on success and on known run errors under the safely named Environment/Pipeline; write and Clock failures suppressed; result lines exported only when run_id is set; exporter shut down after export, and shut down + re-raise on any exception; no decision depends on which adapter called.",
+        "Move run_environment_name into run_lifecycle (PipelineValidationError and ProjectReadError mean 'cannot be named'); mcp_server.py imports it from there.",
+        "Make run_command.run_project a thin adapter passing result_lines/error_lines, the Run Log writer, telemetry_for over build_otel_export (endpoint check stays; stage/prod check moves in), and OTEL_TIMEOUT_SECONDS read at call time; delete _run_and_log, _report_run_log, _log_failure, _write_run_log. Leave run_command.run_in_environment, export_run_lines and _shut_down in place: server._runner/_run_once still use them until move-server-run-onto-use-case.",
+        "Move Run Log tests (~1842-2072) and telemetry tests (~2953-3156) to test_run_lifecycle_records.py with FakeRunLogWriter; add a test that run_log=None writes nothing but still exports lines.",
+        "Retarget test_cli.py build_run_log_writer (~104, 208) and run_project (~224, 248; still asserting lock_timeout==0 and Opener.ASSISTANT), and test_mcp_server.py SEAMS build_run_log_writer/build_clock and run_project (~550). test_server.py is not touched in this phase.",
+        "Run the unit gate with ADOPS_TEST_POSTGRES_DSN set and ruff.",
+        "Check free disk first (df -h), then run the local Docker e2e subset `pytest -m e2e tests/e2e -k 'test_server and duckdb'` and record its pass count in the ledger notes."
+      ],
+      "boundedContext": "Run Lifecycle (Run Log and telemetry)",
+      "layer": "application",
+      "blastRadius": "medium",
+      "inputs": [
+        "run_lifecycle.run_once from move-branch-run-and-dispatch",
+        "src/adops/infrastructure/otel_export.py (export_result_lines, shutdown)",
+        "src/adops/infrastructure/run_log_store.py (write_run_log)",
+        "src/adops/application/secrets.py (redact_secret_values)"
+      ],
+      "expectedResult": "run_lifecycle.run_and_record is the per-Pipeline entry used by CLI run/backfill and MCP run/preview (incl. the assistant-run child), with Run Log writing and telemetry decided inside it; unit gate at 100% line+branch.",
+      "dependsOn": [
+        "move-branch-run-and-dispatch"
+      ],
+      "guardNotes": [
+        "g1: Run Log success/failure/unnamed/write-failure/clock-failure, telemetry none/no-run_id/export-failure/shutdown-on-exception and run_log=None covered by application tests in this phase; export_run_lines/_shut_down stay covered by the untouched test_server.py tests; no pragma",
+        "g2: ruff passes",
+        "g3: RunLogWriter returns a str name, never a Path; run_lifecycle.py imports no opentelemetry or infrastructure; OTLP endpoint/header parsing stays in run_command.build_otel_export",
+        "g11: no new pytest markers",
+        "g7: the local e2e subset 'test_server and duckdb' passes before the phase closes"
+      ],
+      "rubric": [
+        {
+          "id": "run-log-per-adapter",
+          "label": "Run Log written by CLI and MCP only, with the same text and naming",
+          "ruleStatement": "run_and_record writes one secret-masked Run Log for a finished run or a known run error when context.run_log is set, and none when it is None (the Server's choice, wired in the next phase); unexpected errors and Environments/Pipelines that cannot be named safely write none. 10 = every case pinned in tests/unit/application/test_run_lifecycle_records.py with exact text; 8 = all cases tested, one only by count; below 7 = a run_log=None context writes a Run Log or an unexpected error writes one.",
+          "passCriteria": [
+            "With run_log=None, a test asserts that FakeRunLogWriter got no call and FakeTelemetry still received the result lines",
+            "A known run error (one of the adapter-supplied known errors, e.g. WarehouseLocked) writes the error lines; an unexpected RuntimeError writes nothing and is re-raised (today only RUN_ERRORS write a Run Log, and RUN_ERRORS includes the infrastructure JobCompileError, so the tuple must be injected, not imported)",
+            "A Pipeline or Environment name that fails is_plain_name writes no Run Log (today run_command.py `if name is None or not is_plain_name(pipeline)`)",
+            "The written text equals the redacted result_lines joined with newlines; a test puts a ProjectSource.secret_values() value into a Step error and asserts it is absent from the text",
+            "run_log_written receives the name only when RunLogWriter.write returned one (the adapter keeps `written.name if written is not None and written.is_file()`)"
+          ],
+          "failureExamples": [
+            "run_and_record catches Exception instead of the injected known-errors tuple, so an unexpected error now writes a Run Log containing unredacted str(error)",
+            "run_and_record falls back to a default RunLogWriter when context.run_log is None, so a context built with run_log=None still writes .adops/logs/ files"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "telemetry-decision-and-shutdown",
+          "label": "Telemetry only on stage/prod, lines only with a run_id, always shut down",
+          "ruleStatement": "telemetry_for is called only when branch is None and the Environment is in FINGERPRINT_ENVIRONMENTS; result lines are exported only when run_id is set; the exporter shuts down exactly once after export, and on any exception before re-raising; export failures are swallowed. 10 = each rule pinned with FakeTelemetry call logs and fail_with; 8 = all but the shutdown-on-exception count; below 7 = a dev or Branch run builds an exporter, or an exception skips shutdown.",
+          "passCriteria": [
+            "Tests assert that telemetry_for is not called for a dev run or a Branch run, and is called for stage and prod (FINGERPRINT_ENVIRONMENTS = {stage, prod})",
+            "A RunResult with run_id None exports no lines but shuts down once (today `if result.run_id is not None`)",
+            "With FakeTelemetry(fail_with=...) on export_result_lines, the RunResult is unchanged and shutdown is still called once",
+            "An exception from the run calls shutdown once and re-raises the same exception object",
+            "`isinstance(OtlpRunTelemetry.to_endpoint(...), RunTelemetry)` in tests/unit/infrastructure/test_otel_export.py still passes after RunTelemetry gains export_result_lines and shutdown"
+          ],
+          "failureExamples": [
+            "shutdown is called in a finally block and again after export, so a stage run flushes twice and doubles its 5-second timeout",
+            "The stage/prod check stays only in build_otel_export, and run_and_record calls telemetry_for for Branch runs, building an exporter that never exports"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "mcp-and-cli-wiring",
+          "label": "CLI and MCP reach run_and_record with their own choices",
+          "ruleStatement": "run_command.run_project is a thin adapter over run_and_record, and MCP's run and preview (including the assistant-run child) reach it with lock_timeout 0 and Opener.ASSISTANT, reporting the Run Log name. 10 = the MCP background-run status shows the Run Log name and test_cli asserts lock_timeout==0 and Opener.ASSISTANT; 8 = one of these asserted; below 7 = MCP loses its Run Log name.",
+          "passCriteria": [
+            "tests/unit/interface/test_cli.py still asserts that the assistant-run child calls run_project with lock_timeout == 0 and Opener.ASSISTANT, and passes",
+            "test_mcp_server.py's 'writes one Run Log of the CLI output' test passes with the same expected text",
+            "mcp_server.py imports run_environment_name from adops.application.run_lifecycle, and the background-run failure reply still names the Environment",
+            "`pytest -m e2e tests/e2e -k 'test_server and duckdb'` exits 0 on this phase's tree after `df -h`"
+          ],
+          "failureExamples": [
+            "run_environment_name is moved but still catches RUN_ERRORS by importing run_command, an application->interface import that the purity test flags",
+            "The adapter does not pass run_log_written through, so MCP status files report run_log: null for every run"
+          ],
+          "minScore": 8
+        }
+      ],
+      "healerHint": "If a CLI or MCP test regresses, check which RunContext field differs per adapter (run_log, telemetry_for called per run, lock_timeout) instead of adding adapter checks inside run_and_record."
+    },
+    {
+      "id": "move-server-run-onto-use-case",
+      "order": 4,
+      "name": "Move Server runs onto the shared run entry",
+      "goal": "Make server._runner/_run_once run each scheduled Pipeline through run_lifecycle.run_and_record with run_log=None, Opener.SERVER, resume_from and DEFAULT_LOCK_TIMEOUT, building one exporter per run attempt and keeping the Server's error-to-failed-RunResult mapping; then delete run_command.run_in_environment, export_run_lines and _shut_down.",
+      "rationale": "Scheduled Server runs still take their own path: they call the CLI module's run_in_environment and export result lines themselves. Putting the Server on the same use case as the CLI and MCP removes the last lifecycle copy from interface/, while the Server's own choices (no Run Log file, Retry resume, one exporter per attempt) stay explicit RunContext values.",
+      "filesAffected": [
+        "src/adops/interface/server.py",
+        "src/adops/interface/run_command.py",
+        "tests/unit/interface/test_server.py",
+        "tests/unit/interface/test_run_command.py"
+      ],
+      "changes": [
+        "Build the Server's RunContext in server.py: no-op environ_scope, run_log=None, typer.echo notice as today, lock_timeout=DEFAULT_LOCK_TIMEOUT, InOrderOrchestrator, and telemetry_for resolving run_command.build_otel_export at call time so each run attempt (including a Retry) gets its own exporter.",
+        "Make server._runner/_run_once call run_lifecycle.run_and_record(context, pipeline, environment, None, opener=Opener.SERVER, resume_from=...); keep _run_once's mapping of RUN_ERRORS and unexpected errors to a failed first-Step RunResult carrying only the exception type name.",
+        "Delete run_command.run_in_environment, export_run_lines and _shut_down and any helper left only for them; update server.py imports; no compatibility shims.",
+        "Retarget test_server.py: patches of run_command.run_pipeline/build_environment_warehouse/OTEL_TIMEOUT_SECONDS (~252, 282, 283, 732, 1217, 1267) and export_run_lines move to the new seams; keep the check that exported lines equal result_lines(result) (~1231); add a test counting one exporter per run attempt including a Retry; keep the os.environ-unchanged test from move-branch-run-and-dispatch.",
+        "Move the remaining direct run_command.run_in_environment tests in test_run_command.py to run_project or the application tests; keep the Server State Folder notice order test (~3315) passing.",
+        "Run the unit gate with ADOPS_TEST_POSTGRES_DSN set and ruff.",
+        "Check free disk first (df -h), then run the local Docker e2e subset `pytest -m e2e tests/e2e -k 'test_server and duckdb'` and record its pass count in the ledger notes."
+      ],
+      "boundedContext": "Run Lifecycle (Server adapter)",
+      "layer": "interface",
+      "blastRadius": "medium",
+      "inputs": [
+        "run_lifecycle.run_and_record and RunContext from move-run-log-and-telemetry",
+        "src/adops/interface/server.py (_runner, _run_once, ~182-219)",
+        "src/adops/infrastructure/warehouse_lock.py (DEFAULT_LOCK_TIMEOUT)",
+        "tests/unit/interface/test_server.py"
+      ],
+      "expectedResult": "server._runner/_run_once run every scheduled Pipeline through run_lifecycle.run_and_record with run_log=None, and run_command.run_in_environment, export_run_lines and _shut_down are gone; unit gate at 100% line+branch.",
+      "dependsOn": [
+        "move-run-log-and-telemetry"
+      ],
+      "guardNotes": [
+        "g1: the Server error mapping (known and unexpected errors), per-attempt exporter and run_log=None path each covered by test_server.py tests in this phase; deleted run_command functions leave no uncovered branch; no pragma",
+        "g2: ruff passes, imports sorted",
+        "g7: ProjectEnvironmentWarehouse.for_run keeps calling module-global warehouse_lock and cli.app is untouched, so LOCK_PROBE still works; after `df -h`, the local e2e subset 'test_server and duckdb' passes before the phase closes",
+        "g11: no new pytest markers"
+      ],
+      "rubric": [
+        {
+          "id": "server-telemetry-per-retry",
+          "label": "Server keeps one exporter per retry and its failure mapping",
+          "ruleStatement": "server._runner/_run_once call run_and_record with run_log=None, Opener.SERVER, resume_from and DEFAULT_LOCK_TIMEOUT, build one exporter per run call, and still map a known or unknown error to a failed first-Step RunResult. 10 = both the exporter-count test and the mapping test exist; 8 = mapping tested, exporter count checked by reading the code; below 7 = one exporter is shared across retries.",
+          "passCriteria": [
+            "A test_server.py test with a patched OtlpRunTelemetry.to_endpoint counts one exporter per run attempt, including a Retry",
+            "test_server.py still asserts that the exported lines equal result_lines(result) for a stage Server run",
+            "An unexpected error inside a Server run gives a RunResult whose first Step failed with only the exception type name",
+            "`grep -nE \"export_run_lines|_run_and_log|_write_run_log|_log_failure|_shut_down|def run_in_environment\" src/adops/interface/*.py` prints nothing"
+          ],
+          "failureExamples": [
+            "telemetry_for is resolved once when the Server builds its RunContext, so every retry reuses an exporter that was already shut down and exports nothing",
+            "_run_once's error mapping is removed because run_and_record 'handles errors', so a Server run with a missing Pipeline file crashes the Dagster op"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "server-choices-preserved",
+          "label": "Server runs write no Run Log, keep resume and leave os.environ alone",
+          "ruleStatement": "A scheduled Server run goes through run_and_record with run_log=None, Opener.SERVER, resume_from and DEFAULT_LOCK_TIMEOUT, writes no Run Log file, never swaps os.environ and still prints the State Folder notice before the first Step. 10 = each fact pinned by a test_server.py or test_run_command.py test; 8 = all but one pinned, that one checked by reading server.py; below 7 = the Server writes a Run Log or loses resume_from.",
+          "passCriteria": [
+            "A test_server.py test runs a Pipeline through the Server path and asserts no file exists under the project's .adops/logs/ afterwards",
+            "A Retry test asserts that resume_from reaches the patched adops.application.run_lifecycle.run_pipeline and that the opener is Opener.SERVER",
+            "The test asserting os.environ is unchanged before, during and after a Server run still passes",
+            "The Server State Folder notice order test (~3315) still passes, and FakeLocks.timeouts for a Server run equals [DEFAULT_LOCK_TIMEOUT]"
+          ],
+          "failureExamples": [
+            "The Server reuses the CLI's RunContext builder, so scheduled runs start writing .adops/logs/ files and swap the process-wide os.environ under concurrent Run Slots",
+            "resume_from is dropped when the Server switches to run_and_record, so a Retry reruns from the first Step; the retry test only checks the final status"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "server-path-proven-locally",
+          "label": "Old Server helpers gone and the real Server path proven",
+          "ruleStatement": "run_command.py keeps no run_in_environment, export_run_lines or _shut_down, server.py imports none of them, and the local Docker subset passes on this phase's tree. 10 = grep clean and the e2e subset passes first time; 8 = grep clean and e2e passes after one rerun of a known unrelated flake; below 7 = e2e not run or failing, or a shim remains.",
+          "passCriteria": [
+            "`grep -nE \"def (run_in_environment|export_run_lines|_shut_down)\\b\" src/adops/interface/run_command.py` prints nothing",
+            "`grep -nE \"run_in_environment|export_run_lines\" src/adops/interface/server.py` prints nothing",
+            "After `df -h` shows enough free disk, `pytest -m e2e tests/e2e -k 'test_server and duckdb'` exits 0 on this phase's working tree"
+          ],
+          "failureExamples": [
+            "`run_in_environment = ...` is kept in run_command.py as an alias 'for the backfill tests', the shim the plan forbids",
+            "The e2e subset is skipped because Docker was down, leaving the real scheduled-run path unproven"
+          ],
+          "minScore": 8
+        }
+      ],
+      "healerHint": "If retries export nothing, telemetry_for was resolved once when the Server built its RunContext; resolve run_command.build_otel_export inside telemetry_for so each attempt builds its own exporter."
+    },
+    {
+      "id": "move-run-all-and-prove-in-ci",
+      "order": 5,
+      "name": "Move run --all ordering and marker save",
+      "goal": "Move run --all ordering (Pipeline Dependency order, cycles split into loads-then-builds Segments, each part its own locked run, stop at first failure) into application/run_all.py and the Settings Marker save after a fully passed changed deploy into run_lifecycle; the CLI run command keeps only argument checks, printing and exit codes. Push and record both CI e2e jobs green.",
+      "rationale": "adops run --all decides which Pipeline runs first and stops at the first failure; a changed-only deploy then saves a fingerprint of the Environment's settings so the next deploy can skip unchanged work. Both still live in the CLI module; moving them finishes the refactor, and the end-to-end CI jobs show the real CLI and Server behave the same.",
+      "filesAffected": [
+        "src/adops/application/run_all.py (new)",
+        "src/adops/application/run_lifecycle.py",
+        "src/adops/application/ports.py",
+        "src/adops/interface/run_command.py",
+        "tests/unit/application/test_run_all.py (new)",
+        "tests/unit/interface/test_run_command.py",
+        "docs/roadmaps/agentic-dataops/horizons/ (CI evidence note)"
+      ],
+      "changes": [
+        "Add ProjectSource.pipeline_stems() (pipelines/*.yaml stems in name order) implemented in ProjectFolder over pipeline_files; Pipeline parse errors re-raised as PipelineValidationError with the same 'pipelines/<x>.yaml: <problem>' prefix so the CLI prints the same lines fail() does today.",
+        "Add application/run_all.py: run_all(source, files: ProjectFiles, run_one: (stem, Segment) -> RunResult, report: RunResult -> None) -> bool; loads every Pipeline, computes dbt_source_reads per dbt project, walks run_all_order groups, runs LOADS for every cycle member whose first_transform_index != 0 then BUILDS for every member, reports each result, stops at the first failure. Never used by the Server.",
+        "Move save_settings_marker into run_lifecycle.save_settings_marker(source, open_warehouse, environment, lock_timeout): opens for_repair with Opener.PERSON, saves settings_marker(settings, environment). CLI keeps _save_settings_marker_or_fail's message mapping and saves only after every Pipeline passed.",
+        "Make run_command.run() call run_all with run_one bound to run_project and report printing result_output, raising typer.Exit(1) on False. Keep 'No Pipelines in pipelines/', the --all/--branch/--changed refusals and warn_about_pin in the CLI. Delete _pipelines_by_stem, _load_pipeline_file, _dbt_reads, _run_group.",
+        "Move ordering/cycle-split tests (~1402-1618, incl. one-exporter-per-Pipeline ~3057) and marker-save tests (~2694-2709) to test_run_all.py and the run_lifecycle tests; rewrite the run_project_calls fixture (~1310-1340) as a run_one fake. Interface keeps refusal/help tests (~2376-2437) and one wiring test per CLI path.",
+        "Run the unit gate with ADOPS_TEST_POSTGRES_DSN set and ruff; confirm run_command.py now holds only presentation, adapters, refusals, process env and the shared reader helpers.",
+        "Commit on main with the attribution line and push; confirm both e2e matrix jobs ('test_demo_sync or (test_server and duckdb)', 'test_server and postgres') plus unit, connector and wheel-template jobs pass on the pushed commit; record the run id and job results in the horizon's evidence note. If only the known killed-CLI-backfill Postgres flake fails, rerun once and record both runs."
+      ],
+      "boundedContext": "Run Lifecycle (run --all ordering and deploy marker)",
+      "layer": "application",
+      "blastRadius": "medium",
+      "inputs": [
+        "run_lifecycle.run_and_record (CLI, MCP and Server on it after move-server-run-onto-use-case)",
+        "src/adops/domain/pipeline_dependency.py (run_all_order, first_transform_index, dbt_source_reads, Segment)",
+        "src/adops/domain/deploy_rerun.py (settings_marker)",
+        ".github/workflows/ci.yml e2e matrix"
+      ],
+      "expectedResult": "application/run_all.py runs adops run --all: Pipeline Dependency order, loads-then-builds cycle split, stop at first failure, and the all-passed result that gates the Settings Marker save hand-off.",
+      "dependsOn": [
+        "move-server-run-onto-use-case"
+      ],
+      "guardNotes": [
+        "g1: ordering, cycle split, stop-at-first-failure, marker save success/failure each covered in application tests; no pragma",
+        "g2: ruff passes",
+        "g3: run_all.py is a flat application/*.py file importing only domain, application and allowed stdlib",
+        "g5: evidence note holds only the CI run id and job names (no hostnames, IPs, account ids, .env values) so the pre-commit Identifier Guard passes",
+        "g6: same content passes the CI Identifier Guard step",
+        "g7: cli.app and adops.infrastructure.environment_warehouse.warehouse_lock keep their names; both e2e matrix jobs must be green on the pushed commit",
+        "g8: no template files touched",
+        "g9: connector jobs must stay green on the pushed commit",
+        "g10: pages.yml runs on the push; site/ unchanged",
+        "g11: no new pytest markers"
+      ],
+      "rubric": [
+        {
+          "id": "order-and-cycle-split",
+          "label": "run --all order, cycle split and stop-at-first-failure unchanged",
+          "ruleStatement": "application/run_all.run_all walks the run_all_order groups; a cycle group runs Segment.LOADS for each member whose first_transform_index != 0, then Segment.BUILDS for every member; it stops at the first failed result and returns False. 10 = each rule asserted with a run_one fake's exact call list; 8 = rules asserted but the LOADS skip for a member that starts with a Transform is untested; below 7 = order or split differs.",
+          "passCriteria": [
+            "tests/unit/application/test_run_all.py asserts the exact list of (stem, Segment) calls for a project without cycles, and for a two-member cycle where one member starts with a Transform (no LOADS call for it)",
+            "After a failing result, run_one is not called again and run_all returns False; report received every result up to and including the failure",
+            "One Pipeline gets one telemetry exporter per run part (the old ~3057 one-exporter-per-Pipeline test still passes in its new home)",
+            "`grep -nE \"def (_pipelines_by_stem|_load_pipeline_file|_dbt_reads|_run_group)\" src/adops/interface/run_command.py` prints nothing"
+          ],
+          "failureExamples": [
+            "LOADS runs for every cycle member, including one whose first Step is a Transform (first_transform_index == 0), so that member runs its Transform twice",
+            "run_all goes on to the next group after a failure because it checks result.succeeded only inside a group"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "marker-save-after-full-pass",
+          "label": "Settings Marker saved only after every Pipeline passed",
+          "ruleStatement": "run_lifecycle.save_settings_marker opens for_repair as Opener.PERSON with the given lock_timeout and saves settings_marker(settings, environment); the CLI calls it only for --changed with --env, after every Pipeline passed, and keeps its message mapping. 10 = success, failure mapping and not-saved-after-failure all tested; 8 = two of the three; below 7 = a marker is saved after a failed run.",
+          "passCriteria": [
+            "An application test asserts that FakeDeployStateStore holds the marker after the save and that FakeLocks recorded the passed lock_timeout",
+            "A CLI test where one Pipeline fails asserts that no marker was saved (the FakeDeployStateStore marker is unchanged)",
+            "A store error prints `Settings Marker not saved in <env>: deploy state store: <ExceptionType>; the next deploy reruns every Pipeline in full` and exits 1 (text unchanged from run_command.py)"
+          ],
+          "failureExamples": [
+            "save_settings_marker is called inside run_all after the loop whatever its return value, so a failed deploy records the marker and the next deploy skips the failed Pipeline",
+            "The moved function opens with the run's Opener instead of Opener.PERSON"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "cli-output-parity",
+          "label": "Same messages, refusals and exit codes from adops run",
+          "ruleStatement": "With run_all in application/, `adops run` prints the same lines and exit codes for an empty project, a broken Pipeline file and --changed misuse. 10 = CliRunner tests pin each text and exit code; 8 = texts pinned, one exit code only implied; below 7 = a traceback or changed text.",
+          "passCriteria": [
+            "An empty pipelines/ folder prints `No Pipelines in pipelines/` to stderr and exits 1",
+            "A broken pipelines/x.yaml under --all prints `pipelines/x.yaml: <problem>` lines to stderr and exits 1, and the output contains no `Traceback`",
+            "The --changed refusals (with --branch, with a Pipeline name, without --all, without --env, with --env dev) still raise typer.BadParameter with the `use \\`adops run --all --changed --env stage\\` or \\`--env prod\\`` hint",
+            "run_command.py no longer imports run_all_order, first_transform_index or dbt_source_reads"
+          ],
+          "failureExamples": [
+            "ProjectFolder raises PipelineValidationError for a broken file but run() calls run_all outside any except, so the user gets a Python traceback instead of the prefixed problem lines",
+            "The file prefix is lost because the parse error is re-raised with error.problems unchanged"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "ci-green-on-pushed-commit",
+          "label": "Both e2e matrix jobs green on the pushed commit",
+          "ruleStatement": "The pushed commit's CI run shows the unit, connector, wheel-template and both e2e matrix jobs successful, and the evidence note names that run. 10 = the first run is green; 8 = green after one recorded rerun of only the known killed-CLI-backfill Postgres flake; below 7 = any job red, or the run is for another commit.",
+          "passCriteria": [
+            "`gh run view <run id> --json headSha,jobs` shows headSha equal to `git rev-parse origin/main` at verification time, and conclusion success for the jobs 'test_demo_sync or (test_server and duckdb)' and 'test_server and postgres'",
+            "The same run shows the unit, connector-mysql, connector-mssql and wheel-template jobs successful",
+            "The evidence note under docs/roadmaps/agentic-dataops/horizons/ contains that run id, and `python scripts/identifier_guard.py` (the Identifier Guard) passes on it",
+            "If a rerun was needed, both runs' ids are in the note, and the only failing test in the failed run is the killed-CLI backfill on Postgres"
+          ],
+          "failureExamples": [
+            "The recorded run id belongs to the previous commit because the push was rejected and the developer copied the latest run from the Actions page",
+            "A Postgres e2e failure in a different test is rerun and labelled 'the known flake'"
+          ],
+          "minScore": 8
+        }
+      ],
+      "healerHint": "If `adops run --all` prints a traceback for a bad Pipeline file, wrap the run_all call in run() with the same RUN_ERRORS -> fail(*error_lines(error)) mapping that run_one uses."
+    }
+  ],
+  "successCriteria": [
+    "(1) One application use case owns the run sequence; CLI run/run --all/backfill, Server run_in_environment/_run_once and MCP run/preview (incl. the hidden assistant-run child) all reach run_pipeline through it, and no adapter duplicates any lifecycle step. (2) interface/ keeps only argument reading, printing (typer.echo, result_lines/result_output formatting), the os.environ swap (_scoped_environ) and Dagster process env setup, adapter-specific refusals (MCP dev/Branch-only refusal, MCP busy-on-first-try vs CLI 30-min lock wait, --changed misuse refusal), and wiring real infrastructure into ports; run_command.py shrinks accordingly. (3) Every file/IO touch of the use case (Run Log writer, State Folder stamp/move-aside, Settings Marker, Deploy State, Load Records, telemetry, project file reads, Clock) goes through application/ ports; guards g3 and g4 pass; no new pragma: no cover. (4) Observable behaviour unchanged: same result lines, exit codes, Run Log text/naming; Run Logs only for CLI and MCP runs (scheduled Server runs write none but still export result lines as OTel logs on stage/prod); Load Records and telemetry only stage/prod; uuid4 run id per run; per-Pipeline lock scope and Postgres Warehouse-wide + Pipeline Lock identity; fingerprints forgotten from the failing Step on; Server Retry resume semantics; run --all dependency order and cycle split, Server not ordered; backfill rewind and is_backfill only on the rewound table; Assistant-only secret filter and External Access off. (5) Unit gate at 100% line+branch with ADOPS_TEST_POSTGRES_DSN set; ruff passes; lifecycle tests move to application-level tests on tests/unit/application/fakes.py, interface tests only check adapter wiring. (6) Both CI e2e matrix jobs green on the pushed commit. No local Server run, AWS trial or release.",
+    "Move changed-deploy planning into application: src/adops/application/run_lifecycle.py holds the changed-deploy planning and first-Step failure reports, used by run_command.run_in_environment, with the unit gate at 100% line+branch.",
+    "Move the single-Environment run into application: run_lifecycle.run_in_environment runs a Pipeline in a named Environment through injected ProjectSource, Warehouse opener, Clock, Orchestrator, notice and lock timeout, with run_command.run_in_environment a thin adapter over it; unit gate at 100% line+branch.",
+    "Move Branch runs and run dispatch into application: run_lifecycle.run_once chooses between a Branch run and a named-Environment run inside an injected environ scope, and run_command._run_project and _run_branch* are gone; unit gate at 100% line+branch.",
+    "Move Run Log and telemetry export into application: run_lifecycle.run_and_record is the per-Pipeline entry used by CLI run/backfill and MCP run/preview (incl. the assistant-run child), with Run Log writing and telemetry decided inside it; unit gate at 100% line+branch.",
+    "Move Server runs onto the shared run entry: server._runner/_run_once run every scheduled Pipeline through run_lifecycle.run_and_record with run_log=None, and run_command.run_in_environment, export_run_lines and _shut_down are gone; unit gate at 100% line+branch.",
+    "Move run --all ordering and marker save: application/run_all.py runs adops run --all: Pipeline Dependency order, loads-then-builds cycle split, stop at first failure, and the all-passed result that gates the Settings Marker save hand-off."
+  ],
+  "deferred": [
+    "Merging the five adops-schema stores (candidate 4): excluded by the task; stores stay separate per h18/h21.",
+    "The os.environ swap, Dagster process env setup and Run Liveness Lock wiring: stay in interface (h9/h30/h26, h1, g3).",
+    "Printing/presentation (typer.echo, result_lines/result_output/_preview_lines): stays in interface by the user's scope answer.",
+    "Adapter-specific refusals (MCP stage/prod refusal, --changed misuse, invalid --env/Pipeline names): stay in adapters (h9).",
+    "Any behaviour change (new timeouts, DuckDB lock->busy on snapshot reads, Server run --all ordering, Server Run Logs): behaviour-preserving refactor.",
+    "A port for the five non-Warehouse factories and moving WarehouseSchemas/LocalBranchState out of the Environment Warehouse: YAGNI per h34.",
+    "Local Server run, AWS trial, PyPI release: user's quality bar.",
+    "Fixing the open e2e flake blocker: separate.",
+    "Refactoring other interface commands (drop-branch, freshness, accept-schema, check-connection, read-logs) beyond import updates.",
+    "Moving the shared reader helpers (read_settings, project_env, read_project_files, pipeline_files, load_project_records, ProjectFileError, fail, RUN_ERRORS, error_lines, *_DIR) out of run_command.py into their own interface module: not needed by any phase (YAGNI)",
+    "A port for the non-Warehouse factories and moving WarehouseSchemas/LocalBranchState out of the Environment Warehouse: YAGNI, as in horizon 34",
+    "Ordering Server runs like run --all, Run Logs for Server runs, DuckDB busy-instead-of-wait for snapshot reads: behaviour changes",
+    "Fixing the open killed-CLI-backfill Postgres e2e flake: separate blocker; last phase only reruns once and records it",
+    "Local Server run, AWS trial and PyPI release: outside the user's done bar",
+    "Refactoring other interface commands beyond import or patch-target updates"
+  ],
+  "revision": 0
+}

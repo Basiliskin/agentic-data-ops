@@ -1,0 +1,197 @@
+from fakes import (
+    ENV,
+    SETTINGS,
+    WAREHOUSE_PASSWORD,
+    FakeDeployStateStore,
+    FakeEnvironmentWarehouse,
+    FakeFingerprintStore,
+    FakeLocks,
+    FakeProjectFiles,
+)
+from run_lifecycle_fakes import FakeProjectSource, WarehouseOpener
+
+from adops.application.environment_warehouse import Opener
+from adops.application.ports import StepReport, StepStatus
+from adops.application.run_lifecycle import (
+    deploy_state_unreadable,
+    plan_deploy_run,
+    save_settings_marker,
+    warehouse_unreachable,
+)
+from adops.application.run_pipeline import (
+    StepFingerprinting,
+    WarehouseUnreachableError,
+    current_fingerprints,
+)
+from adops.domain.accepted_change_record import AcceptedChangeRecord
+from adops.domain.deploy_rerun import DeployState, settings_marker
+from adops.domain.loader import load_pipeline, load_project_settings
+
+PROD = "prod"
+
+SCHEDULED_PIPELINE = """
+name: shop
+schedule: daily at 06:00
+steps:
+  - name: customers
+    source: shop
+    tables:
+      - name: customers
+        mode: full_refresh
+        primary_key: id
+  - {name: build, type: transform, project: dbt}
+  - type: reverse_sync
+    name: push_stats
+    model: customer_stats
+    target: crm
+    target_table: customer_stats
+    key: customer_id
+    mapping:
+      order_count: orders
+"""
+
+UNSCHEDULED_PIPELINE = SCHEDULED_PIPELINE.replace("schedule: daily at 06:00\n", "")
+
+PROD_MARKER = settings_marker(load_project_settings(SETTINGS), PROD)
+DEPLOYED = DeployState(PROD_MARKER)
+
+
+def dbt_files(model: bytes = b"select 1") -> FakeProjectFiles:
+    return FakeProjectFiles({"dbt": {"models/customer_stats.sql": model}})
+
+
+def deployed_fingerprints(pipeline_text: str = SCHEDULED_PIPELINE) -> FakeFingerprintStore:
+    steps = load_pipeline(pipeline_text).steps
+    return FakeFingerprintStore({"shop": dict(current_fingerprints(steps, dbt_files()))})
+
+
+def plan(
+    *,
+    files: FakeProjectFiles | None = None,
+    saved: FakeFingerprintStore | None = None,
+    state: DeployState = DEPLOYED,
+    records: tuple[AcceptedChangeRecord, ...] = (),
+    pipeline_text: str = SCHEDULED_PIPELINE,
+    store: FakeDeployStateStore | None = None,
+) -> int | None:
+    fingerprints = deployed_fingerprints(pipeline_text) if saved is None else saved
+    fingerprinting = StepFingerprinting(fingerprints, files or dbt_files())
+    deploy = plan_deploy_run(
+        store or FakeDeployStateStore(state),
+        state,
+        fingerprints.load("shop"),
+        SETTINGS,
+        pipeline_text,
+        PROD,
+        fingerprinting,
+        records,
+    )
+    return deploy.start_index
+
+
+def record(record_id: str, pipeline: str = "shop") -> AcceptedChangeRecord:
+    return AcceptedChangeRecord(record_id, pipeline, "orders", ())
+
+
+def test_a_deploy_with_nothing_saved_yet_starts_at_the_first_step():
+    assert plan(saved=FakeFingerprintStore()) == 0
+
+
+def test_an_unscheduled_pipeline_always_reruns_in_full():
+    assert plan(pipeline_text=UNSCHEDULED_PIPELINE) == 0
+
+
+def test_an_unchanged_deploy_starts_nowhere():
+    assert plan() is None
+
+
+def test_a_changed_model_starts_at_its_transform():
+    files = dbt_files(model=b"select 2")
+
+    assert plan(files=files) == 1
+    assert files.reads == ["dbt"]
+
+
+def test_a_changed_settings_marker_reruns_in_full():
+    assert plan(state=DeployState("marker-from-old-settings")) == 0
+
+
+def test_an_unseen_record_of_this_pipeline_reruns_it_in_full():
+    assert plan(records=(record("shop_rec"),)) == 0
+
+
+def test_another_pipelines_record_and_a_seen_record_do_not_force_a_rerun():
+    state = DeployState(PROD_MARKER, frozenset({"seen_rec"}))
+    records = (record("other_rec", pipeline="billing"), record("seen_rec"))
+
+    assert plan(state=state, records=records) is None
+
+
+def test_the_deploy_run_saves_to_the_store_it_was_planned_from():
+    store = FakeDeployStateStore(DeployState(PROD_MARKER))
+    fingerprints = deployed_fingerprints()
+
+    deploy = plan_deploy_run(
+        store,
+        store.load(),
+        fingerprints.load("shop"),
+        SETTINGS,
+        SCHEDULED_PIPELINE,
+        PROD,
+        StepFingerprinting(fingerprints, dbt_files()),
+        (),
+    )
+
+    assert deploy.store is store
+
+
+def test_an_unreadable_deploy_state_fails_the_first_step_naming_only_the_error_type():
+    error = RuntimeError(f"postgresql://adops:{WAREHOUSE_PASSWORD}@warehouse/w")
+
+    result = deploy_state_unreadable(SCHEDULED_PIPELINE, PROD, error)
+
+    assert result.pipeline == "shop"
+    assert result.environment == PROD
+    assert result.steps == (
+        StepReport(
+            "customers",
+            StepStatus.FAILED,
+            error="Step customers: deploy state store: RuntimeError",
+            retryable=False,
+        ),
+        StepReport("build", StepStatus.SKIPPED),
+        StepReport("push_stats", StepStatus.SKIPPED),
+    )
+    assert all(WAREHOUSE_PASSWORD not in str(step) for step in result.steps)
+
+
+def test_an_unreachable_warehouse_fails_the_first_step_retryably_and_skips_the_rest():
+    result = warehouse_unreachable(SCHEDULED_PIPELINE, "stage")
+
+    assert result.pipeline == "shop"
+    assert result.environment == "stage"
+    assert result.steps == (
+        StepReport(
+            "customers",
+            StepStatus.FAILED,
+            error=str(WarehouseUnreachableError("shop", "customers")),
+            retryable=True,
+        ),
+        StepReport("build", StepStatus.SKIPPED),
+        StepReport("push_stats", StepStatus.SKIPPED),
+    )
+
+
+def test_the_settings_marker_is_saved_in_a_person_repair_opening_waiting_as_long_as_asked():
+    store = FakeDeployStateStore()
+    locks = FakeLocks()
+    opener = WarehouseOpener(FakeEnvironmentWarehouse(PROD, deploy_state=store, locks=locks))
+
+    save_settings_marker(FakeProjectSource(), opener, PROD, 42.0)
+
+    assert store.marker_saves == [PROD_MARKER]
+    assert store.state == DeployState(PROD_MARKER)
+    assert opener.openings == [(PROD, None, Opener.PERSON, ENV)]
+    assert locks.timeouts == [42.0]
+    assert locks.pipelines == [None]
+    assert [event for event, *_ in locks.events] == ["enter", "exit"]

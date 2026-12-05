@@ -13,6 +13,7 @@ from fakes import (
 )
 from typer.testing import CliRunner
 
+from adops.application import run_lifecycle
 from adops.application.environment_warehouse import Opener, SyncRewind
 from adops.application.ports import (
     RunResult,
@@ -93,12 +94,12 @@ def invoke(project: Path, *args: str):
 def run_calls(monkeypatch):
     calls: list[dict[str, object]] = []
 
-    def run_in_environment(project, pipeline, environment, orchestrator, **options):
+    def run_in_environment(context, pipeline, environment, **options):
         calls.append({"pipeline": pipeline, "environment": environment, **options})
+        calls[-1]["lock_timeout"] = context.lock_timeout
         return RunResult(pipeline, environment, (StepReport("sync_shop", StepStatus.PASSED),))
 
-    monkeypatch.setattr(run_command, "run_in_environment", run_in_environment)
-    monkeypatch.setattr(run_command, "build_orchestrator", lambda _: InOrderOrchestrator())
+    monkeypatch.setattr(run_lifecycle, "run_in_environment", run_in_environment)
     return calls
 
 
@@ -214,6 +215,7 @@ def test_backfill_runs_the_whole_pipeline_through_the_normal_run_path(project, r
         "lock_timeout": DEFAULT_LOCK_TIMEOUT,
         "changed": False,
         "telemetry": None,
+        "resume_from": None,
         "rewind": SyncRewind("orders", datetime(2026, 3, 1, tzinfo=UTC)),
         "opener": Opener.PERSON,
         "segment": Segment.WHOLE,
@@ -223,11 +225,10 @@ def test_backfill_runs_the_whole_pipeline_through_the_normal_run_path(project, r
 
 
 def test_a_failed_backfill_exits_non_zero(project, monkeypatch):
-    def failed(project, pipeline, environment, orchestrator, **options):
+    def failed(context, pipeline, environment, **options):
         return RunResult(pipeline, environment, (StepReport("sync_shop", StepStatus.FAILED),))
 
-    monkeypatch.setattr(run_command, "run_in_environment", failed)
-    monkeypatch.setattr(run_command, "build_orchestrator", lambda _: InOrderOrchestrator())
+    monkeypatch.setattr(run_lifecycle, "run_in_environment", failed)
 
     result = invoke(project, "shop_sync", "orders", "--from", "2026-03-01")
 

@@ -380,4 +380,3 @@ def test_adops_yaml_stays_readable_while_it_is_not_writable():
     assert allowed_project_path("adops.yaml") == "adops.yaml"
     with pytest.raises(AssistantRefusal):
         allowed_project_path("adops.yaml", write=True)
-

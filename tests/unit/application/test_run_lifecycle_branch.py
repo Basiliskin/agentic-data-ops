@@ -1,0 +1,446 @@
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+
+import pytest
+from fakes import (
+    CRM_TARGET,
+    ENV,
+    SETTINGS,
+    STAGE_WAREHOUSE_PASSWORD,
+    TARGET_PASSWORD,
+    FakeEnvironmentWarehouse,
+    FakeFingerprintStore,
+    FakeLoadHistory,
+    FakeLocks,
+    FakeProjectFiles,
+    FakeTelemetry,
+    FixedClock,
+)
+from run_lifecycle_fakes import EnvironScopes, FakeProjectSource, NoticeRecorder, run_context
+
+from adops.application import run_lifecycle
+from adops.application.environment_warehouse import Opener, SyncRewind
+from adops.application.ports import RunResult, StepStatus, WarehouseLocked, WarehouseUnreachable
+from adops.application.run_lifecycle import run_on_branch, run_once
+from adops.application.run_pipeline import (
+    InOrderOrchestrator,
+    RunPlan,
+    Segment,
+    Sync,
+    current_fingerprints,
+)
+from adops.domain.errors import PipelineValidationError
+from adops.domain.loader import load_pipeline
+
+STAGE_BLOCK = f"""  stage:
+    warehouse:
+      type: postgres
+      host: warehouse-stage.internal
+      port: 5432
+      database: warehouse_stage
+      user: adops
+      password_env: STAGE_WAREHOUSE_PASSWORD
+    sources:
+      shop:
+        type: postgres
+        host: localhost
+        port: 5432
+        database: shop
+        user: shop
+        password_env: SHOP_DB_PASSWORD
+    targets:{CRM_TARGET}"""
+BRANCH_SETTINGS = SETTINGS.replace("  prod:\n", STAGE_BLOCK + "  prod:\n")
+PROD_SECRET = "s3cr3t-prod-only-sentinel"
+BRANCH_ENV = {
+    **ENV,
+    "STAGE_WAREHOUSE_PASSWORD": STAGE_WAREHOUSE_PASSWORD,
+    "CRM_TARGET_PASSWORD": TARGET_PASSWORD,
+    "PROD_WAREHOUSE_PASSWORD": PROD_SECRET,
+}
+BRANCH_PIPELINE = """
+name: shop
+steps:
+  - name: customers
+    source: shop
+    tables:
+      - {name: customers, mode: full_refresh, primary_key: id}
+  - {name: build, type: transform, project: dbt}
+  - type: reverse_sync
+    name: push_stats
+    model: customer_stats
+    target: crm
+    target_table: customer_stats
+    key: customer_id
+    mapping:
+      order_count: orders
+"""
+BRANCH = "br_feat"
+DBT_FILES = {
+    "models/sources.yml": b"schema: \"{{ var('adops_raw_schema_shop', 'raw_shop') }}\"",
+    "models/customer_stats.sql": b"select 1",
+}
+
+
+def stage_fingerprints(**changed: str) -> FakeFingerprintStore:
+    """stage's saved Step Fingerprints for BRANCH_PIPELINE, with `changed` Steps edited since."""
+    steps = load_pipeline(BRANCH_PIPELINE).steps
+    current = dict(current_fingerprints(steps, FakeProjectFiles({"dbt": DBT_FILES})))
+    return FakeFingerprintStore({"shop": {**current, **changed}})
+
+
+@dataclass
+class MarkingSource(FakeProjectSource):
+    """Marks each read of the Project's variables in `locks.events`."""
+
+    def env(self) -> dict[str, str]:
+        assert self.locks is not None
+        self.locks.mark("env")
+        return super().env()
+
+
+@dataclass
+class MarkingClock(FixedClock):
+    locks: FakeLocks = field(default_factory=FakeLocks)
+
+    def now(self):
+        self.locks.mark("clock")
+        return super().now()
+
+
+@dataclass
+class CountingOrchestrator:
+    plans: list[RunPlan] = field(default_factory=list)
+
+    def execute(self, plan: RunPlan, sync: Sync) -> RunResult:
+        self.plans.append(plan)
+        return InOrderOrchestrator().execute(plan, sync)
+
+
+@dataclass
+class FailingOrchestrator:
+    def execute(self, plan: RunPlan, sync: Sync) -> RunResult:
+        raise RuntimeError("the Steps broke")
+
+
+@pytest.fixture
+def locks() -> FakeLocks:
+    return FakeLocks()
+
+
+def branch_warehouse(
+    locks: FakeLocks, fingerprints: FakeFingerprintStore | None = None
+) -> FakeEnvironmentWarehouse:
+    return FakeEnvironmentWarehouse(
+        environment=BRANCH,
+        lock_environment="stage",
+        locks=locks,
+        files=FakeProjectFiles({"dbt": DBT_FILES}),
+        fingerprints=fingerprints or FakeFingerprintStore(),
+    )
+
+
+def branch_source(locks: FakeLocks | None = None) -> FakeProjectSource:
+    return MarkingSource(
+        settings=BRANCH_SETTINGS,
+        pipelines={"shop": BRANCH_PIPELINE},
+        variables=dict(BRANCH_ENV),
+        locks=locks or FakeLocks(),
+    )
+
+
+def source_for(branch: str | None, locks: FakeLocks) -> FakeProjectSource:
+    if branch is None:
+        return MarkingSource(settings=BRANCH_SETTINGS, locks=locks)
+    return branch_source(locks)
+
+
+def statuses(result: RunResult) -> list[tuple[str, StepStatus]]:
+    return [(step.name, step.status) for step in result.steps]
+
+
+# Dispatch: which run, inside which environ scope
+
+
+@pytest.mark.parametrize(
+    ("opener", "branch", "own_environment"),
+    [
+        (Opener.PERSON, None, None),
+        (Opener.PERSON, "feat", None),
+        (Opener.SERVER, None, None),
+        (Opener.ASSISTANT, None, "dev"),
+        (Opener.ASSISTANT, "feat", "stage"),
+    ],
+)
+def test_the_environ_scope_gets_the_environment_whose_secrets_the_run_may_see(
+    locks, opener, branch, own_environment
+):
+    scopes = EnvironScopes()
+    warehouse = branch_warehouse(locks) if branch else FakeEnvironmentWarehouse(locks=locks)
+    source = branch_source() if branch else FakeProjectSource(settings=BRANCH_SETTINGS)
+    context = run_context(warehouse, source=source, environ_scope=scopes)
+
+    result = run_once(context, "shop", "dev", branch, opener=opener)
+
+    assert result.succeeded
+    assert scopes.own_environments == [own_environment]
+
+
+@pytest.mark.parametrize("branch", [None, "feat"])
+def test_the_scope_is_entered_before_the_project_variables_are_read_and_left_after(locks, branch):
+    warehouse = branch_warehouse(locks) if branch else FakeEnvironmentWarehouse(locks=locks)
+    source = source_for(branch, locks)
+    context = run_context(warehouse, source=source, environ_scope=EnvironScopes(locks))
+
+    assert run_once(context, "shop", "dev", branch).succeeded
+
+    events = [event[0] for event in locks.events]
+    assert events[:2] == ["scope in", "env"]
+    assert events[-2:] == ["exit", "scope out"]
+
+
+@pytest.mark.parametrize("branch", [None, "feat"])
+def test_the_scope_is_left_when_the_run_raises(locks, branch):
+    warehouse = branch_warehouse(locks) if branch else FakeEnvironmentWarehouse(locks=locks)
+    context = run_context(
+        warehouse,
+        source=source_for(branch, locks),
+        orchestrator=FailingOrchestrator(),
+        environ_scope=EnvironScopes(locks),
+    )
+
+    with pytest.raises(RuntimeError, match="the Steps broke"):
+        run_once(context, "shop", "dev", branch)
+
+    assert locks.events[-2:] == [("exit", "stage" if branch else "dev"), ("scope out",)]
+
+
+def test_a_named_environment_run_gets_every_option(locks, monkeypatch):
+    calls = []
+
+    def run_in_environment(context, pipeline, environment, **options):
+        calls.append((pipeline, environment, options))
+        return RunResult(pipeline, environment, ())
+
+    monkeypatch.setattr(run_lifecycle, "run_in_environment", run_in_environment)
+    telemetry, rewind = FakeTelemetry(), SyncRewind("orders", datetime(2026, 3, 1, tzinfo=UTC))
+    context = run_context(FakeEnvironmentWarehouse(locks=locks))
+
+    run_once(
+        context,
+        "shop",
+        "prod",
+        changed=True,
+        telemetry=telemetry,
+        resume_from="sync_shop",
+        rewind=rewind,
+        opener=Opener.ASSISTANT,
+        segment=Segment.LOADS,
+    )
+
+    assert calls == [
+        (
+            "shop",
+            "prod",
+            {
+                "changed": True,
+                "telemetry": telemetry,
+                "resume_from": "sync_shop",
+                "rewind": rewind,
+                "opener": Opener.ASSISTANT,
+                "segment": Segment.LOADS,
+            },
+        )
+    ]
+
+
+# A Branch run: stage's Warehouse, only the Steps that changed
+
+
+@pytest.mark.parametrize(
+    ("changed", "first_changed", "rebuilt"),
+    [
+        ({"build": "edited"}, 1, ["build", "push_stats"]),
+        ({"customers": "edited"}, 0, ["customers", "build", "push_stats"]),
+        ({"push_stats": "edited"}, 2, ["push_stats"]),
+    ],
+)
+def test_a_branch_run_rebuilds_from_the_first_step_that_differs_from_stage(
+    locks, changed, first_changed, rebuilt
+):
+    warehouse = branch_warehouse(locks, stage_fingerprints(**changed))
+    context = run_context(warehouse, source=branch_source())
+
+    result = run_once(context, "shop", "dev", "feat")
+
+    assert result.succeeded
+    assert result.environment == BRANCH
+    assert warehouse.first_changed == [first_changed, first_changed]
+    assert warehouse.sync_calls == [("shop", None)]
+    deferred = [name for name, status in statuses(result) if status is StepStatus.DEFERRED]
+    assert deferred == [name for name in ("customers", "build", "push_stats")[:first_changed]]
+    assert [name for name, _ in statuses(result)][first_changed:] == rebuilt
+
+
+def test_a_branch_matching_stage_defers_every_step(locks):
+    warehouse = branch_warehouse(locks, stage_fingerprints())
+
+    result = run_once(run_context(warehouse, source=branch_source()), "shop", "dev", "feat")
+
+    assert result.succeeded
+    assert {status for _, status in statuses(result)} == {StepStatus.DEFERRED}
+    assert warehouse.first_changed == [None, None]
+
+
+def test_a_branch_before_any_stage_run_rebuilds_every_step(locks):
+    warehouse = branch_warehouse(locks)
+
+    result = run_once(run_context(warehouse, source=branch_source()), "shop", "dev", "feat")
+
+    assert result.succeeded
+    assert StepStatus.DEFERRED not in {status for _, status in statuses(result)}
+    assert warehouse.first_changed == [0, 0]
+    assert warehouse.fingerprints.saves == []
+
+
+def test_a_branch_run_opens_stage_for_the_branch_and_takes_stages_lock(locks):
+    source = branch_source()
+    context = run_context(branch_warehouse(locks), source=source, lock_timeout=12)
+
+    run_once(context, "shop", "dev", "feat")
+
+    [(environment, branch, opener, env)] = context.open_warehouse.openings
+    assert (environment, branch, opener) == ("stage", "feat", Opener.PERSON)
+    assert env == BRANCH_ENV
+    assert locks.timeouts == [12]
+    assert locks.pipelines == ["shop"]
+    assert [event for event in locks.events if event[0] in ("enter", "exit")] == [
+        ("enter", "stage"),
+        ("exit", "stage"),
+    ]
+
+
+def test_an_assistants_branch_run_sees_only_stages_secrets(locks):
+    context = run_context(branch_warehouse(locks), source=branch_source())
+
+    run_once(context, "shop", "dev", "feat", opener=Opener.ASSISTANT)
+
+    [(_, _, opener, env)] = context.open_warehouse.openings
+    assert opener is Opener.ASSISTANT
+    assert env["STAGE_WAREHOUSE_PASSWORD"] == STAGE_WAREHOUSE_PASSWORD
+    assert env["SHOP_DB_PASSWORD"] == ENV["SHOP_DB_PASSWORD"]
+    assert "WAREHOUSE_PASSWORD" not in env
+    assert "PROD_WAREHOUSE_PASSWORD" not in env
+
+
+def test_records_and_the_clock_are_read_inside_stages_lock(locks):
+    source = branch_source(locks)
+    context = run_context(branch_warehouse(locks), source=source, clock=MarkingClock(locks=locks))
+
+    assert run_once(context, "shop", "dev", "feat").succeeded
+
+    events = [event[0] for event in locks.events]
+    inside = events[events.index("enter") + 1 : events.index("exit")]
+    assert "records" in inside and "clock" in inside
+    assert "records" not in events[: events.index("enter")]
+    assert "clock" not in events[: events.index("enter")]
+
+
+def test_a_branch_run_sends_no_telemetry_and_records_no_loads(locks, monkeypatch):
+    warehouse = branch_warehouse(locks)
+    warehouse.load_history = FakeLoadHistory()
+    telemetry = FakeTelemetry()
+    real = run_lifecycle.run_pipeline
+    options = []
+
+    def capture(*args, **kwargs):
+        options.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(run_lifecycle, "run_pipeline", capture)
+
+    result = run_once(
+        run_context(warehouse, source=branch_source()), "shop", "dev", "feat", telemetry=telemetry
+    )
+
+    assert result.succeeded
+    assert telemetry.exports == []
+    assert warehouse.load_history.records == []
+    [passed] = options
+    assert "telemetry" not in passed and "load_history" not in passed
+
+
+def test_a_branch_run_can_run_only_the_steps_before_the_first_transform(locks):
+    warehouse = branch_warehouse(locks)
+    context = run_context(warehouse, source=branch_source())
+
+    result = run_once(context, "shop", "dev", "feat", segment=Segment.LOADS)
+
+    assert result.succeeded
+    assert [name for name, _ in statuses(result)] == ["customers"]
+
+
+def test_a_branch_run_gives_the_state_folder_line_once(locks):
+    warehouse = branch_warehouse(locks)
+    warehouse.state_folder_message = "Warehouse changed for br_feat: old dlt state kept"
+    notice = NoticeRecorder()
+    context = run_context(warehouse, source=branch_source(), notice=notice)
+
+    run_once(context, "shop", "dev", "feat")
+
+    assert notice.lines == ["Warehouse changed for br_feat: old dlt state kept"]
+
+
+def test_an_unreachable_stage_warehouse_fails_the_first_step_under_the_branchs_name(locks):
+    locks.error = WarehouseUnreachable()
+    context = run_context(branch_warehouse(locks), source=branch_source())
+
+    result = run_once(context, "shop", "dev", "feat")
+
+    assert result.environment == BRANCH
+    assert not result.succeeded
+    assert result.steps[0].status is StepStatus.FAILED and result.steps[0].retryable
+    assert statuses(result)[1:] == [
+        ("build", StepStatus.SKIPPED),
+        ("push_stats", StepStatus.SKIPPED),
+    ]
+
+
+def test_a_held_stage_lock_is_raised_before_any_step(locks):
+    locks.error = WarehouseLocked("stage", 0)
+    warehouse = branch_warehouse(locks)
+
+    with pytest.raises(WarehouseLocked):
+        run_once(run_context(warehouse, source=branch_source()), "shop", "dev", "feat")
+
+    assert warehouse.sync_calls == []
+
+
+def test_a_branch_run_without_a_stage_environment_is_refused_before_opening(locks):
+    source = branch_source()
+    source.settings = SETTINGS
+    context = run_context(branch_warehouse(locks), source=source)
+
+    with pytest.raises(PipelineValidationError, match="needs a stage Environment"):
+        run_on_branch(context, "shop", "feat")
+
+    assert context.open_warehouse.openings == []
+
+
+def test_a_branch_name_without_letters_or_digits_is_refused_before_opening(locks):
+    context = run_context(branch_warehouse(locks), source=branch_source())
+
+    with pytest.raises(PipelineValidationError, match="no letters or digits"):
+        run_on_branch(context, "shop", "///")
+
+    assert context.open_warehouse.openings == []
+
+
+def test_the_branch_run_uses_the_contexts_orchestrator(locks):
+    orchestrator = CountingOrchestrator()
+    context = run_context(
+        branch_warehouse(locks), source=branch_source(), orchestrator=orchestrator
+    )
+
+    assert run_on_branch(context, "shop", "feat").succeeded
+    [plan] = orchestrator.plans
+    assert plan.environment == BRANCH

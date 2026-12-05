@@ -260,3 +260,7 @@
 - 2026-12-05 | horizon 34 | The Opener (person, Server, Assistant) given once at opening replaces the assistant_run flag; secret filter + dbt External Access off still Assistant-only; the hidden assistant_run command keeps its name
 - 2026-12-05 | horizon 34 | The freshness sensor uses the shared read opening: no DuckDB lock-file creation; WarehouseBusy maps to the same WAREHOUSE_BUSY reply — user choice, the one accepted h34 behaviour change
 - 2026-12-05 | horizon 34 | h34 is done on unit tests (real DuckDB + Postgres module tests, 100% coverage) plus both CI e2e jobs green; no local Server run or AWS trial — user choice
+- 2026-12-05 | horizon 35 | The run lifecycle lives in flat application/run_lifecycle.py and application/run_all.py; adapters pass every per-adapter choice (lock wait, Opener, Run Log writer or None, telemetry) — see horizon-35 roadmap.md
+- 2026-12-05 | horizon 35 | Result-line formatting and printing stay in interface; the run use case gets line formatters and a notice callback injected — user scope answer at Step 0
+- 2026-12-05 | horizon 35 | Shared project-file readers (read_settings, project_env, read_project_files, pipeline_files…) stay in run_command.py; no compatibility shims when a seam moves — YAGNI, h34 precedent
+- 2026-12-05 | horizon 35 | h35 is done on unit tests at 100% plus the local Docker e2e 'test_server and duckdb' after each middle phase and both CI e2e jobs green; no AWS trial or release — user choice

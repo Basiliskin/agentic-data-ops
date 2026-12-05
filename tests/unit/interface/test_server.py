@@ -30,6 +30,7 @@ from fakes import FakeFreshnessStore
 from otel_support import InMemoryEndpoints, root_spans, secret_scan
 from typer.testing import CliRunner
 
+from adops.application import run_lifecycle
 from adops.application.alerts import Alert, DiskAlert
 from adops.application.environment_warehouse import Opener
 from adops.application.ports import (
@@ -61,7 +62,11 @@ from adops.infrastructure.dbt_transform import profile_renderer
 from adops.infrastructure.dlt_sync import duckdb_file
 from adops.infrastructure.otel_export import OtlpRunTelemetry
 from adops.infrastructure.run_liveness import ENVIRONMENT_TAG, LIVENESS_HELD, LIVENESS_TAG
-from adops.infrastructure.warehouse_lock import warehouse_lock, warehouse_lock_file
+from adops.infrastructure.warehouse_lock import (
+    DEFAULT_LOCK_TIMEOUT,
+    warehouse_lock,
+    warehouse_lock_file,
+)
 from adops.interface import cli, run_command, server
 from adops.interface.server import (
     BAD_DEAD_RUN_INTERVAL,
@@ -208,29 +213,28 @@ def test_the_project_defaults_to_the_working_directory(project, captured, monkey
     assert (name, schedule.cron) == ("shop_sync", "0 6 * * *")
 
 
-def test_runs_go_through_run_in_environment_with_the_in_order_orchestrator(
+def test_runs_go_through_run_and_record_as_the_server_without_a_run_log(
     project, captured, monkeypatch
 ):
     calls = []
     passed = RunResult("shop_sync", "stage", (StepReport("sync_shop", StepStatus.PASSED),))
 
-    def run_in_environment(
-        project_dir, pipeline, environment, orchestrator, *, telemetry, resume_from, **options
-    ):
-        calls.append((project_dir, pipeline, environment, orchestrator, telemetry, resume_from))
-        assert options == {"opener": Opener.SERVER}
+    def run_and_record(context, pipeline, environment, branch, **options):
+        calls.append((context, pipeline, environment, branch, options))
         return passed
 
-    monkeypatch.setattr(server, "run_in_environment", run_in_environment)
+    monkeypatch.setattr(server, "run_and_record", run_and_record)
     load_definitions(environ(project))
 
     assert captured["run"]("shop_sync", None) is passed
     assert captured["run"]("shop_sync", "sync_shop") is passed
-    [(project_dir, pipeline, environment, orchestrator, telemetry, first), second] = calls
-    assert (project_dir, pipeline, environment) == (project.resolve(), "shop_sync", "stage")
-    assert telemetry is None
-    assert isinstance(orchestrator, InOrderOrchestrator)
-    assert (first, second[-1]) == (None, "sync_shop")
+    [(context, pipeline, environment, branch, first), (_, _, _, _, second)] = calls
+    assert (pipeline, environment, branch) == ("shop_sync", "stage", None)
+    assert first == {"opener": Opener.SERVER, "resume_from": None}
+    assert second == {"opener": Opener.SERVER, "resume_from": "sync_shop"}
+    assert isinstance(context.orchestrator, InOrderOrchestrator)
+    assert context.run_log is None
+    assert context.lock_timeout == DEFAULT_LOCK_TIMEOUT
 
 
 @pytest.fixture
@@ -249,12 +253,59 @@ def test_a_scheduled_run_holds_the_environments_warehouse_lock(
         locks.mark("work")
         return passed
 
-    monkeypatch.setattr(run_command, "run_pipeline", run_pipeline)
+    monkeypatch.setattr(run_lifecycle, "run_pipeline", run_pipeline)
     load_definitions(environ(project))
 
     assert captured["run"]("shop_sync", None) is passed
     assert captured["run"]("shop_sync", None) is passed
     assert locks.events == [("enter", "stage"), ("work",), ("exit", "stage")] * 2
+    assert locks.timeouts == [DEFAULT_LOCK_TIMEOUT] * 2
+
+
+@pytest.mark.usefixtures("secrets_set")
+@pytest.mark.usefixtures("locks")
+def test_a_scheduled_run_never_swaps_the_process_environment(project, captured, monkeypatch):
+    (project / "dagster.yaml").write_text("")
+    with (project / ".env").open("a") as env_file:
+        env_file.write("ONLY_IN_DOTENV=from-dotenv\n")
+    passed = RunResult("shop_sync", "stage", (StepReport("sync_shop", StepStatus.PASSED),))
+    during: list[dict[str, str]] = []
+
+    def run_pipeline(*_, **__):
+        during.append(dict(os.environ))
+        return passed
+
+    monkeypatch.setattr(run_lifecycle, "run_pipeline", run_pipeline)
+    load_definitions(environ(project))
+    before = dict(os.environ)
+
+    assert captured["run"]("shop_sync", None) is passed
+
+    assert during == [before]
+    assert dict(os.environ) == before
+    assert "ONLY_IN_DOTENV" not in before and "DAGSTER_HOME" not in before
+
+
+@pytest.mark.usefixtures("secrets_set")
+def test_a_retry_resumes_from_its_step_and_writes_no_run_log(
+    project, captured, warehouses, monkeypatch
+):
+    seen = []
+
+    def record(pipeline_text, settings_text, *args, **options):
+        named = signature(run_pipeline).bind(pipeline_text, settings_text, *args, **options)
+        seen.append(named.arguments["resume_from"])
+        return RunResult("shop_sync", "stage", (StepReport("sync_shop", StepStatus.PASSED),))
+
+    monkeypatch.setattr(run_lifecycle, "run_pipeline", record)
+    load_definitions(environ(project))
+
+    assert captured["run"]("shop_sync", "sync_shop").succeeded
+
+    assert seen == ["sync_shop"]
+    assert [opener for _, _, opener in warehouses.calls] == [Opener.SERVER]
+    assert warehouses.pieces.locks.timeouts == [DEFAULT_LOCK_TIMEOUT]
+    assert not (project / ".adops" / "logs").exists()
 
 
 @pytest.mark.usefixtures("secrets_set")
@@ -280,7 +331,7 @@ def test_a_scheduled_run_opens_as_the_server_with_a_persons_secrets_and_dbt(
         return RunResult("shop_sync", "stage", (StepReport("sync_shop", StepStatus.PASSED),))
 
     monkeypatch.setattr(run_command, "build_environment_warehouse", opening)
-    monkeypatch.setattr(run_command, "run_pipeline", record)
+    monkeypatch.setattr(run_lifecycle, "run_pipeline", record)
     load_definitions(environ(project))
 
     assert captured["run"]("shop_sync", None).succeeded
@@ -331,7 +382,7 @@ def test_an_unexpected_error_keeps_only_its_type_name(project, captured, monkeyp
     def explode(*_, **__):
         raise RuntimeError(f"postgres://u:{SENTINEL}@h")
 
-    monkeypatch.setattr(server, "run_in_environment", explode)
+    monkeypatch.setattr(server, "run_and_record", explode)
     load_definitions(environ(project))
 
     result = captured["run"]("shop_sync", None)
@@ -347,7 +398,7 @@ def test_a_failed_run_reaches_on_failure_from_the_dagster_job(project, monkeypat
         raise RuntimeError(SENTINEL)
 
     failures: list[RunResult] = []
-    monkeypatch.setattr(server, "run_in_environment", explode)
+    monkeypatch.setattr(server, "run_and_record", explode)
     monkeypatch.setattr(server, "print_failure", failures.append)
     job = load_definitions(environ(project)).get_job_def("shop_sync")
 
@@ -403,7 +454,7 @@ def alerting(project: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     def explode(*_, **__):
         raise RuntimeError(SENTINEL)
 
-    monkeypatch.setattr(server, "run_in_environment", explode)
+    monkeypatch.setattr(server, "run_and_record", explode)
     return project
 
 
@@ -729,7 +780,7 @@ def release_server(project, locks, monkeypatch) -> Iterator[ReleaseServer]:
     for name in ("RELEASE_MARKER", "WAREHOUSE_PASSWORD", "SHOP_PASSWORD"):
         monkeypatch.delenv(name, raising=False)
     served = ReleaseServer(project)
-    monkeypatch.setattr(run_command, "run_pipeline", served.record)
+    monkeypatch.setattr(run_lifecycle, "run_pipeline", served.record)
     monkeypatch.setattr(
         server, "build_server_definitions", partial(build_server_definitions, retry_delay_seconds=0)
     )
@@ -1082,9 +1133,7 @@ def test_a_duckdb_tick_skips_while_a_run_holds_the_warehouse_lock(stale_limited,
 
 
 @pytest.mark.usefixtures("secrets_set")
-def test_a_busy_read_opening_gives_the_busy_reply(
-    stale_limited, captured, warehouses, monkeypatch
-):
+def test_a_busy_read_opening_gives_the_busy_reply(stale_limited, captured, warehouses, monkeypatch):
     monkeypatch.setattr(server, "build_environment_warehouse", warehouses.build)
     warehouses.pieces.busy = True
 
@@ -1214,7 +1263,7 @@ def leaking_run(locks, monkeypatch):
         failed = StepReport("sync_shop", StepStatus.FAILED, error=LEAK)
         return RunResult("shop_sync", "stage", (failed,), run_id=RUN_ID)
 
-    monkeypatch.setattr(run_command, "run_pipeline", run_pipeline)
+    monkeypatch.setattr(run_lifecycle, "run_pipeline", run_pipeline)
 
 
 @pytest.mark.usefixtures("leaking_run")
@@ -1240,11 +1289,13 @@ def test_a_scheduled_run_exports_its_masked_result_lines_and_writes_no_run_log(
 
 
 @pytest.mark.usefixtures("leaking_run")
-def test_each_scheduled_run_builds_and_shuts_down_its_own_exporter(project, captured, otel):
+def test_each_scheduled_run_and_retry_builds_and_shuts_down_its_own_exporter(
+    project, captured, otel
+):
     load_definitions(environ(project))
 
     captured["run"]("shop_sync", None)
-    captured["run"]("shop_sync", None)
+    captured["run"]("shop_sync", "sync_shop")
 
     assert len(otel.built) == len(otel.runs) == 2
 

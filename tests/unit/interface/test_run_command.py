@@ -6,7 +6,6 @@ import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import NoReturn
 
@@ -20,6 +19,7 @@ from otel_support import InMemoryEndpoints, metric_points, root_spans, secret_sc
 from typer.testing import CliRunner
 
 from adops import __version__
+from adops.application import run_lifecycle
 from adops.application.environment_warehouse import (
     EnvironmentWarehouse,
     Opener,
@@ -42,6 +42,7 @@ from adops.application.ports import (
     WarehouseLocked,
     WarehouseUnreachable,
 )
+from adops.application.run_lifecycle import RunContext
 from adops.application.run_pipeline import (
     InOrderOrchestrator,
     Segment,
@@ -465,33 +466,27 @@ def test_adops_run_goes_through_run_in_environment_with_the_built_orchestrator(
     calls: list[tuple[object, ...]] = []
 
     def capture(
+        context: RunContext,
         *args: object,
-        lock_timeout: float,
         changed: bool,
         telemetry: object,
+        resume_from: object,
         rewind: object,
         opener: Opener,
         segment: Segment,
     ) -> RunResult:
-        calls.append((*args, lock_timeout, changed, telemetry, rewind, opener, segment))
+        calls.append(
+            (context.orchestrator, context.lock_timeout, *args, changed, telemetry, rewind)
+        )
+        calls.append((resume_from, opener, segment))
         return RunResult("shop_sync", "dev", ())
 
-    monkeypatch.setattr(run_command, "run_in_environment", capture)
+    monkeypatch.setattr(run_lifecycle, "run_in_environment", capture)
 
     assert invoke(project).exit_code == 0
     assert calls == [
-        (
-            project.resolve(),
-            "shop_sync",
-            "dev",
-            orchestrator,
-            DEFAULT_LOCK_TIMEOUT,
-            False,
-            None,
-            None,
-            Opener.PERSON,
-            Segment.WHOLE,
-        )
+        (orchestrator, DEFAULT_LOCK_TIMEOUT, "shop_sync", "dev", False, None, None),
+        (None, Opener.PERSON, Segment.WHOLE),
     ]
 
 
@@ -505,7 +500,7 @@ def test_run_passes_the_built_clock_to_the_pipeline(project, monkeypatch):
         return RunResult("shop_sync", "dev", ())
 
     monkeypatch.setattr(run_command, "build_clock", lambda: clock)
-    monkeypatch.setattr(run_command, "run_pipeline", capture)
+    monkeypatch.setattr(run_lifecycle, "run_pipeline", capture)
 
     assert invoke(project).exit_code == 0
     assert received == [clock] and received[0] is clock
@@ -518,6 +513,16 @@ def test_first_run_records_a_snapshot_for_every_table(project, sync, orchestrato
         ("shop_sync", "shop", "customers"),
         ("shop_sync", "shop", "orders"),
     }
+
+
+def test_the_default_environ_scope_leaves_the_process_environment_alone(tmp_path):
+    context = run_command.run_context(tmp_path, InOrderOrchestrator(), 0)
+    before = dict(os.environ)
+
+    with context.environ_scope("dev"):
+        assert dict(os.environ) == before
+
+    assert dict(os.environ) == before
 
 
 def test_the_plain_factories_build_the_real_adapters(tmp_path):
@@ -1151,36 +1156,6 @@ def test_branch_with_a_changed_transform_rebuilds_from_it_reading_stage_raw(
     assert fingerprint_store.saved["shop_sync"] == stage_saved
 
 
-def test_branch_with_a_changed_sync_reads_its_own_raw_schema_downstream(
-    project, branch_project, fingerprint_store
-):
-    edited = BRANCH_PIPELINE.replace("mode: full_refresh", "mode: incremental\n        cursor: x")
-    stage_ran(project, fingerprint_store, edited)
-
-    result = invoke(project, "--branch", "feat")
-
-    assert result.exit_code == 0, result.output
-    assert_no_secret(result)
-    assert branch_project.syncs == [("shop_sync", None)]
-    assert branch_project.first_changed == [0, 0]
-    assert result.output.splitlines()[0] == (
-        "step sync_shop: passed — customers 20 rows, orders 2 rows"
-    )
-    assert "deferred to stage" not in result.output
-
-
-def test_branch_with_only_the_reverse_sync_changed_reads_stage_analytics(
-    project, branch_project, fingerprint_store
-):
-    edited = BRANCH_PIPELINE.replace("max_change_share: 1", "max_change_share: 0.5")
-    stage_ran(project, fingerprint_store, edited)
-
-    result = invoke(project, "--branch", "feat")
-
-    assert result.exit_code == 0, result.output
-    assert branch_project.first_changed == [2, 2]
-
-
 def test_branch_matching_stage_defers_every_step_and_exits_zero(
     project, branch_project, fingerprint_store, orchestrator
 ):
@@ -1219,23 +1194,6 @@ def test_branch_before_any_stage_run_rebuilds_every_step(
     assert branch_project.syncs == [("shop_sync", None)]
     assert fingerprint_store.saved == {}
     assert the_run_log(project, "br_feat") == result.output
-
-
-@pytest.mark.usefixtures("sync", "orchestrator")
-def test_branch_without_a_stage_environment_says_so(project):
-    result = invoke(project, "--branch", "feat")
-
-    assert_clean_failure(result)
-    assert result.output.strip() == (
-        "environments.stage: a Branch run needs a stage Environment in adops.yaml, and none is set"
-    )
-
-
-def test_branch_name_without_letters_or_digits_is_rejected(project, branch_project):
-    result = invoke(project, "--branch", "///")
-
-    assert_clean_failure(result)
-    assert "--branch: the branch name has no letters or digits" in result.output
 
 
 def test_branch_names_the_missing_stage_warehouse_secret(project, branch_project, monkeypatch):
@@ -1418,94 +1376,15 @@ def test_run_all_runs_each_pipeline_after_the_ones_it_reads_with_name_order_brea
         assert f"Pipeline {name} passed in Environment dev." in result.output
 
 
-def test_run_all_with_no_dependencies_keeps_name_order(project, run_project_calls):
-    calls, _ = run_project_calls
-
-    result = invoke_all(project)
-
-    assert result.exit_code == 0, result.output
-    assert [pipeline for _, pipeline, _, _ in calls] == ["a_pipe", "b_pipe", "c_pipe"]
-
-
-def test_a_dependency_cycle_loads_every_member_before_any_member_builds(
-    project, run_project_calls, segment_calls
-):
-    write_soak_pipelines(project)
-    (project / "pipelines" / "z_crm.yaml").write_text(CRM_SYNC.replace("NAME", "z_crm"))
-
-    result = invoke_all(project)
-
-    assert result.exit_code == 0, result.output
-    assert segment_calls == [
-        ("events_sync", Segment.LOADS),
-        ("shop_sync", Segment.LOADS),
-        ("events_sync", Segment.BUILDS),
-        ("shop_sync", Segment.BUILDS),
-        ("z_crm", Segment.WHOLE),
-    ]
-
-
-def test_a_cycle_member_that_starts_with_its_transform_has_no_loads_part(
-    project, run_project_calls, segment_calls
-):
-    write_soak_pipelines(project)
-    transform_first = EVENTS_SYNC.replace(
-        "steps:\n", "steps:" + TRANSFORM_STEP.replace("transform_shop", "build_first")
-    ).replace("  - name: transform_events\n    type: transform\n    project: dbt\n", "")
-    (project / "pipelines" / "events_sync.yaml").write_text(transform_first)
-
-    result = invoke_all(project)
-
-    assert result.exit_code == 0, result.output
-    assert segment_calls == [
-        ("shop_sync", Segment.LOADS),
-        ("events_sync", Segment.BUILDS),
-        ("shop_sync", Segment.BUILDS),
-    ]
-
-
-def test_run_all_reads_a_shared_dbt_project_once(project, run_project_calls, monkeypatch):
-    write_soak_pipelines(project)
-    reads: list[str] = []
-
-    @dataclass
-    class CountingTree:
-        tree: ProjectTree
-
-        def read_tree(self, relative_dir: str) -> Mapping[str, bytes]:
-            reads.append(relative_dir)
-            return self.tree.read_tree(relative_dir)
-
-    monkeypatch.setattr(
-        run_command, "build_project_files", lambda root: CountingTree(ProjectTree(root))
-    )
-
-    assert invoke_all(project).exit_code == 0
-    assert reads == ["dbt"]
-
-
-def test_a_failed_loads_part_stops_before_any_builds_part(
-    project, run_project_calls, segment_calls
-):
-    _, failing = run_project_calls
-    write_soak_pipelines(project)
-    failing.add(("events_sync", Segment.LOADS))
-
-    result = invoke_all(project)
-
-    assert result.exit_code == 1
-    assert segment_calls == [("events_sync", Segment.LOADS)]
-    assert "Pipeline events_sync failed in Environment dev." in result.output
-
-
 def test_run_all_refuses_an_invalid_pipeline_before_running_any(project, run_project_calls):
     calls, _ = run_project_calls
     (project / "pipelines" / "b_pipe.yaml").write_text("name: b_pipe\nsteps: []\n")
 
     result = invoke_all(project)
 
-    assert result.exit_code == 1
-    assert result.output.startswith("pipelines/b_pipe.yaml: steps: List should have at least 1")
+    assert_clean_failure(result)
+    assert result.stderr.startswith("pipelines/b_pipe.yaml: steps: List should have at least 1")
+    assert result.stdout == ""
     assert calls == []
 
 
@@ -1625,7 +1504,7 @@ def test_run_all_without_pipelines_fails_plainly(project, run_project_calls, fol
     result = invoke_all(project)
 
     assert_clean_failure(result)
-    assert "No Pipelines in pipelines/" in result.output
+    assert result.stderr == "No Pipelines in pipelines/\n"
     assert calls == []
 
 
@@ -1715,16 +1594,6 @@ def test_run_all_takes_one_lock_per_pipeline_under_its_own_name(project, lock):
     assert [lock.pipelines.count(name) for name in cycle] == [2, 2]
 
 
-@pytest.mark.usefixtures("sync")
-def test_a_failing_run_still_releases_the_lock(stage_project, lock, marking):
-    marking.error = RuntimeError(STAGE_SECRET)
-
-    result = invoke(stage_project, "--env", "stage")
-
-    assert_clean_failure(result)
-    assert lock.events == [("enter", "stage"), ("work",), ("exit", "stage")]
-
-
 def test_a_branch_run_locks_stages_warehouse(project, branch_project, fingerprint_store, lock):
     stage_ran(project, fingerprint_store, BRANCH_PIPELINE)
     (project / "dbt" / "models" / "customer_stats.sql").write_text("select 2 as customer_id\n")
@@ -1795,23 +1664,6 @@ def test_warehouse_locked_is_a_run_error():
     assert WarehouseLocked in run_command.RUN_ERRORS
 
 
-@pytest.mark.usefixtures("sync", "orchestrator")
-def test_an_unreachable_warehouse_at_lock_time_fails_the_first_step_retryably(
-    stage_project, lock, monkeypatch
-):
-    lock.error = WarehouseUnreachable()
-    (stage_project / "pipelines" / "shop_sync.yaml").write_text(PIPELINE + TRANSFORM_STEP)
-
-    result = run_command.run_project(stage_project, "shop_sync", "stage")
-
-    assert [(step.name, step.status) for step in result.steps] == [
-        ("sync_shop", StepStatus.FAILED),
-        ("transform_shop", StepStatus.SKIPPED),
-    ]
-    assert result.steps[0].error == "Pipeline shop_sync, Step sync_shop: Warehouse is unreachable"
-    assert result.retryable
-
-
 def test_an_unreachable_stage_warehouse_fails_a_branch_run_retryably(project, branch_project, lock):
     lock.error = WarehouseUnreachable()
 
@@ -1820,9 +1672,6 @@ def test_an_unreachable_stage_warehouse_fails_a_branch_run_retryably(project, br
     assert result.environment == "br_feat"
     assert result.steps[0].status is StepStatus.FAILED
     assert result.retryable
-
-
-
 
 
 def run_log_texts(project: Path, environment: str = "dev") -> list[str]:
@@ -2047,36 +1896,38 @@ def test_a_failed_run_that_cannot_name_its_run_log_reports_none(project):
     assert written == []
 
 
-def test_write_run_log_returns_the_written_name(project):
-    name = run_command._write_run_log(project, "dev", "shop_sync", ["ok"])
+RUN_LOG_TIME = SystemClock().now()
+
+
+def test_the_project_run_log_returns_the_written_name(project):
+    name = run_command.ProjectRunLog(project).write("dev", "shop_sync", RUN_LOG_TIME, "ok\n")
 
     assert name is not None
     assert (project / ".adops" / "logs" / "dev" / name).read_text() == "ok\n"
 
 
-def test_write_run_log_returns_none_when_the_write_fails(project, monkeypatch):
+def test_the_project_run_log_returns_none_when_the_write_fails(project, monkeypatch):
     monkeypatch.setattr(run_command, "build_run_log_writer", lambda: failing_writer)
 
-    assert run_command._write_run_log(project, "dev", "shop_sync", ["ok"]) is None
+    written = run_command.ProjectRunLog(project).write("dev", "shop_sync", RUN_LOG_TIME, "ok\n")
+
+    assert written is None
 
 
-def test_write_run_log_returns_none_when_the_log_is_already_pruned(project, monkeypatch):
+def test_the_project_run_log_returns_none_when_the_log_is_already_pruned(project, monkeypatch):
     monkeypatch.setattr(
         run_command, "build_run_log_writer", lambda: lambda project, *_: project / "gone.log"
     )
 
-    assert run_command._write_run_log(project, "dev", "shop_sync", ["ok"]) is None
+    written = run_command.ProjectRunLog(project).write("dev", "shop_sync", RUN_LOG_TIME, "ok\n")
+
+    assert written is None
 
 
-@pytest.mark.usefixtures("sync", "orchestrator")
-def test_a_clock_failure_returns_the_run_result_unchanged(project, monkeypatch):
-    clocks = iter([SystemClock(), None])
-    monkeypatch.setattr(run_command, "build_clock", lambda: next(clocks))
+def test_the_project_folders_secret_values_are_empty_when_settings_are_unreadable(project):
+    (project / "adops.yaml").unlink()
 
-    result = run_command.run_project(project, "shop_sync", "dev")
-
-    assert result.succeeded
-    assert run_log_texts(project) == []
+    assert run_command.ProjectFolder(project).secret_values() == []
 
 
 def test_a_step_prints_each_applied_record_under_its_status_line():
@@ -2210,21 +2061,6 @@ def test_a_record_file_leaves_an_unchanged_branch_fully_deferred(
         "step transform_shop: deferred to stage",
         "step push_stats: deferred to stage",
     ]
-
-
-def test_records_are_loaded_inside_the_warehouse_lock(project, branch_project, lock, monkeypatch):
-    real = run_command.load_project_records
-
-    def marked(project_dir: Path) -> tuple[AcceptedChangeRecord, ...]:
-        lock.mark("records")
-        return real(project_dir)
-
-    monkeypatch.setattr(run_command, "load_project_records", marked)
-
-    stage = invoke(project, "--env", "stage")
-
-    assert stage.exit_code == 0, stage.output
-    assert lock.events == [("enter", "stage"), ("records",), ("exit", "stage")]
 
 
 def test_branch_records_are_loaded_inside_stages_warehouse_lock(
@@ -2507,17 +2343,6 @@ def test_a_changed_model_reruns_from_its_transform_and_logs_what_it_printed(
     )
 
 
-def test_a_settings_change_reruns_every_step(deploy_project, fingerprint_store, deploy_store):
-    deployed(deploy_project, fingerprint_store, deploy_store, "stage")
-    deploy_store.marker = marker_for("prod")
-
-    result = invoke_changed(deploy_project, "--env", "stage")
-
-    assert result.exit_code == 0, result.output
-    assert [line.split(":")[1].split()[0] for line in step_lines(result)] == ["passed"] * 3
-    assert deploy_store.markers_saved == [marker_for("stage")]
-
-
 def test_the_deploy_plan_is_made_inside_the_lock_and_the_marker_saved_in_a_later_one(
     deploy_project, fingerprint_store, deploy_store, lock
 ):
@@ -2542,20 +2367,17 @@ def record(record_id: str, pipeline: str) -> AcceptedChangeRecord:
     return AcceptedChangeRecord(record_id, pipeline, "orders", ())
 
 
-def test_only_this_pipelines_unseen_records_rerun_it_in_full(
+def test_a_projects_unseen_record_reaches_the_deploy_plan_and_is_then_seen(
     deploy_project, fingerprint_store, deploy_store, monkeypatch
 ):
     deployed(deploy_project, fingerprint_store, deploy_store, "stage")
-    records = [record("other_pipe_rec", "other_pipe")]
-    monkeypatch.setattr(run_command, "load_project_records", lambda _: tuple(records))
+    records = (record("shop_rec", "shop_sync"),)
+    monkeypatch.setattr(run_command, "load_project_records", lambda _: records)
 
-    other_only = invoke_changed(deploy_project, "--env", "stage")
-    records.append(record("shop_rec", "shop_sync"))
     new_record = invoke_changed(deploy_project, "--env", "stage")
     seen_now = invoke_changed(deploy_project, "--env", "stage")
 
-    assert other_only.exit_code == new_record.exit_code == seen_now.exit_code == 0
-    assert step_lines(other_only)[0] == "step sync_shop: unchanged in stage"
+    assert new_record.exit_code == seen_now.exit_code == 0
     assert step_lines(new_record)[0].startswith("step sync_shop: passed")
     assert deploy_store.seen == {"shop_sync": {"shop_rec"}}
     assert step_lines(seen_now)[0] == "step sync_shop: unchanged in stage"
@@ -2701,8 +2523,10 @@ def test_a_marker_save_failure_names_only_the_error_type(
     result = invoke_changed(project, "--env", "prod")
 
     assert_clean_failure(result)
-    assert "Settings Marker not saved in prod: deploy state store: RuntimeError" in result.output
-    assert "the next deploy reruns every Pipeline in full" in result.output
+    assert result.stderr.splitlines()[-1] == (
+        "Settings Marker not saved in prod: deploy state store: RuntimeError; "
+        "the next deploy reruns every Pipeline in full"
+    )
     assert_no_secret(result)
 
 
@@ -2728,11 +2552,6 @@ def test_an_unreadable_deploy_state_fails_the_first_step_naming_only_the_error_t
     result = invoke_changed(deploy_project, "--env", "stage")
 
     assert_clean_failure(result)
-    assert step_lines(result) == [
-        "step sync_shop: failed",
-        "step transform_shop: skipped",
-        "step push_stats: skipped",
-    ]
     assert "  Step sync_shop: deploy state store: RuntimeError" in result.output
     assert_no_secret(result)
     assert the_run_log(deploy_project, "stage") == result.output
@@ -2769,9 +2588,7 @@ def test_a_dev_load_records_nothing(project, branch_project, load_history):
     assert load_history.records == []
 
 
-def test_a_branch_run_records_no_loads(
-    project, branch_project, fingerprint_store, load_history
-):
+def test_a_branch_run_records_no_loads(project, branch_project, fingerprint_store, load_history):
     stage_ran(project, fingerprint_store, BRANCH_PIPELINE)
     edit_model(project)
 
@@ -2779,23 +2596,6 @@ def test_a_branch_run_records_no_loads(
 
     assert result.exit_code == 0, result.output
     assert load_history.records == []
-
-
-@pytest.mark.usefixtures("sync")
-def test_load_records_are_written_inside_the_warehouse_lock(
-    stage_project, lock, marking, load_history
-):
-    load_history.locks = lock
-
-    result = invoke(stage_project, "--env", "stage")
-
-    assert result.exit_code == 0, result.output
-    assert lock.events == [
-        ("enter", "stage"),
-        ("work",),
-        ("record loads",),
-        ("exit", "stage"),
-    ]
 
 
 def test_a_load_history_failure_changes_no_step_and_logs_one_type_only_line(
@@ -2830,13 +2630,13 @@ def test_a_load_history_failure_leaves_a_failed_run_failed(
 @pytest.fixture
 def pipeline_calls(monkeypatch) -> list[dict[str, object]]:
     calls: list[dict[str, object]] = []
-    real = run_command.run_pipeline
+    real = run_lifecycle.run_pipeline
 
     def capture(*args, **options):
         calls.append(options)
         return real(*args, **options)
 
-    monkeypatch.setattr(run_command, "run_pipeline", capture)
+    monkeypatch.setattr(run_lifecycle, "run_pipeline", capture)
     return calls
 
 
@@ -2864,26 +2664,6 @@ def test_a_dev_run_judges_no_volumes(project, branch_project, load_history, pipe
     [options] = pipeline_calls
     assert options["load_baseline"] is None and options["backfill_table"] is None
     assert "volume_anomaly" not in result.output
-
-
-def test_a_rewound_run_names_its_table_as_the_backfill(
-    project, branch_project, orchestrator, load_history, pipeline_calls
-):
-    rewind = SyncRewind("orders", datetime(2026, 3, 1, tzinfo=UTC))
-
-    result = run_command.run_in_environment(
-        project, "shop_sync", "stage", orchestrator, rewind=rewind
-    )
-
-    assert all(step.status is StepStatus.PASSED for step in result.steps)
-    assert branch_project.syncs == [("shop_sync", rewind)]
-    [options] = pipeline_calls
-    assert options["backfill_table"] == "orders"
-    assert options["load_baseline"] is load_history
-    assert {(r.table, r.backfill) for r in load_history.records if r.step == "sync_shop"} == {
-        ("customers", False),
-        ("orders", True),
-    }
 
 
 SELECT_LOADS = (
@@ -3087,7 +2867,7 @@ def test_an_unexpected_error_still_shuts_the_exporter_down(stage_project, otel, 
     def explode(*_, **__):
         raise RuntimeError(STAGE_SECRET)
 
-    monkeypatch.setattr(run_command, "run_pipeline", explode)
+    monkeypatch.setattr(run_lifecycle, "run_pipeline", explode)
 
     result = invoke(stage_project, "--env", "stage")
 
@@ -3190,11 +2970,21 @@ def test_a_cli_run_opens_its_warehouse_with_the_thirty_minute_wait(project, lock
     assert warehouses.calls == [("dev", None, Opener.PERSON)]
 
 
+def server_context(
+    project: Path,
+    orchestrator: Orchestrator | None = None,
+    *,
+    lock_timeout: float = DEFAULT_LOCK_TIMEOUT,
+) -> run_lifecycle.RunContext:
+    """The context the Server runs with: no Run Log and the process environment left alone."""
+    return run_command.run_context(project, orchestrator or InOrderOrchestrator(), lock_timeout)
+
+
 @pytest.mark.usefixtures("sync", "transform")
 def test_a_server_run_opens_its_warehouse_as_a_person_with_the_thirty_minute_wait(
     project, lock, warehouses
 ):
-    result = run_command.run_in_environment(project, "shop_sync", "dev", InOrderOrchestrator())
+    result = run_lifecycle.run_and_record(server_context(project), "shop_sync", "dev")
 
     assert result.succeeded
     assert lock.timeouts == [1800]
@@ -3202,9 +2992,7 @@ def test_a_server_run_opens_its_warehouse_as_a_person_with_the_thirty_minute_wai
 
 
 @pytest.mark.usefixtures("sync", "orchestrator", "transform")
-def test_an_mcp_run_opens_its_warehouse_as_the_assistant_without_waiting(
-    project, lock, warehouses
-):
+def test_an_mcp_run_opens_its_warehouse_as_the_assistant_without_waiting(project, lock, warehouses):
     result = mcp_server._guarded_run(project, "shop_sync", "dev", None)
 
     assert result.succeeded
@@ -3214,9 +3002,7 @@ def test_an_mcp_run_opens_its_warehouse_as_the_assistant_without_waiting(
 
 
 @pytest.mark.usefixtures("orchestrator", "transform")
-def test_an_mcp_run_answers_busy_before_any_sync_when_its_opening_is_refused(
-    project, sync, lock
-):
+def test_an_mcp_run_answers_busy_before_any_sync_when_its_opening_is_refused(project, sync, lock):
     lock.error = WarehouseLocked("dev", 0)
 
     with pytest.raises(ToolError, match="The dev Warehouse is busy with another run"):
@@ -3262,8 +3048,8 @@ def test_an_assistants_run_opens_its_warehouse_as_the_assistant(project, warehou
 
 @pytest.mark.usefixtures("sync", "transform")
 def test_a_server_assistants_run_opens_its_warehouse_as_the_assistant(project, lock, warehouses):
-    run_command.run_in_environment(
-        project, "shop_sync", "dev", InOrderOrchestrator(), lock_timeout=0, opener=Opener.ASSISTANT
+    run_lifecycle.run_and_record(
+        server_context(project, lock_timeout=0), "shop_sync", "dev", opener=Opener.ASSISTANT
     )
 
     assert warehouses.calls == [("dev", None, Opener.ASSISTANT)]
@@ -3318,7 +3104,9 @@ def test_a_server_run_prints_the_state_folder_line_before_its_steps_run(
     warehouses.pieces.state_folder_message = SWITCH_LINE
     watching = PrintWatchingOrchestrator(capsys)
 
-    assert run_command.run_in_environment(project, "shop_sync", "dev", watching).succeeded
+    result = run_lifecycle.run_and_record(server_context(project, watching), "shop_sync", "dev")
+
+    assert result.succeeded
 
     assert watching.printed == [SWITCH_LINE + "\n"]
 
@@ -3361,9 +3149,7 @@ def test_an_unreachable_warehouse_during_the_table_probe_fails_the_run_and_keeps
 
     result = run_command.run_project(project, "shop_sync", "dev")
 
-    assert [(step.name, step.status) for step in result.steps] == [
-        ("sync_shop", StepStatus.FAILED)
-    ]
+    assert [(step.name, step.status) for step in result.steps] == [("sync_shop", StepStatus.FAILED)]
     assert result.steps[0].error == "Pipeline shop_sync, Step sync_shop: Warehouse is unreachable"
     assert result.retryable
     assert (state / "cursor.json").read_text() == "old"
@@ -3473,7 +3259,7 @@ class RunSight:
 @pytest.fixture
 def sight(monkeypatch, warehouses):
     seen = RunSight(warehouses.envs)
-    real_run_pipeline = run_command.run_pipeline
+    real_run_pipeline = run_lifecycle.run_pipeline
 
     def watch(*args: object, **kwargs: object) -> RunResult:
         seen.environ.append(dict(os.environ))
@@ -3481,7 +3267,7 @@ def sight(monkeypatch, warehouses):
             raise seen.error
         return real_run_pipeline(*args, **kwargs)
 
-    monkeypatch.setattr(run_command, "run_pipeline", watch)
+    monkeypatch.setattr(run_lifecycle, "run_pipeline", watch)
     return seen
 
 
@@ -3597,9 +3383,9 @@ def test_a_cli_run_still_sees_every_environments_secrets(three_environments, sig
 
 
 @pytest.mark.usefixtures("sync")
-def test_a_server_assistants_run_in_environment_filters_its_env(three_environments, sight):
-    run_command.run_in_environment(
-        three_environments, "shop_sync", "dev", InOrderOrchestrator(), opener=Opener.ASSISTANT
+def test_a_server_assistants_run_filters_its_env(three_environments, sight):
+    run_lifecycle.run_and_record(
+        server_context(three_environments), "shop_sync", "dev", opener=Opener.ASSISTANT
     )
 
     [env] = sight.env

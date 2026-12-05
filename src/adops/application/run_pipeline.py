@@ -364,9 +364,7 @@ class PlannedStep:
             for found in accepted.values()
             for record_id in found.record_ids
         )
-        return StepOutcome(
-            tuple(checks), dict(result.rows_loaded), notes=(*applied, *result.notes)
-        )
+        return StepOutcome(tuple(checks), dict(result.rows_loaded), notes=(*applied, *result.notes))
 
     def _volume_checks(self, rows_loaded: Mapping[str, int]) -> list[CheckResult]:
         if self.load_baseline is None:
@@ -398,8 +396,7 @@ class PlannedStep:
                 check,
                 table.name,
                 CheckStatus.PASS,
-                f"{table.name}: {check} passed — load history unreadable"
-                f" ({type(error).__name__})",
+                f"{table.name}: {check} passed — load history unreadable ({type(error).__name__})",
             )
         return evaluate_volume_check(table, rows_loaded, baseline)
 

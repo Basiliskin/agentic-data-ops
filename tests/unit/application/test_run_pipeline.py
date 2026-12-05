@@ -3593,9 +3593,7 @@ def test_a_volume_spike_halts_the_sync_step_and_skips_every_later_step():
     history = FakeLoadHistory()
     sync = RecordingSync(load_facts={"customers": healthy_load(5000)})
 
-    result = run_judged(
-        FakeLoadBaselineReader({"customers": STEADY}), sync=sync, history=history
-    )
+    result = run_judged(FakeLoadBaselineReader({"customers": STEADY}), sync=sync, history=history)
 
     assert statuses(result) == [
         ("customers", StepStatus.CHECK_FAILED),
@@ -3704,9 +3702,7 @@ def test_a_branch_run_neither_reads_load_history_nor_reports_a_volume_check():
     baseline = FakeLoadBaselineReader({"customers": STEADY})
     sync = RecordingSync(load_facts={"customers": healthy_load(5000)})
 
-    result = run_judged(
-        baseline, environment=BRANCH, sync=sync, branch=BranchRun(BRANCH, {}, 0)
-    )
+    result = run_judged(baseline, environment=BRANCH, sync=sync, branch=BranchRun(BRANCH, {}, 0))
 
     assert result.succeeded
     assert baseline.reads == []
@@ -3722,9 +3718,7 @@ def test_a_backfill_skips_the_volume_check_only_for_the_rewound_table():
     assert result.succeeded
     orders = volume_of(result, "orders")
     assert orders.status is CheckStatus.SKIPPED
-    assert orders.message == (
-        "orders: volume_anomaly skipped — a backfill run reloads this table"
-    )
+    assert orders.message == ("orders: volume_anomaly skipped — a backfill run reloads this table")
     assert volume_of(result, "order_items").status is CheckStatus.PASS
     assert volume_of(result, "customers").status is CheckStatus.PASS
     assert [read[2] for read in baseline.reads] == ["customers", "order_items", "products"]

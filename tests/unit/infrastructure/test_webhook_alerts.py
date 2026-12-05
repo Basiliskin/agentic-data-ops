@@ -194,8 +194,7 @@ def test_a_table_that_never_loaded_reads_never_loaded(alert: Alert, state: str):
     sent = payload(alert)
 
     assert sent["text"] == (
-        f"Pipeline shop_sync table orders in Environment prod {state}: "
-        "never Loaded, Stale Limit 2h"
+        f"Pipeline shop_sync table orders in Environment prod {state}: never Loaded, Stale Limit 2h"
     )
     assert sent["last_loaded"] is None
 
