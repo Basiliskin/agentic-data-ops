@@ -1,0 +1,286 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-33-volume-anomaly-checks-roadmap.json",
+  "roadmapTask": "Volume-anomaly Checks over load history: a stage/prod Pipeline halts when a load's row count is far outside that table's history",
+  "createdAt": "2026-12-04T18:21:35Z",
+  "updatedAt": "2026-12-05T01:26:57Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "volume-anomaly-domain-rule",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-04T18:21:35Z",
+      "baseRef": "d396e223eb152bdfd72d3a673b6960b6746452b2",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/{decisions,discoveries,state}.md and the horizon-33 roadmap .json/.md/.review.md (planning output). Changed: src/adops/domain/checks.py, tests/unit/domain/test_checks.py, tests/unit/domain/test_pipeline.py. Adds CheckName.VOLUME_ANOMALY (both Sync modes), HISTORY_CHECKS excluded from evaluate_load_checks, VOLUME_* constants, and pure evaluate_volume_check(table, rows_loaded, baseline) with spike/Full Refresh drop rules; tests pin every boundary, window, history minimum, skip, messages and a literal Sync Step Fingerprint.",
+      "unplannedFiles": [],
+      "failures": [
+        {
+          "at": "2026-12-04T18:34:36Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "gate",
+          "gate": "uv run pytest tests/unit --cov --cov-report=term-missing",
+          "detail": "FAIL Required test coverage of 100.0% not reached. Total coverage: 99.22% (checks.py misses at shifted line numbers)",
+          "resolvedBy": "gate-fix",
+          "resolution": "checks.py was reformatted by ruff format mid-run, so coverage mapped to stale lines; clean rerun: 3458 passed, 100% coverage"
+        }
+      ],
+      "completedAt": "2026-12-04T18:40:55Z",
+      "gateRun": "ADOPS_TEST_POSTGRES_DSN=… uv run pytest tests/unit --cov (3458 passed, 100%); uv run ruff check; uv run python scripts/identifier_guard.py — e2e/connector gates not run (phase touches only domain + unit tests)",
+      "gradeResult": {
+        "phaseId": "volume-anomaly-domain-rule",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "threshold-boundaries-exact",
+            "score": 10,
+            "pass": true,
+            "evidence": "every boundary pinned on both sides, spike in both modes; no division by the median"
+          },
+          {
+            "dimensionId": "window-and-history-semantics",
+            "score": 8,
+            "pass": true,
+            "evidence": "window/4-vs-5/None pinned; a no-window bug would still pass the window test (median of all 15 is also 100)"
+          },
+          {
+            "dimensionId": "skip-and-load-check-exclusion",
+            "score": 10,
+            "pass": true,
+            "evidence": "skip proven not evaluated; exclusion test also asserts the Check is applicable"
+          },
+          {
+            "dimensionId": "sanitized-numeric-message",
+            "score": 10,
+            "pass": true,
+            "evidence": "full-equality spike and drop messages with float median/threshold formatting pinned"
+          },
+          {
+            "dimensionId": "domain-layer-purity",
+            "score": 10,
+            "pass": true,
+            "evidence": "only statistics imported; fingerprint literal independently recomputed at base d396e22"
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "volume-anomaly-in-run-pipeline",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-04T18:44:17Z",
+      "baseRef": "d396e223eb152bdfd72d3a673b6960b6746452b2",
+      "baseDirty": true,
+      "notes": "Already dirty at start (phase 1 + horizon memory, uncommitted): docs/roadmaps/agentic-dataops/{decisions,discoveries,state}.md, src/adops/domain/checks.py, tests/unit/domain/test_checks.py, tests/unit/domain/test_pipeline.py, horizon-33 roadmap files. Changed: src/adops/application/ports.py, src/adops/application/run_pipeline.py, tests/unit/application/fakes.py, tests/unit/application/test_run_pipeline.py. LoadBaselineReader port + LoadRecord.backfill; VolumeAnomalyError(CheckFailedError) raised by _raise_if_failed when volume_anomaly fails; PlannedStep judges each table after load in stage/prod only (via _build_plan), skips backfill_table, passes with a type-only message on a failed read; load_records marks backfill; FakeLoadBaselineReader + 17 unit tests.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-04T18:58:53Z",
+      "gateRun": "g2 ruff: pass; g4/g11/g8 unit+coverage (3476 passed, 100%): pass; g1/g3, g5, g6, g7, g9, g10, g12: not applicable (untouched)",
+      "gradeResult": {
+        "phaseId": "volume-anomaly-in-run-pipeline",
+        "dimensionScores": [
+          {
+            "dimensionId": "halt-semantics",
+            "score": 10,
+            "pass": true,
+            "evidence": "Halt test asserts CHECK_FAILED, later Steps SKIPPED, volume FAIL, rows_loaded kept, five PASS lines kept, Load Record check_failed; separate not-retryable and VolumeAnomalyError-raised tests; combined failure keeps both FAILs."
+          },
+          {
+            "dimensionId": "environment-and-backfill-scope",
+            "score": 9,
+            "pass": true,
+            "evidence": "_build_plan gates on saves_stage_fingerprint; dev/Branch tests assert no reads and no volume_anomaly; backfill skip only for orders with exact message; backfill=True only on orders record, False on transform/reverse-sync and by default. Not 10: dev/Branch tests do not assert Load Records."
+          },
+          {
+            "dimensionId": "read-failure-passes-sanitized",
+            "score": 9,
+            "pass": true,
+            "evidence": "Own try/except, not _guard; exact type-only message asserted for WarehouseUnreachable and AttributeError; secret-bearing RuntimeError asserted absent everywhere. Not 10: exact message not asserted for the secret case."
+          },
+          {
+            "dimensionId": "resume-and-baseline-call-shape",
+            "score": 10,
+            "pass": true,
+            "evidence": "Protocol in ports.py; fake records exact tuples; multi-table Step read list asserted exactly; resume test asserts the bare PASSED_EARLIER report and no reads for it."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "load-history-baseline-store",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-04T19:01:07Z",
+      "baseRef": "d396e223eb152bdfd72d3a673b6960b6746452b2",
+      "baseDirty": true,
+      "notes": "Already dirty at start (phases 1-2 + horizon memory, uncommitted): docs/roadmaps/agentic-dataops/{decisions,discoveries,state}.md, src/adops/application/{ports,run_pipeline}.py, src/adops/domain/checks.py, tests/unit/application/{fakes,test_run_pipeline}.py, tests/unit/domain/{test_checks,test_pipeline}.py, horizon-33 roadmap files. Changed: src/adops/infrastructure/warehouse_schemas.py, src/adops/infrastructure/load_history_store.py, tests/unit/infrastructure/test_load_history_store.py, tests/unit/infrastructure/test_warehouse_schemas.py. create_adops_tables gains added_columns (table -> column -> type): ALTER TABLE ADD COLUMN IF NOT EXISTS for missing columns inside the Postgres advisory-lock transaction; table_columns helper; is_backfill BOOLEAN written from LoadRecord.backfill; recent_loaded_rows reads read-only (missing table -> [], old table without is_backfill read unfiltered and left untouched), errors -> bare WarehouseUnreachable; DuckDB+Postgres tests incl. 2-process migration race. Compensation known: is_backfill is nullable and ignored by older readers, so a code rollback needs no column drop.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-04T20:57:50Z",
+      "gateRun": "g2 ruff: pass; g3 identifier guard: pass; g4/g8/g11 unit+coverage (3498 passed, 1 skipped outside phase files, 100%): pass; g1, g5, g6, g7, g9, g10, g12: not applicable (untouched)",
+      "gradeResult": {
+        "phaseId": "load-history-baseline-store",
+        "dimensionScores": [
+          {
+            "dimensionId": "idempotent-column-migration",
+            "score": 10,
+            "pass": true,
+            "evidence": "Old 10-column table + 3 rows migrated twice on DuckDB and Postgres, rows unchanged, is_backfill NULL; ALTER inside pg_advisory_xact_lock (rollback test); plain BOOLEAN. Above 9: 2-process migration race test passes over several rounds; no ALTER when column present."
+          },
+          {
+            "dimensionId": "baseline-read-filter",
+            "score": 10,
+            "pass": true,
+            "evidence": "One test seeds a decoy per filter (check_failed, NULL rows, backfill, other pipeline/step/table, prod) plus a started_at-vs-finished_at ordering trap, asserts exact [30,20,10] on both engines; 12-row limit test; NULL is_backfill row included; IS NOT TRUE and LOADED constant."
+          },
+          {
+            "dimensionId": "first-read-after-upgrade",
+            "score": 10,
+            "pass": true,
+            "evidence": "Missing table -> [] and nothing created; old 5-row table read newest-first with no prior record() and is_backfill still absent after the read; both engines. Read leaves the table untouched by design (table_columns check)."
+          },
+          {
+            "dimensionId": "errors-hold-no-driver-text",
+            "score": 10,
+            "pass": true,
+            "evidence": "Bare WarehouseUnreachable raised outside except (no __cause__/__context__); sentinel-password Postgres test asserts str()=='' and no sentinel/host in str/repr; DuckDB locked file parametrized for the read; backfill True/False read back next to rows_loaded 0 and 9."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "wire-volume-check-into-runs",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-05T00:26:21Z",
+      "baseRef": "d396e223eb152bdfd72d3a673b6960b6746452b2",
+      "baseDirty": true,
+      "notes": "already dirty at start: phases 1-3 files + h33 docs (see git status at baseRef). Changed this phase: src/adops/interface/run_command.py, tests/unit/interface/test_run_command.py, tests/unit/interface/test_backfill_command.py, tests/unit/interface/test_server.py. run_in_environment builds the WarehouseLoadHistoryStore once and passes it as load_history and (stage/prod only) load_baseline, plus backfill_table=rewind.table; history fakes implement recent_loaded_rows; Server fake takes the new keywords explicitly. Unit suite 3502 passed, 100% coverage.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-05T00:42:16Z",
+      "gateRun": "uv run ruff check; ADOPS_TEST_POSTGRES_DSN=… uv run pytest tests/unit --cov --cov-report=term-missing (3502 passed, 100%)",
+      "gradeResult": {
+        "phaseId": "wire-volume-check-into-runs",
+        "dimensionScores": [
+          {
+            "dimensionId": "real-runs-get-the-reader",
+            "score": 9,
+            "pass": true,
+            "evidence": "Store built once and passed as load_history and load_baseline (stage/prod); stage/dev/Server tests assert identity, absence, explicit fake keywords; real recent_loaded_rows reads asserted. Not 10: no new test pins lock/built_for ordering."
+          },
+          {
+            "dimensionId": "backfill-marks-only-rewound-table",
+            "score": 10,
+            "pass": true,
+            "evidence": "Keyword and resulting Load Records asserted end to end through the real run_pipeline in both backfill and run_command tests, plus skipped/pass Check output lines."
+          },
+          {
+            "dimensionId": "gates-green-without-loosening",
+            "score": 10,
+            "pass": true,
+            "evidence": "3502 passed, 100% line+branch, ruff clean, no removed asserts; every touched fake keeps explicit keyword parameters and the Server no-backfill assertion was added."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "document-volume-anomaly-check",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-05T00:43:28Z",
+      "baseRef": "d396e223eb152bdfd72d3a673b6960b6746452b2",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/ports.py,src/adops/application/run_pipeline.py,src/adops/domain/checks.py,src/adops/infrastructure/load_history_store.py,src/adops/infrastructure/warehouse_schemas.py,src/adops/interface/run_command.py,tests/unit/application/fakes.py,tests/unit/application/test_run_pipeline.py,tests/unit/domain/test_checks.py,tests/unit/domain/test_pipeline.py,tests/unit/infrastructure/test_load_history_store.py,tests/unit/infrastructure/test_warehouse_schemas.py,tests/unit/interface/test_backfill_command.py,tests/unit/interface/test_run_command.py,tests/unit/interface/test_server.py,docs/roadmaps/agentic-dataops/horizons/horizon-33-volume-anomaly-checks-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-33-volume-anomaly-checks-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-33-volume-anomaly-checks-roadmap.review.md,docs/roadmaps/agentic-dataops/horizons/horizon-33-volume-anomaly-checks-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-33-volume-anomaly-checks-roadmap.status.last_good.json | changed: docs/adr/0021-volume-anomaly-check-over-load-history.md (new), docs/adr/0013-built-in-checks-on-every-sync.md, GLOSSARY.md, README.md, docs/playbooks/promotion.md — ADR-0021 states the rule (median of last 10 LOADED non-backfill loads, 10x, min history 5, 1,000-row spike floor, FR drop only at median >= 1,000, Incremental never halts on a drop, stage/prod only, backfill-table-only skip + is_backfill, unreadable history passes, no rollback), the 6-of-10 skip catch-up with a worked invented example, and the Sync-engine rows_loaded contract; ADR-0013 Amended-by-ADR-0021 paragraph; GLOSSARY new \"Load volume\" section (Volume Anomaly Check, Load Baseline, Spike, Drop (volume), Backfill Load) + Load Record is_backfill; existing Branch \"Drop\" term kept and cross-referenced, so the volume term is headed \"Drop (volume)\"; README lists volume_anomaly; promotion.md backfill bullet + \"When the volume Check halts a run\" with skip_checks YAML. Examples use invented invoices/billing_sync names. identifier_guard + ruff pass. | graded first pass 10/10/9 by helper; no compensation declared (revert the 5 doc files to undo).",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-05T00:51:56Z",
+      "gateRun": "uv run ruff check: pass; uv run python scripts/identifier_guard.py: pass; uv run pytest tests/unit --cov (ADOPS_TEST_POSTGRES_DSN): pass (3502 passed, 1 skipped, 100%); wheel/e2e/connector gates not run (paths untouched)",
+      "gradeResult": {
+        "phaseId": "document-volume-anomaly-check",
+        "dimensionScores": [
+          {
+            "dimensionId": "docs-match-confirmed-rules",
+            "score": 10,
+            "pass": true,
+            "evidence": "Every confirmed value present and matches checks.py constants; halt, backfill-skip and unreadable-history strings byte-match the code; worked median arithmetic correct; skip_checks YAML with reason."
+          },
+          {
+            "dimensionId": "identifier-guard-clean",
+            "score": 10,
+            "pass": true,
+            "evidence": "identifier_guard exits 0; examples use invented names (invoices, sync_billing) found nowhere in templates or e2e; no commit, no --no-verify."
+          },
+          {
+            "dimensionId": "upgrade-and-engine-guidance",
+            "score": 9,
+            "pass": true,
+            "evidence": "6-of-10 catch-up with reason and worked example; engine rows_loaded contract stated. Not 10: at exactly 5 new loads the median averages old and new, so the risk statement is slightly broad."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "volume-anomaly-server-e2e",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-05T00:55:46Z",
+      "baseRef": "d396e223eb152bdfd72d3a673b6960b6746452b2",
+      "baseDirty": true,
+      "notes": "Already dirty at start (phases 1-5 uncommitted): GLOSSARY.md,README.md,docs/adr/0013-built-in-checks-on-every-sync.md,docs/playbooks/promotion.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/ports.py,src/adops/application/run_pipeline.py,src/adops/domain/checks.py,src/adops/infrastructure/load_history_store.py,src/adops/infrastructure/warehouse_schemas.py,src/adops/interface/run_command.py,tests/unit/application/fakes.py,tests/unit/application/test_run_pipeline.py,tests/unit/domain/test_checks.py,tests/unit/domain/test_pipeline.py,tests/unit/infrastructure/test_load_history_store.py,tests/unit/infrastructure/test_warehouse_schemas.py,tests/unit/interface/test_backfill_command.py,tests/unit/interface/test_run_command.py,tests/unit/interface/test_server.py,docs/adr/0021-volume-anomaly-check-over-load-history.md,docs/roadmaps/agentic-dataops/horizons/horizon-33-volume-anomaly-checks-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-33-volume-anomaly-checks-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-33-volume-anomaly-checks-roadmap.review.md,docs/roadmaps/agentic-dataops/horizons/horizon-33-volume-anomaly-checks-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-33-volume-anomaly-checks-roadmap.status.last_good.json | Changed: tests/e2e/test_server.py (only file this phase). Adds test_postgres_server_halts_a_load_far_above_the_table_history: seeds 5 LOADED customers Load Records (20 rows), adds 1,200 Source rows, waits (120 s cap) for the first scheduled run created after the spike, asserts FAILURE + volume_anomaly spike message with numbers, newest customers record check_failed/1220, later Steps skipped; cleans up in finally. Local: new case 114 s; full -k 'test_server and postgres' 8 passed in 14m58s. CI run not yet done (change not pushed). | grading payload: notes + 1 file, ~135 diff lines. No compensation.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-05T01:26:57Z",
+      "gateRun": [
+        {
+          "name": "ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "unit+coverage",
+          "command": "uv run pytest tests/unit --cov (3502 passed, 1 skipped, 100.00%)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "e2e-postgres",
+          "command": "uv run pytest tests/e2e -m e2e -k 'test_server and postgres' (8 passed in 898 s; volume case 114 s)",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "volume-anomaly-server-e2e",
+        "dimensionScores": [
+          {
+            "dimensionId": "spike-halts-scheduled-run",
+            "score": 10,
+            "pass": true,
+            "evidence": "Exact 5 seeded rows; waits only for runs created after the spike; asserts FAILURE, message with 1220/200/median 20, newest record check_failed/1220, later Steps skipped. 10 over 9: message numbers and rows_loaded asserted exactly."
+          },
+          {
+            "dimensionId": "ci-time-budget",
+            "score": 8,
+            "pass": true,
+            "evidence": "Seeded history, one 120 s halt wait failing with the daemon log tail, duration printed in finally; local case 114 s, Postgres selection 14m58s; no CI run yet, so 8."
+          },
+          {
+            "dimensionId": "no-cross-test-leakage",
+            "score": 8,
+            "pass": true,
+            "evidence": "Finally removes Source spike rows and seeded records; schedule stopped after the halt; function-scoped fixture with compose down -v; full local selection passed; not shown in CI, so 8."
+          }
+        ],
+        "overallPass": true
+      }
+    }
+  ]
+}

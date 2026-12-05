@@ -303,6 +303,24 @@ class FakeLoadHistory:
         self.records += records
 
 
+BaselineRead = tuple[str, str, str, int]
+
+
+@dataclass
+class FakeLoadBaselineReader:
+    """Past rows loaded per table, newest first; records every read and can fail every read."""
+
+    rows: dict[str, list[int]] = field(default_factory=dict)
+    fail_with: Exception | None = None
+    reads: list[BaselineRead] = field(default_factory=list)
+
+    def recent_loaded_rows(self, pipeline: str, step: str, table: str, limit: int) -> list[int]:
+        self.reads.append((pipeline, step, table, limit))
+        if self.fail_with is not None:
+            raise self.fail_with
+        return self.rows.get(table, [])[:limit]
+
+
 @dataclass
 class FakeTelemetry:
     """Keeps each export call's records, one entry per call, unless told to fail."""

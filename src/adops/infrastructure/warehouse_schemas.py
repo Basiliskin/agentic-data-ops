@@ -47,27 +47,59 @@ def scratch_client(
             yield client
 
 
-def create_adops_tables(client: SqlClientBase[Any], tables: Mapping[str, str]) -> None:
+def create_adops_tables(
+    client: SqlClientBase[Any],
+    tables: Mapping[str, str],
+    added_columns: Mapping[str, Mapping[str, str]] | None = None,
+) -> None:
     """Creates the client's schema and each missing table, given as name -> column definitions.
 
-    Two Postgres sessions creating the same schema or table at once can fail on a catalog unique
-    index, so there the DDL runs under a transaction-scoped advisory lock. DuckDB has one writer.
+    `added_columns` (table -> column -> type) names columns added after a table first shipped:
+    CREATE TABLE IF NOT EXISTS never alters a table an older adops created, so they are added.
+    Two Postgres sessions creating the same schema, table or column at once can fail on a catalog
+    unique index, so there the DDL runs under a transaction-scoped advisory lock. DuckDB has one
+    writer.
     """
+    added = added_columns or {}
     if not isinstance(client, Psycopg2SqlClient):
-        _create_tables(client, tables)
+        _create_tables(client, tables, added)
         return
     with client.begin_transaction():
         client.execute_sql("SELECT pg_advisory_xact_lock(%s, %s)", *ADOPS_DDL_LOCK_KEY)
-        _create_tables(client, tables)
+        _create_tables(client, tables, added)
 
 
-def _create_tables(client: SqlClientBase[Any], tables: Mapping[str, str]) -> None:
+def table_columns(client: SqlClientBase[Any], table: str) -> set[str]:
+    """The column names of a table in the client's schema; empty when the table does not exist."""
+    rows = client.execute_sql(
+        "SELECT column_name FROM information_schema.columns "
+        "WHERE table_schema = %s AND table_name = %s",
+        client.dataset_name,
+        table,
+    )
+    return {name for (name,) in rows}
+
+
+def _create_tables(
+    client: SqlClientBase[Any],
+    tables: Mapping[str, str],
+    added_columns: Mapping[str, Mapping[str, str]],
+) -> None:
     if not client.has_dataset():
         client.create_dataset()
     for table, columns in tables.items():
-        client.execute_sql(
-            f"CREATE TABLE IF NOT EXISTS {client.make_qualified_table_name(table)} ({columns})"
-        )
+        qualified = client.make_qualified_table_name(table)
+        client.execute_sql(f"CREATE TABLE IF NOT EXISTS {qualified} ({columns})")
+        wanted = added_columns.get(table, {})
+        if not wanted:
+            continue
+        # Checked first so a table that already has the columns is not locked by an ALTER.
+        present = table_columns(client, table)
+        for name, column_type in wanted.items():
+            if name not in present:
+                client.execute_sql(
+                    f"ALTER TABLE {qualified} ADD COLUMN IF NOT EXISTS {name} {column_type}"
+                )
 
 
 class WarehouseSchemaAdmin:
@@ -87,9 +119,7 @@ class WarehouseSchemaAdmin:
     def drop(self, warehouse: ResolvedWarehouse, schema: str) -> None:
         self._in_warehouse(warehouse, lambda client: _drop_schema(client, schema))
 
-    def none_exist(
-        self, warehouse: ResolvedWarehouse, tables: Collection[tuple[str, str]]
-    ) -> bool:
+    def none_exist(self, warehouse: ResolvedWarehouse, tables: Collection[tuple[str, str]]) -> bool:
         """True when the Warehouse has none of the (Source, table) raw tables; False for none.
 
         Table names are compared as dlt loads them (snake_case).

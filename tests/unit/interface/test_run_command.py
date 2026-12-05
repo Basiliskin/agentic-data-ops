@@ -6,6 +6,7 @@ import time
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import NoReturn
 
@@ -69,7 +70,7 @@ from adops.infrastructure.dbt_transform import (
 )
 from adops.infrastructure.deploy_state_store import WarehouseDeployStateStore
 from adops.infrastructure.dlt_state_folder import IDENTITY_FILE
-from adops.infrastructure.dlt_sync import DltSync, _resource, source_engine
+from adops.infrastructure.dlt_sync import CursorRewind, DltSync, _resource, source_engine
 from adops.infrastructure.load_history_store import LOAD_HISTORY_TABLE, WarehouseLoadHistoryStore
 from adops.infrastructure.otel_export import OtlpRunTelemetry
 from adops.infrastructure.postgres_reverse_sync import PostgresReverseSync
@@ -264,6 +265,7 @@ class InMemoryLoadHistory:
     built_for: list[tuple[str, str, ResolvedWarehouse]] = field(default_factory=list)
     error: Exception | None = None
     locks: object | None = None
+    baseline_reads: list[tuple[str, list[int]]] = field(default_factory=list)
 
     def mark(self, event: str) -> None:
         if self.locks is not None:
@@ -274,6 +276,17 @@ class InMemoryLoadHistory:
         if self.error is not None:
             raise self.error
         self.records += records
+
+    def recent_loaded_rows(self, pipeline: str, step: str, table: str, limit: int) -> list[int]:
+        rows = [
+            r.rows_loaded
+            for r in reversed(self.records)
+            if (r.pipeline, r.step, r.table, r.outcome) == (pipeline, step, table, LOADED)
+            and not r.backfill
+            and r.rows_loaded is not None
+        ][:limit]
+        self.baseline_reads.append((table, rows))
+        return rows
 
 
 @pytest.fixture(autouse=True)
@@ -3145,6 +3158,66 @@ def test_a_load_history_failure_leaves_a_failed_run_failed(
     assert result.exit_code == 1
     assert LOAD_RECORD_PROBLEM in result.output.splitlines()
     assert result.output.splitlines()[-1] == "Pipeline shop_sync failed in Environment stage."
+
+
+@pytest.fixture
+def pipeline_calls(monkeypatch) -> list[dict[str, object]]:
+    calls: list[dict[str, object]] = []
+    real = run_command.run_pipeline
+
+    def capture(*args, **options):
+        calls.append(options)
+        return real(*args, **options)
+
+    monkeypatch.setattr(run_command, "run_pipeline", capture)
+    return calls
+
+
+def test_a_stage_run_judges_volumes_against_its_own_load_history(
+    project, branch_project, load_history, pipeline_calls
+):
+    assert invoke(project, "--env", "stage").exit_code == 0
+    load_history.baseline_reads.clear()
+
+    result = invoke(project, "--env", "stage")
+
+    assert result.exit_code == 0, result.output
+    assert all(
+        call["load_baseline"] is call["load_history"] is load_history for call in pipeline_calls
+    )
+    assert [call["backfill_table"] for call in pipeline_calls] == [None, None]
+    assert load_history.built_for == [("stage", "postgres", STAGE_WAREHOUSE)] * 2
+    assert load_history.baseline_reads == [("customers", [20]), ("orders", [2])]
+    assert "  check orders volume_anomaly: pass" in result.output.splitlines()
+
+
+def test_a_dev_run_judges_no_volumes(project, branch_project, load_history, pipeline_calls):
+    result = invoke(project)
+
+    assert result.exit_code == 0, result.output
+    [options] = pipeline_calls
+    assert options["load_baseline"] is None and options["backfill_table"] is None
+    assert "volume_anomaly" not in result.output
+
+
+def test_a_rewound_run_names_its_table_as_the_backfill(
+    project, branch_project, sync, orchestrator, load_history, pipeline_calls, monkeypatch
+):
+    monkeypatch.setattr(run_command, "build_sync", lambda *_, **__: sync)
+    rewind = CursorRewind("orders", datetime(2026, 3, 1, tzinfo=UTC))
+
+    result = run_command.run_in_environment(
+        project, "shop_sync", "stage", orchestrator, rewind=rewind
+    )
+
+    assert all(step.status is StepStatus.PASSED for step in result.steps)
+    [options] = pipeline_calls
+    assert options["backfill_table"] == "orders"
+    assert options["load_baseline"] is load_history
+    assert {(r.table, r.backfill) for r in load_history.records if r.step == "sync_shop"} == {
+        ("customers", False),
+        ("orders", True),
+    }
 
 
 def test_the_load_history_store_lives_in_the_environments_warehouse(tmp_path):

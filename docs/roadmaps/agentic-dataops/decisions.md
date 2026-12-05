@@ -250,3 +250,9 @@
 - 2026-12-04 | horizon 32 | Each open h24 concurrency question gets a local Postgres unit-tier test (subprocesses, forced overlap); only what fails is fixed; answers go in docs/playbooks/promotion.md — user choice
 - 2026-12-04 | horizon 32 | Only adops run --all gets dependency order; Server schedules keep firing independently — user choice
 - 2026-12-04 | horizon 32 | Horizon 32 keeps 6 phases over the 5-phase soft target so all three soak gaps land together — user choice
+- 2026-12-04 | horizon 33 | volume_anomaly is a built-in skippable Check on Sync tables only, stage/prod only; dev and Branch runs emit no result — user choice
+- 2026-12-04 | horizon 33 | volume_anomaly halts when rows_loaded >= 1,000 and > 10x the median of the last 10 LOADED non-backfill loads; needs 5 loads; Full Refresh drop (< median/10) judged only at median >= 1,000 — user choice
+- 2026-12-04 | horizon 33 | Incremental tables never halt on a drop; only on a spike — user choice
+- 2026-12-04 | horizon 33 | In adops backfill only the rewound table skips volume_anomaly and its Load Record is marked is_backfill; other tables are checked and count — user choice
+- 2026-12-04 | horizon 33 | A failed Load Baseline read passes volume_anomaly with a type-only message; never fails or retries the Step
+- 2026-12-04 | horizon 33 | volume_anomaly proof is unit tests plus one Postgres Server e2e case with 5 seeded history rows; if the job passes 20 min, raise its timeout — user choice

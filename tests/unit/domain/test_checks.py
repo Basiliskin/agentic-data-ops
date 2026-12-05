@@ -14,6 +14,7 @@ from adops.domain.checks import (
     evaluate_load_checks,
     evaluate_preflight_checks,
     evaluate_reverse_sync,
+    evaluate_volume_check,
 )
 from adops.domain.pipeline import (
     AcceptedValuesCheck,
@@ -626,3 +627,107 @@ def test_a_skipped_reverse_sync_check_carries_its_reason():
         "customer_stats: max_change skipped — first full load",
     )
     assert [r.status for r in results].count(CheckStatus.SKIPPED) == 1
+
+
+def volume(table: SyncTable, rows_loaded: int | None, baseline: list[int]) -> CheckResult:
+    result = evaluate_volume_check(table, rows_loaded, baseline)
+    assert isinstance(result, CheckResult)
+    assert result.check == "volume_anomaly"
+    assert result.table == table.name
+    return result
+
+
+@pytest.mark.parametrize("table", [FULL, INCREMENTAL])
+@pytest.mark.parametrize(
+    ("baseline", "rows_loaded", "status"),
+    [
+        ([100] * 5, 1000, CheckStatus.PASS),
+        ([100] * 5, 1001, CheckStatus.FAIL),
+        ([50] * 5, 999, CheckStatus.PASS),
+        ([0] * 5, 999, CheckStatus.PASS),
+        ([0] * 5, 1000, CheckStatus.FAIL),
+    ],
+)
+def test_a_spike_fails_only_above_ten_times_the_median_and_at_least_1000_rows(
+    table, baseline, rows_loaded, status
+):
+    assert volume(table, rows_loaded, baseline).status == status
+
+
+@pytest.mark.parametrize(
+    ("baseline", "rows_loaded", "status"),
+    [
+        ([1000] * 5, 99, CheckStatus.FAIL),
+        ([1000] * 5, 100, CheckStatus.PASS),
+        ([999] * 5, 0, CheckStatus.PASS),
+    ],
+)
+def test_a_full_refresh_drop_fails_below_a_tenth_of_a_median_of_at_least_1000(
+    baseline, rows_loaded, status
+):
+    assert volume(FULL, rows_loaded, baseline).status == status
+
+
+def test_an_incremental_drop_never_fails():
+    assert volume(INCREMENTAL, 0, [10000] * 5).status == CheckStatus.PASS
+
+
+def test_only_the_newest_ten_loads_count():
+    baseline = [100] * 10 + [100000] * 5
+
+    assert volume(FULL, 1001, baseline).status == CheckStatus.FAIL
+
+
+@pytest.mark.parametrize(("loads", "status"), [(4, CheckStatus.PASS), (5, CheckStatus.FAIL)])
+def test_fewer_than_five_past_loads_always_pass(loads, status):
+    assert volume(FULL, 5000, [100] * loads).status == status
+
+
+@pytest.mark.parametrize("table", [FULL, INCREMENTAL])
+def test_an_unmeasured_row_count_passes(table):
+    result = volume(table, None, [100] * 10)
+
+    assert result.status == CheckStatus.PASS
+    assert result.message == f"{table.name}: volume_anomaly passed"
+
+
+def test_a_spike_message_holds_the_counts_median_and_threshold():
+    result = volume(INCREMENTAL, 5000, [100, 300, 200, 100, 400, 100])
+
+    assert result.message == (
+        "orders: volume_anomaly failed — spike: 5000 rows loaded, more than 1500"
+        " (10x the median 150 of the last 6 loads)"
+    )
+
+
+def test_a_drop_message_holds_the_counts_median_and_threshold():
+    result = volume(FULL, 12, [2000, 2001, 2000, 2001, 2000, 2001])
+
+    assert result.message == (
+        "customers: volume_anomaly failed — drop: 12 rows loaded, fewer than 200.05"
+        " (1/10 of the median 2000.5 of the last 6 loads)"
+    )
+
+
+def test_volume_anomaly_is_skipped_with_its_reason_and_not_evaluated():
+    table = FULL.model_copy(
+        update={"skip_checks": SkipChecks(checks=["volume_anomaly"], reason="bursty table")}
+    )
+
+    result = volume(table, 1_000_000, [1] * 10)
+
+    assert result.status == CheckStatus.SKIPPED
+    assert result.message == "customers: volume_anomaly skipped — bursty table"
+
+
+def test_skipping_volume_anomaly_without_a_reason_is_rejected():
+    with pytest.raises(ValueError, match="must explain why these Checks are skipped"):
+        SkipChecks(checks=["volume_anomaly"], reason="  ")
+
+
+@pytest.mark.parametrize("table", [FULL, INCREMENTAL])
+def test_load_checks_never_include_volume_anomaly(table):
+    checks = [r.check for r in evaluate_load_checks(table, load_facts())]
+
+    assert "volume_anomaly" not in checks
+    assert CheckName.VOLUME_ANOMALY in table.applicable_checks()

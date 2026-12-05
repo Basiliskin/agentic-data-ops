@@ -341,7 +341,7 @@ class LoadRecord:
     """One Step's result in one stage or prod run; a Sync Step has one record per table.
 
     `outcome` is LOADED for a table of a passed Sync Step, otherwise the Step's status.
-    Times are None for a Step that never started.
+    Times are None for a Step that never started. `backfill` marks the table a backfill rewound.
     """
 
     run_id: str
@@ -354,11 +354,22 @@ class LoadRecord:
     started_at: datetime | None
     finished_at: datetime | None
     rows_loaded: int | None
+    backfill: bool = False
 
 
 @runtime_checkable
 class LoadHistory(Protocol):
     def record(self, records: Sequence[LoadRecord]) -> None: ...
+
+
+@runtime_checkable
+class LoadBaselineReader(Protocol):
+    def recent_loaded_rows(self, pipeline: str, step: str, table: str, limit: int) -> list[int]:
+        """Rows loaded by the table's last `limit` Loaded, non-backfill records, newest first.
+
+        Records without a row count are left out.
+        """
+        ...
 
 
 @runtime_checkable

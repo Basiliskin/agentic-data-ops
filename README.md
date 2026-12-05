@@ -29,8 +29,9 @@ as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yo
   (full refresh or incremental by cursor), transform with plain [dbt](https://www.getdbt.com)
   models, reverse ETL back into Postgres, and schedules on [Dagster](https://dagster.io).
 - **Data quality checks built in.** Unique keys, not-null, accepted values, minimum row counts,
-  freshness, no row loss, and a max-change guard on reverse sync. A failed check stops the run, so
-  later steps never see bad data.
+  freshness, no row loss, a max-change guard on reverse sync, and `volume_anomaly`, which halts a
+  stage or prod load that is far bigger (or, for a full refresh, far smaller) than that table's last
+  10 loads. A failed check stops the run, so later steps never see bad data.
 - **Alerts when a table stops loading.** Separate from the `freshness` check (which runs inside a
   run), `stale_after: 6h` on a table makes the stage and prod Server send one alert when that table
   hasn't loaded in time, for example because its schedule stopped or was paused, and one recovery

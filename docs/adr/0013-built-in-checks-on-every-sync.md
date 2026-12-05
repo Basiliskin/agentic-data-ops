@@ -7,3 +7,5 @@ Breaking Change detection (schema snapshot vs the last successful run) and user-
 **Considered Options:** user-declared checks only (new flows would run unguarded); built-in Checks that can never be skipped (a Source that deletes rows on purpose would fail every run).
 
 **Amended by ADR-0017 (2026-11-28):** an Incremental Sync from a document Source gets one more built-in Check, which fails when documents lack the cursor field. Child tables get the key Checks and "rows written equal list items read" instead of "no row loss" and "row count matches the Source", which a normal edit of a list would fail or the Source cannot measure.
+
+**Amended by ADR-0021 (2026-12-05):** every Sync table also gets the built-in `volume_anomaly` Check in stage and prod runs. It fails when a load writes at least 1,000 rows and more than 10x the median of the table's last 10 loaded, non-backfill loads, or, for a Full Refresh table whose median is at least 1,000, fewer than a tenth of it. It needs 5 past loads, skips only the table an `adops backfill` rewinds, and is skipped like the others with `skip_checks` and a reason.

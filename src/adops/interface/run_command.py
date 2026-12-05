@@ -13,7 +13,6 @@ from opentelemetry.util.re import parse_env_headers
 from adops.application.ports import (
     Clock,
     DeployStateStore,
-    LoadHistory,
     Orchestrator,
     ProjectFiles,
     ResolvedConnection,
@@ -244,7 +243,7 @@ def build_deploy_state_store(
 
 def build_load_history_store(
     project: Path, environment: str, kind: str, warehouse: ResolvedWarehouse
-) -> LoadHistory:
+) -> WarehouseLoadHistoryStore:
     return WarehouseLoadHistoryStore(project, kind, warehouse, environment=environment)
 
 
@@ -822,6 +821,7 @@ def run_in_environment(
                 fingerprinting,
                 records,
             )
+        history = build_load_history_store(project, environment, kind, warehouse)
         return run_pipeline(
             pipeline_text,
             settings_text,
@@ -842,10 +842,12 @@ def run_in_environment(
             fingerprinting,
             records=records,
             deploy=deploy,
-            load_history=build_load_history_store(project, environment, kind, warehouse),
+            load_history=history,
             telemetry=telemetry,
             resume_from=resume_from,
             segment=segment,
+            load_baseline=history if environment in FINGERPRINT_ENVIRONMENTS else None,
+            backfill_table=None if rewind is None else rewind.table,
         )
 
     return _holding_lock(

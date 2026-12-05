@@ -5,9 +5,13 @@ from typing import Any
 
 from dlt.destinations.sql_client import SqlClientBase
 
-from adops.application.ports import LoadRecord, ResolvedWarehouse, WarehouseUnreachable
+from adops.application.ports import LOADED, LoadRecord, ResolvedWarehouse, WarehouseUnreachable
 from adops.infrastructure.dlt_sync import DEFAULT_LAYOUT, warehouse_destination
-from adops.infrastructure.warehouse_schemas import create_adops_tables, scratch_client
+from adops.infrastructure.warehouse_schemas import (
+    create_adops_tables,
+    scratch_client,
+    table_columns,
+)
 
 LOAD_HISTORY_TABLE = "_adops_load_history"
 COLUMNS = (
@@ -21,17 +25,20 @@ COLUMNS = (
     "started_at",
     "finished_at",
     "rows_loaded",
+    "is_backfill",
 )
 LOAD_HISTORY_COLUMNS = (
     "run_id TEXT NOT NULL, pipeline TEXT NOT NULL, environment TEXT NOT NULL, "
     "step TEXT NOT NULL, step_kind TEXT NOT NULL, table_name TEXT, outcome TEXT NOT NULL, "
     "started_at TIMESTAMP WITH TIME ZONE, finished_at TIMESTAMP WITH TIME ZONE, "
-    "rows_loaded BIGINT"
+    "rows_loaded BIGINT, is_backfill BOOLEAN"
 )
+# Added after the table first shipped; NULL in older rows means not a backfill.
+ADDED_COLUMNS = {"is_backfill": "BOOLEAN"}
 
 
 class WarehouseLoadHistoryStore:
-    """The LoadHistory port backed by a table in the Environment's own adops schema."""
+    """The LoadHistory and LoadBaselineReader ports over the Environment's adops schema."""
 
     def __init__(
         self,
@@ -56,6 +63,15 @@ class WarehouseLoadHistoryStore:
         # Driver text can hold the DSN or the file path, so none of it is kept.
         raise WarehouseUnreachable()
 
+    def recent_loaded_rows(self, pipeline: str, step: str, table: str, limit: int) -> list[int]:
+        try:
+            with self._client() as client:
+                return _recent_loaded_rows(client, self._environment, pipeline, step, table, limit)
+        except Exception:
+            pass
+        # Driver text can hold the DSN or the file path, so none of it is kept.
+        raise WarehouseUnreachable()
+
     def _client(self) -> AbstractContextManager[SqlClientBase[Any]]:
         return scratch_client(
             "adops_load_history",
@@ -66,7 +82,11 @@ class WarehouseLoadHistoryStore:
 
 
 def _insert(client: SqlClientBase[Any], records: Sequence[LoadRecord]) -> None:
-    create_adops_tables(client, {LOAD_HISTORY_TABLE: LOAD_HISTORY_COLUMNS})
+    create_adops_tables(
+        client,
+        {LOAD_HISTORY_TABLE: LOAD_HISTORY_COLUMNS},
+        {LOAD_HISTORY_TABLE: ADDED_COLUMNS},
+    )
     qualified = client.make_qualified_table_name(LOAD_HISTORY_TABLE)
     placeholders = ", ".join(["%s"] * len(COLUMNS))
     with client.begin_transaction():
@@ -83,4 +103,28 @@ def _insert(client: SqlClientBase[Any], records: Sequence[LoadRecord]) -> None:
                 record.started_at,
                 record.finished_at,
                 record.rows_loaded,
+                record.backfill,
             )
+
+
+def _recent_loaded_rows(
+    client: SqlClientBase[Any], environment: str, pipeline: str, step: str, table: str, limit: int
+) -> list[int]:
+    # Read before any write after an upgrade, so the table may be missing or lack is_backfill.
+    columns = table_columns(client, LOAD_HISTORY_TABLE)
+    if not columns:
+        return []
+    not_backfill = " AND is_backfill IS NOT TRUE" if "is_backfill" in columns else ""
+    rows = client.execute_sql(
+        f"SELECT rows_loaded FROM {client.make_qualified_table_name(LOAD_HISTORY_TABLE)} "
+        "WHERE environment = %s AND pipeline = %s AND step = %s AND table_name = %s "
+        f"AND outcome = %s AND rows_loaded IS NOT NULL{not_backfill} "
+        "ORDER BY finished_at DESC NULLS LAST LIMIT %s",
+        environment,
+        pipeline,
+        step,
+        table,
+        LOADED,
+        limit,
+    )
+    return [rows_loaded for (rows_loaded,) in rows]

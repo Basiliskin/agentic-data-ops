@@ -308,9 +308,14 @@ class FingerprintStore:
 @dataclass
 class LoadHistory:
     records: list[LoadRecord] = field(default_factory=list)
+    baseline_reads: list[tuple[str, str, str, int]] = field(default_factory=list)
 
     def record(self, records) -> None:
         self.records += records
+
+    def recent_loaded_rows(self, pipeline: str, step: str, table: str, limit: int) -> list[int]:
+        self.baseline_reads.append((pipeline, step, table, limit))
+        return [2] * limit
 
 
 def test_a_stage_backfill_writes_the_reverse_sync_target_and_load_records(
@@ -344,6 +349,15 @@ def test_a_stage_backfill_writes_the_reverse_sync_target_and_load_records(
     assert locks.timeouts == [DEFAULT_LOCK_TIMEOUT]
     assert locks.pipelines == ["shop_sync"]
     assert set(fingerprints.saved["shop_sync"]) == {"sync_shop", "push_stats"}
+    assert {(record.table, record.backfill) for record in history.records} == {
+        ("customers", False),
+        ("orders", True),
+        (None, False),
+    }
+    assert [table for _, _, table, _ in history.baseline_reads] == ["customers"]
+    lines = result.output.splitlines()
+    assert "  check customers volume_anomaly: pass" in lines
+    assert "  check orders volume_anomaly: skipped" in lines
 
 
 def test_a_normal_run_builds_its_sync_without_a_rewind(project, monkeypatch, locks):

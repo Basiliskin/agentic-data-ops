@@ -26,6 +26,7 @@ from demo_project import (
     connect,
     dagster_meta,
     init_demo,
+    shop,
     warehouse,
 )
 from dotenv import dotenv_values
@@ -36,9 +37,12 @@ from adops.application.alerts import (
     TABLE_RECOVERED_MESSAGE,
     TABLE_STALE_MESSAGE,
 )
+from adops.application.ports import LOADED, StepStatus
 from adops.application.run_pipeline import current_fingerprints
 from adops.domain.loader import load_pipeline
 from adops.infrastructure.dagster_server import DEAD_RUN_FAILURE, PIPELINE_TAG, RELEASE_TAG
+from adops.infrastructure.dlt_sync import DEFAULT_LAYOUT
+from adops.infrastructure.load_history_store import LOAD_HISTORY_TABLE
 from adops.infrastructure.release_folders import KEEP_NEWEST
 from adops.infrastructure.run_liveness import LIVENESS_HELD, LIVENESS_TAG
 from adops.infrastructure.step_fingerprint_store import FINGERPRINT_TABLE, ProjectTree
@@ -755,6 +759,129 @@ def test_paused_schedule_sends_one_stale_alert_then_a_recovery_notice(
     finally:
         took = time.monotonic() - began
         print(f"\nfreshness case [{server.demo.warehouse_kind}] took {took:.0f}s")
+
+
+SYNC_STEP = "sync_shop"
+LATER_STEPS = ("transform_shop", "reverse_sync_customer_stats")
+SPIKED_TABLE = "customers"
+SEEDED_LOADS = 5
+SEEDED_ROWS = 20
+SPIKED_ROWS = 1220
+HALT_DEADLINE_SECONDS = 120
+LOAD_HISTORY = f"{DEFAULT_LAYOUT.adops}.{LOAD_HISTORY_TABLE}"
+
+
+def seed_load_history(env):
+    """Older than any real load, so the Server's own loads stay the newest in the baseline."""
+    with connect_stage_warehouse(env) as conn:
+        for hours_ago in range(1, SEEDED_LOADS + 1):
+            conn.execute(
+                f"INSERT INTO {LOAD_HISTORY} (run_id, pipeline, environment, step, step_kind,"
+                " table_name, outcome, started_at, finished_at, rows_loaded, is_backfill)"
+                " VALUES (%s, %s, 'stage', %s, 'sync', %s, %s,"
+                " now() - make_interval(hours => %s), now() - make_interval(hours => %s),"
+                " %s, false)",
+                (f"seeded-{hours_ago}", PIPELINE, SYNC_STEP, SPIKED_TABLE, LOADED, hours_ago,
+                 hours_ago, SEEDED_ROWS),
+            )  # fmt: skip
+
+
+def spike_source_table(env):
+    added = SPIKED_ROWS - SEEDED_ROWS
+    shop(
+        env,
+        f"INSERT INTO {SPIKED_TABLE} (id, email, updated_at)"
+        f" SELECT n, 'spike' || n || '@example.com', now()"
+        f" FROM generate_series(1001, {1000 + added}) AS n",
+    )
+
+
+def wait_for_scheduled_run_created_after(server, after):
+    """The first scheduled run created after `after` (UTC), once it has finished."""
+    sql = (
+        "SELECT r.run_id, r.status, r.create_timestamp FROM runs r"
+        " JOIN run_tags t ON t.run_id = r.run_id"
+        " WHERE t.key = 'dagster/schedule_name' AND t.value = %s ORDER BY r.create_timestamp"
+    )
+    deadline = time.monotonic() + HALT_DEADLINE_SECONDS
+    while True:
+        runs = dagster_meta(server.demo.env, sql, SCHEDULE)
+        later = [
+            (run, status) for run, status, created in runs if created.replace(tzinfo=UTC) > after
+        ]
+        if later and later[0][1] not in IN_PROGRESS:
+            return later[0]
+        if time.monotonic() > deadline:
+            pytest.fail(
+                f"no scheduled run created after the spike finished in {HALT_DEADLINE_SECONDS}s;"
+                f" runs seen: {runs}\ndagster_daemon log tail:\n{server.daemon_log_tail()}"
+            )
+        time.sleep(POLL_SECONDS)
+
+
+def step_failure_text(env, run_id):
+    sql = "SELECT event FROM event_logs WHERE run_id = %s AND dagster_event_type = %s"
+    failure = DagsterEventType.STEP_FAILURE.value
+    return " ".join(event for (event,) in dagster_meta(env, sql, run_id, failure))
+
+
+def newest_spiked_record(env):
+    with connect_stage_warehouse(env) as conn:
+        return conn.execute(
+            f"SELECT run_id, outcome, rows_loaded FROM {LOAD_HISTORY}"
+            " WHERE pipeline = %s AND environment = 'stage' AND step = %s AND table_name = %s"
+            " ORDER BY finished_at DESC NULLS LAST LIMIT 1",
+            (PIPELINE, SYNC_STEP, SPIKED_TABLE),
+        ).fetchone()
+
+
+def step_outcomes(env, run_id):
+    with connect_stage_warehouse(env) as conn:
+        rows = conn.execute(
+            f"SELECT step, outcome FROM {LOAD_HISTORY} WHERE run_id = %s AND table_name IS NULL",
+            (run_id,),
+        ).fetchall()
+    return dict(rows)
+
+
+def remove_spike(env):
+    shop(env, f"DELETE FROM {SPIKED_TABLE} WHERE id > 1000")
+    with connect_stage_warehouse(env) as conn:
+        conn.execute(f"DELETE FROM {LOAD_HISTORY} WHERE run_id LIKE 'seeded-%'")
+
+
+@pytest.mark.parametrize("demo", ["postgres"], indirect=True)
+def test_postgres_server_halts_a_load_far_above_the_table_history(server):
+    began = time.monotonic()
+    env = server.demo.env
+    spiked = False
+    try:
+        wait_for_scheduled_success(server)
+        seed_load_history(env)
+        spiked = True
+        spiked_at = datetime.now(UTC)
+        spike_source_table(env)
+
+        run_id, status = wait_for_scheduled_run_created_after(server, spiked_at)
+        set_schedule(server, "stop")
+        wait_until_pipeline_idle(server)
+
+        assert status == "FAILURE"
+        failure = step_failure_text(env, run_id)
+        assert f"{SPIKED_TABLE}: volume_anomaly failed" in failure
+        spike = f"spike: {SPIKED_ROWS} rows loaded, more than {10 * SEEDED_ROWS}"
+        assert f"{spike} (10x the median {SEEDED_ROWS} of the last" in failure
+        record_run, outcome, rows_loaded = newest_spiked_record(env)
+        assert (outcome, rows_loaded) == (str(StepStatus.CHECK_FAILED), SPIKED_ROWS)
+        outcomes = step_outcomes(env, record_run)
+        assert {step: outcomes.get(step) for step in LATER_STEPS} == {
+            step: str(StepStatus.SKIPPED) for step in LATER_STEPS
+        }
+    finally:
+        if spiked:
+            remove_spike(env)
+        took = time.monotonic() - began
+        print(f"\nvolume anomaly case [{server.demo.warehouse_kind}] took {took:.0f}s")
 
 
 OTEL_SERVICES = ("otel_collector", "lgtm")

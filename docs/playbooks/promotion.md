@@ -452,6 +452,41 @@ adops backfill shop_sync orders --from 2026-02-01 --env stage
 - In stage and prod it is a real run: the Transform rebuilds and the **Reverse Sync writes its Target**.
   Use `--env dev` to see the reload with only a Preview of the Reverse Sync.
 - It is a command for people only; the Assistant cannot start a backfill.
+- Only the named table skips the `volume_anomaly` Check (its result reads `volume_anomaly skipped —
+  a backfill run reloads this table`), and its Load Record is marked as a backfill, so the big reload
+  never counts toward its normal volume. Every other table in the run is still checked.
+
+## When the volume Check halts a run
+
+In stage and prod, every Sync table has the built-in `volume_anomaly` Check
+([ADR-0021](../adr/0021-volume-anomaly-check-over-load-history.md)). Once a table has 5 or more
+past loads, it halts the run when a load writes at least 1,000 rows and more than 10 times the
+median of the table's last 10 loads, or, for a Full Refresh table whose median is at least 1,000,
+fewer than a tenth of it. An Incremental table never halts for loading few rows.
+
+**A halt does not undo the load.** The rows are already in the Warehouse table; the halt only
+stops the Transform and the Reverse Sync from passing them on. Look at the table before deciding:
+
+- **The volume is wrong** (a duplicated export, a broken Source filter): fix the Source and do not
+  skip the Check. A Full Refresh table is replaced by its next good load; an Incremental table
+  keeps the rows it merged until you delete them.
+- **The volume really changed** (a new region, a bulk import that will keep coming): skip the
+  Check for that table, with a reason, in the Pipeline file and promote it like any change:
+
+  ```yaml
+  - name: invoices
+    mode: full_refresh
+    primary_key: invoice_id
+    skip_checks:
+      checks: [volume_anomaly]
+      reason: new region doubles invoices from March; remove after 6 loads at the new volume
+  ```
+
+  Keep the skip until **at least 6 of the table's last 10 passed loads** are at the new volume.
+  The halted loads were recorded as failed and do not count, so when you add the skip the table's
+  history still holds only the old volume. If you remove the skip after one or two good loads, the
+  next run compares against the old volume and halts again. `adops validate` lists the skip until
+  you remove it.
 
 ## When two branches get the same Branch Environment
 

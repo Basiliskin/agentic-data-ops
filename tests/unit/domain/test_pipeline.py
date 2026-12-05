@@ -2,6 +2,7 @@ from datetime import timedelta
 
 import pytest
 
+from adops.domain.branch_environment import canonical_step_json, step_fingerprint
 from adops.domain.checks import CheckName, SyncMode
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_pipeline
@@ -169,7 +170,7 @@ def test_unknown_check_name_is_rejected_listing_the_allowed_names_without_echoin
     assert problem == (
         "steps[0].tables[0].skip_checks.checks[1]: must be a Check declared on this table or one"
         " of: source_tables_exist, source_not_empty, primary_key_unique, primary_key_not_null,"
-        " row_count_matches"
+        " row_count_matches, volume_anomaly"
     )
     assert "LEAK-7c1e" not in problem
 
@@ -204,6 +205,7 @@ def test_skipping_a_check_that_does_not_apply_to_the_mode_is_rejected(mode, chec
                 "primary_key_unique",
                 "primary_key_not_null",
                 "row_count_matches",
+                "volume_anomaly",
             ),
         ),
         (
@@ -215,6 +217,7 @@ def test_skipping_a_check_that_does_not_apply_to_the_mode_is_rejected(mode, chec
                 "primary_key_not_null",
                 "no_row_loss",
                 "cursor_not_backwards",
+                "volume_anomaly",
             ),
         ),
     ],
@@ -224,6 +227,23 @@ def test_every_applicable_check_is_on_by_default_in_a_fixed_order(mode, expected
 
     assert table.applicable_checks() == expected
     assert all(table.skip_reason(check) is None for check in CheckName)
+
+
+def test_listing_volume_anomaly_changes_no_sync_step_fingerprint():
+    step = load_pipeline(VALID).steps[0]
+
+    assert set(SyncTable.model_fields) == {
+        "name",
+        "mode",
+        "primary_key",
+        "cursor",
+        "checks",
+        "skip_checks",
+        "stale_after",
+    }
+    assert step_fingerprint(canonical_step_json(step), {}) == (
+        "3ce9727214fefb8b90922223d5b63da547caf5a864cb9a7a700a665876e40ff6"
+    )
 
 
 def test_required_columns_are_the_primary_key_and_the_cursor_when_declared():

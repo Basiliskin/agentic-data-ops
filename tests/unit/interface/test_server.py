@@ -626,6 +626,8 @@ class ReleaseServer:
         switch_current(self.dir, "A")
         self.reads: list[dict[str, object]] = []
         self.resumes: list[str | None] = []
+        self.backfill_tables: list[str | None] = []
+        self.baselines_are_history: list[bool] = []
         self.switch_to: str | None = None
         self.failed_step = "sync_shop"
 
@@ -640,8 +642,12 @@ class ReleaseServer:
         telemetry,
         resume_from,
         segment,
+        load_baseline,
+        backfill_table,
     ) -> RunResult:
         self.resumes.append(resume_from)
+        self.backfill_tables.append(backfill_table)
+        self.baselines_are_history.append(load_baseline is load_history)
         env, transform, fingerprinting = args[1], args[6], args[8]
         dbt = fingerprinting.files.read_tree("dbt")
         self.reads.append(
@@ -719,6 +725,14 @@ def test_a_run_and_its_retry_read_only_the_release_current_named_at_start(releas
     assert release_server.resumes == [None, "sync_shop"]
     assert tags[RELEASE_TAG] == str(release_server.folders["A"])
     assert all(SENTINEL not in value for value in tags.values())
+
+
+def test_a_scheduled_stage_run_judges_volumes_and_marks_no_backfill(release_server):
+    with instance_for_test() as instance:
+        run_through_dagster_loader(instance)
+
+    assert release_server.baselines_are_history == [True]
+    assert release_server.backfill_tables == [None]
 
 
 def test_a_retry_that_starts_at_a_later_step_still_reads_the_release_named_at_start(

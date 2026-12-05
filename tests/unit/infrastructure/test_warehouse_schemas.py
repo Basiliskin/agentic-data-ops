@@ -50,6 +50,7 @@ from adops.infrastructure.warehouse_schemas import (
     WarehouseSchemaAdmin,
     create_adops_tables,
     scratch_client,
+    table_columns,
 )
 
 SENTINEL_PASSWORD = "s3cr3t-drop-branch-sentinel"
@@ -474,9 +475,9 @@ def test_each_store_creates_its_tables_through_the_shared_helper(
     write, module, tables = STORE_WRITES[store]
     created: list[str] = []
 
-    def spy(client, wanted):
+    def spy(client, wanted, added_columns=None):
         created.extend(wanted)
-        create_adops_tables(client, wanted)
+        create_adops_tables(client, wanted, added_columns)
 
     monkeypatch.setattr(module, "create_adops_tables", spy)
 
@@ -508,6 +509,57 @@ def test_a_failing_ddl_on_postgres_is_raised_and_rolled_back(postgres_warehouse)
     with postgres_client(postgres_warehouse) as client:
         with pytest.raises(Exception, match="no_such_type"):
             create_adops_tables(client, {"_ok": "id INTEGER", "_bad": "id no_such_type"})
+
+        assert client.execute_sql(
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'adops'"
+        ) == [(0,)]
+
+
+@pytest.mark.parametrize("client", ["duckdb", "postgres"])
+def test_an_added_column_is_altered_into_a_table_that_lacks_it_and_kept_after(
+    tmp_path, request, client
+):
+    opened = (
+        duckdb_client(tmp_path)
+        if client == "duckdb"
+        else postgres_client(request.getfixturevalue("postgres_warehouse"))
+    )
+    with opened as client:
+        create_adops_tables(client, {"_t": "id INTEGER"})
+        client.execute_sql("INSERT INTO adops._t VALUES (1)")
+        create_adops_tables(client, {"_t": "id INTEGER, flag BOOLEAN"}, {"_t": {"flag": "BOOLEAN"}})
+        create_adops_tables(client, {"_t": "id INTEGER, flag BOOLEAN"}, {"_t": {"flag": "BOOLEAN"}})
+
+        assert table_columns(client, "_t") == {"id", "flag"}
+        assert client.execute_sql("SELECT id, flag FROM adops._t") == [(1, None)]
+
+
+def test_a_table_that_has_its_added_columns_is_not_altered(tmp_path):
+    with duckdb_client(tmp_path) as client:
+        statements: list[str] = []
+        execute = client.execute_sql
+
+        def spy(sql, *args):
+            statements.append(sql)
+            return execute(sql, *args)
+
+        client.execute_sql = spy
+        create_adops_tables(client, {"_t": "id INTEGER, flag BOOLEAN"}, {"_t": {"flag": "BOOLEAN"}})
+
+        assert not any(statement.startswith("ALTER") for statement in statements)
+
+
+def test_table_columns_is_empty_for_a_missing_table(tmp_path):
+    with duckdb_client(tmp_path) as client:
+        assert table_columns(client, "_missing") == set()
+
+
+def test_an_added_column_runs_in_the_locked_ddl_transaction_on_postgres(
+    postgres_warehouse,
+):
+    with postgres_client(postgres_warehouse) as client:
+        with pytest.raises(Exception, match="no_such_type"):
+            create_adops_tables(client, {"_t": "id INTEGER"}, {"_t": {"flag": "no_such_type"}})
 
         assert client.execute_sql(
             "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'adops'"

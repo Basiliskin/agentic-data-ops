@@ -154,6 +154,7 @@ _Avoid_: skip (a skipped Step is one that did not run because an earlier one fai
 
 **Drop**:
 Removing a Branch Environment with `adops drop-branch <branch>`: every Branch Schema starting with exactly `br_<branch>__` and its local dlt state. stage's own schemas are never dropped.
+Not to be confused with a Drop (volume), a load far smaller than a table's Load Baseline.
 _Avoid_: delete, clean up, teardown
 
 **Promotion**:
@@ -163,6 +164,10 @@ _Avoid_: deploy (when meaning this), release, push to prod
 **Fork PR**:
 A pull request whose branch lives in a copy of the repository under another account. It gets only `adops validate`, on a GitHub-hosted machine, with no secrets and no Branch run; GitHub's fork approval setting, not the workflow, keeps its code off the Servers.
 _Avoid_: external PR, untrusted PR
+
+**Environment Warehouse**:
+An Environment's or Branch Environment's Warehouse, opened for one purpose: a run (waiting for the Warehouse lock and holding it until the run ends), a read (trying the lock once and answering busy if a run holds it) or a repair (waiting for the whole Warehouse). It is opened by a named opener (a person, the Server or the Assistant), and it keeps the Step Fingerprints, Deploy State, Load Records, schema snapshots and Alerted State under that Environment's name. A Branch Environment's Warehouse is stage's Warehouse: it takes stage's lock and reads stage's Step Fingerprints, but its own tables live in its Branch Schema.
+_Avoid_: warehouse connection, session, context
 
 **Warehouse lock**:
 The lock every Warehouse-writing run takes on one Warehouse before it writes. On DuckDB it is one lock per Warehouse file, so one run at a time. On Postgres a run of one Pipeline takes that Pipeline's **Pipeline Lock**, and runs of different Pipelines go on at once; `adops drop-branch` and saving the Settings Marker take it for the whole Warehouse and wait for every running Pipeline. A run waits up to 30 minutes for it, then fails without retry. Branch runs and Drop use stage's lock.
@@ -236,7 +241,7 @@ A table is Loaded when its Sync Step passed its Checks in a stage or prod run, e
 _Avoid_: refreshed, synced, updated
 
 **Load Record**:
-One row in `adops._adops_load_history` in the stage or prod Warehouse per Step per run (per table for Sync), with the run id, outcome, start and finish time and rows loaded. dev and Branch runs record nothing.
+One row in `adops._adops_load_history` in the stage or prod Warehouse per Step per run (per table for Sync), with the run id, outcome, start and finish time and rows loaded. dev and Branch runs record nothing. A Sync table's record also carries `is_backfill`, true only for the table an `adops backfill` rewound (a Backfill Load); older rows have it empty, which counts as not a backfill.
 _Avoid_: run log (the Run Log is the printed text), audit row
 
 **Freshness Checker**:
@@ -255,6 +260,29 @@ _Avoid_: all-clear, resolved alert
 **Alerted State**:
 What the Freshness Checker remembers per table between checks: when it first saw the table and whether a Stale Alert is outstanding. It lives in `adops._adops_freshness_state` in that Environment's Warehouse, not in Dagster, so stage and prod sharing one Dagster database never mix it up.
 _Avoid_: sensor cursor, alert status
+
+### Load volume
+
+**Volume Anomaly Check**:
+The built-in `volume_anomaly` Check on every Sync table in stage and prod runs (ADR-0021). After the load it fails on a Spike, or, for a Full Refresh table, on a Drop (volume), judged against the table's Load Baseline. It passes with fewer than 5 past loads or when the Load Baseline cannot be read. dev and Branch runs give no result for it. A halt does not roll back the loaded rows. Skipped per table with `skip_checks` and a reason.
+_Avoid_: row-count alert, volume monitor, anomaly detection
+
+**Load Baseline**:
+The `rows_loaded` of the last 10 Load Records with outcome `loaded` for the same Environment, Pipeline, Step and table, leaving out Backfill Loads, newest first. A halted load is recorded `check_failed`, so it never enters the Load Baseline.
+_Avoid_: history window, moving average
+
+**Spike**:
+A load that writes at least 1,000 rows and more than 10x the Load Baseline median. It halts any Sync table, Incremental or Full Refresh.
+_Avoid_: surge, outlier
+
+**Drop (volume)**:
+A Full Refresh load that writes fewer than a tenth of the Load Baseline median, judged only when that median is at least 1,000. An Incremental table never halts on a drop.
+Not to be confused with Drop, which removes a Branch Environment.
+_Avoid_: shrink, data loss (that is the `no_row_loss` Check)
+
+**Backfill Load**:
+The load of the one table an `adops backfill` rewound. It skips the Volume Anomaly Check, and its Load Record is marked `is_backfill`, so it never enters the Load Baseline. Every other table in the same backfill run is checked and counted as usual.
+_Avoid_: backfill run (the whole run is not exempt), reload
 
 ### Repo tooling
 

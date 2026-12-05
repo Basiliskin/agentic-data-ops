@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import statistics
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -31,6 +32,7 @@ class CheckName(StrEnum):
     KEY_NOT_NULL = "key_not_null"
     MAX_CHANGE = "max_change"
     RESULT_NOT_EMPTY = "result_not_empty"
+    VOLUME_ANOMALY = "volume_anomaly"
 
 
 class SyncMode(StrEnum):
@@ -39,6 +41,12 @@ class SyncMode(StrEnum):
 
 
 PREFLIGHT_CHECKS = (CheckName.SOURCE_TABLES_EXIST, CheckName.SOURCE_NOT_EMPTY)
+HISTORY_CHECKS = (CheckName.VOLUME_ANOMALY,)
+
+VOLUME_MULTIPLIER = 10
+VOLUME_WINDOW = 10
+VOLUME_MIN_HISTORY = 5
+VOLUME_FLOOR_ROWS = 1000
 
 CHECKS_BY_MODE: dict[SyncMode, tuple[CheckName, ...]] = {
     SyncMode.FULL_REFRESH: (
@@ -47,6 +55,7 @@ CHECKS_BY_MODE: dict[SyncMode, tuple[CheckName, ...]] = {
         CheckName.PRIMARY_KEY_UNIQUE,
         CheckName.PRIMARY_KEY_NOT_NULL,
         CheckName.ROW_COUNT_MATCHES,
+        CheckName.VOLUME_ANOMALY,
     ),
     SyncMode.INCREMENTAL: (
         CheckName.SOURCE_TABLES_EXIST,
@@ -55,6 +64,7 @@ CHECKS_BY_MODE: dict[SyncMode, tuple[CheckName, ...]] = {
         CheckName.PRIMARY_KEY_NOT_NULL,
         CheckName.NO_ROW_LOSS,
         CheckName.CURSOR_NOT_BACKWARDS,
+        CheckName.VOLUME_ANOMALY,
     ),
 }
 
@@ -151,10 +161,27 @@ def evaluate_preflight_checks(table: SyncTable, source_facts: SourceFacts) -> li
 
 
 def evaluate_load_checks(table: SyncTable, load_facts: LoadFacts) -> list[CheckResult]:
-    load_checks = tuple(c for c in table.applicable_checks() if c not in PREFLIGHT_CHECKS)
+    load_checks = tuple(
+        c
+        for c in table.applicable_checks()
+        if c not in PREFLIGHT_CHECKS and c not in HISTORY_CHECKS
+    )
     return _evaluate(
         table.name, table.skip_reason, load_checks, lambda check: _LOAD_RULES[check](load_facts)
     )
+
+
+def evaluate_volume_check(
+    table: SyncTable, rows_loaded: int | None, baseline: Sequence[int]
+) -> CheckResult:
+    """Judge one load's row count against `baseline`, past row counts newest first."""
+    (result,) = _evaluate(
+        table.name,
+        table.skip_reason,
+        HISTORY_CHECKS,
+        lambda _check: _volume_anomaly(table.mode, rows_loaded, baseline),
+    )
+    return result
 
 
 def evaluate_declared_checks(
@@ -275,6 +302,33 @@ def _cursor_not_backwards(facts: LoadFacts) -> str | None:
     if facts.cursor_max_after < facts.cursor_max_before:
         return "the highest cursor value is lower than before the load"
     return None
+
+
+def _volume_anomaly(mode: SyncMode, rows_loaded: int | None, baseline: Sequence[int]) -> str | None:
+    window = baseline[:VOLUME_WINDOW]
+    if rows_loaded is None or len(window) < VOLUME_MIN_HISTORY:
+        return None
+    median = statistics.median(window)
+    history = f"the median {_rows(median)} of the last {len(window)} loads"
+    ceiling = VOLUME_MULTIPLIER * median
+    if rows_loaded >= VOLUME_FLOOR_ROWS and rows_loaded > ceiling:
+        return (
+            f"spike: {rows_loaded} rows loaded, more than {_rows(ceiling)}"
+            f" ({VOLUME_MULTIPLIER}x {history})"
+        )
+    if mode != SyncMode.FULL_REFRESH or median < VOLUME_FLOOR_ROWS:
+        return None
+    floor = median / VOLUME_MULTIPLIER
+    if rows_loaded < floor:
+        return (
+            f"drop: {rows_loaded} rows loaded, fewer than {_rows(floor)}"
+            f" (1/{VOLUME_MULTIPLIER} of {history})"
+        )
+    return None
+
+
+def _rows(count: float) -> str:
+    return f"{count:.2f}".rstrip("0").rstrip(".")
 
 
 _LOAD_RULES: dict[CheckName, Callable[[LoadFacts], str | None]] = {

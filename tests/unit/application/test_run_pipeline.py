@@ -22,6 +22,7 @@ from fakes import (
     WAREHOUSE_PASSWORD,
     FakeDeployStateStore,
     FakeFingerprintStore,
+    FakeLoadBaselineReader,
     FakeLoadHistory,
     FakeProjectFiles,
     FakeReverseSync,
@@ -44,6 +45,7 @@ from adops.application.ports import (
     SUCCEEDED,
     Clock,
     DeployStateStore,
+    LoadBaselineReader,
     LoadHistory,
     LoadRecord,
     Orchestrator,
@@ -87,6 +89,7 @@ from adops.application.run_pipeline import (
     SyncFailedError,
     TransformBusyError,
     TransformFailedError,
+    VolumeAnomalyError,
     WarehouseUnreachableError,
     _build_plan,
     current_fingerprints,
@@ -3544,3 +3547,265 @@ def test_a_segment_writes_load_records_only_for_the_steps_it_ran(segment, steps)
     SegmentRun()(segment, load_history=history)
 
     assert [record.step for record in history.records] == steps
+
+
+def run_judged(
+    baseline: FakeLoadBaselineReader,
+    environment: str = STAGE,
+    pipeline: str = PIPELINE,
+    sync: RecordingSync | None = None,
+    history: FakeLoadHistory | None = None,
+    backfill_table: str | None = None,
+    resume_from: str | None = None,
+    branch: BranchRun | None = None,
+) -> RunResult:
+    return run_pipeline(
+        pipeline,
+        PROD_SETTINGS,
+        environment,
+        BRANCH_ENV,
+        sync or RecordingSync(),
+        FakeSnapshotStore(),
+        TickingClock(),
+        None,
+        FakeTransform(),
+        FakeReverseSync(),
+        branch=branch,
+        load_history=history,
+        resume_from=resume_from,
+        load_baseline=baseline,
+        backfill_table=backfill_table,
+    )
+
+
+STEADY = [20, 20, 20, 20, 20]
+
+
+def volume_of(result: RunResult, table: str) -> CheckResult:
+    return checks_of(result, table)[CheckName.VOLUME_ANOMALY]
+
+
+def test_the_load_baseline_fake_satisfies_its_port():
+    assert isinstance(FakeLoadBaselineReader(), LoadBaselineReader)
+
+
+def test_a_volume_spike_halts_the_sync_step_and_skips_every_later_step():
+    history = FakeLoadHistory()
+    sync = RecordingSync(load_facts={"customers": healthy_load(5000)})
+
+    result = run_judged(
+        FakeLoadBaselineReader({"customers": STEADY}), sync=sync, history=history
+    )
+
+    assert statuses(result) == [
+        ("customers", StepStatus.CHECK_FAILED),
+        ("orders", StepStatus.SKIPPED),
+        ("products", StepStatus.SKIPPED),
+    ]
+    halted = result.steps[0]
+    volume = volume_of(result, "customers")
+    assert volume.status is CheckStatus.FAIL
+    assert "spike: 5000 rows loaded" in volume.message
+    assert halted.rows_loaded == {"customers": 5000}
+    assert [c.check for c in halted.checks if c.status is CheckStatus.PASS] == [
+        CheckName.SOURCE_TABLES_EXIST,
+        CheckName.SOURCE_NOT_EMPTY,
+        CheckName.PRIMARY_KEY_UNIQUE,
+        CheckName.PRIMARY_KEY_NOT_NULL,
+        CheckName.ROW_COUNT_MATCHES,
+    ]
+    assert halted.retryable is False and result.retryable is False
+    assert [(r.table, r.outcome) for r in history.records][0] == ("customers", "check_failed")
+
+
+def test_a_volume_anomaly_is_a_check_failure_that_is_never_retried():
+    assert issubclass(VolumeAnomalyError, CheckFailedError)
+    assert RETRYABLE_ERRORS == (SourceUnreachableError, WarehouseUnreachableError)
+    assert VolumeAnomalyError not in RETRYABLE_ERRORS
+
+
+def test_the_halt_is_raised_as_a_volume_anomaly_error():
+    baseline = FakeLoadBaselineReader({"customers": STEADY})
+    step = _build_plan(
+        load_pipeline(PIPELINE),
+        STAGE,
+        load_project_settings(PROD_SETTINGS).environments[STAGE],
+        BRANCH_ENV,
+        FakeSnapshotStore(),
+        FixedClock(),
+        None,
+        None,
+        load_baseline=baseline,
+    ).steps[0]
+
+    with pytest.raises(VolumeAnomalyError, match="volume_anomaly failed — spike"):
+        step(RecordingSync(load_facts={"customers": healthy_load(5000)}))
+
+
+def test_a_volume_anomaly_beside_another_failed_load_check_keeps_both_failures():
+    sync = RecordingSync(load_facts={"customers": healthy_load(5000, duplicate_keys=2)})
+
+    result = run_judged(FakeLoadBaselineReader({"customers": STEADY}), sync=sync)
+
+    assert statuses(result)[0] == ("customers", StepStatus.CHECK_FAILED)
+    customers = checks_of(result, "customers")
+    assert customers[CheckName.VOLUME_ANOMALY].status is CheckStatus.FAIL
+    assert customers[CheckName.PRIMARY_KEY_UNIQUE].status is CheckStatus.FAIL
+    assert "volume_anomaly failed" in (result.steps[0].error or "")
+    assert "primary_key_unique failed" in (result.steps[0].error or "")
+
+
+def test_a_load_within_its_history_passes_the_volume_check():
+    result = run_judged(FakeLoadBaselineReader({"customers": STEADY}))
+
+    assert result.succeeded
+    assert volume_of(result, "customers") == CheckResult(
+        CheckName.VOLUME_ANOMALY,
+        "customers",
+        CheckStatus.PASS,
+        "customers: volume_anomaly passed",
+    )
+
+
+def test_a_spike_with_too_little_history_passes():
+    sync = RecordingSync(load_facts={"customers": healthy_load(5000)})
+
+    result = run_judged(FakeLoadBaselineReader({"customers": STEADY[:4]}), sync=sync)
+
+    assert result.succeeded
+    assert volume_of(result, "customers").status is CheckStatus.PASS
+
+
+def test_every_judged_table_reads_its_own_step_history_with_the_volume_window():
+    baseline = FakeLoadBaselineReader()
+
+    run_judged(baseline, environment="prod")
+
+    assert baseline.reads == [
+        ("shop", "customers", "customers", 10),
+        ("shop", "orders", "orders", 10),
+        ("shop", "orders", "order_items", 10),
+        ("shop", "products", "products", 10),
+    ]
+
+
+def test_a_dev_run_neither_reads_load_history_nor_reports_a_volume_check():
+    baseline = FakeLoadBaselineReader({"customers": STEADY})
+    sync = RecordingSync(load_facts={"customers": healthy_load(5000)})
+
+    result = run_judged(baseline, environment="dev", sync=sync)
+
+    assert result.succeeded
+    assert baseline.reads == []
+    assert all(c.check != CheckName.VOLUME_ANOMALY for s in result.steps for c in s.checks)
+
+
+def test_a_branch_run_neither_reads_load_history_nor_reports_a_volume_check():
+    baseline = FakeLoadBaselineReader({"customers": STEADY})
+    sync = RecordingSync(load_facts={"customers": healthy_load(5000)})
+
+    result = run_judged(
+        baseline, environment=BRANCH, sync=sync, branch=BranchRun(BRANCH, {}, 0)
+    )
+
+    assert result.succeeded
+    assert baseline.reads == []
+    assert all(c.check != CheckName.VOLUME_ANOMALY for s in result.steps for c in s.checks)
+
+
+def test_a_backfill_skips_the_volume_check_only_for_the_rewound_table():
+    baseline = FakeLoadBaselineReader({"orders": STEADY, "order_items": [3, 3, 3, 3, 3]})
+    sync = RecordingSync(load_facts={"orders": healthy_load(5000)})
+
+    result = run_judged(baseline, sync=sync, backfill_table="orders")
+
+    assert result.succeeded
+    orders = volume_of(result, "orders")
+    assert orders.status is CheckStatus.SKIPPED
+    assert orders.message == (
+        "orders: volume_anomaly skipped — a backfill run reloads this table"
+    )
+    assert volume_of(result, "order_items").status is CheckStatus.PASS
+    assert volume_of(result, "customers").status is CheckStatus.PASS
+    assert [read[2] for read in baseline.reads] == ["customers", "order_items", "products"]
+
+
+def test_a_backfill_marks_only_the_rewound_table_load_record():
+    history = FakeLoadHistory()
+
+    run_judged(
+        FakeLoadBaselineReader(), sync=RecordingSync(), history=history, backfill_table="orders"
+    )
+
+    assert [(r.table, r.backfill) for r in history.records] == [
+        ("customers", False),
+        ("orders", True),
+        ("order_items", False),
+        ("products", False),
+    ]
+
+
+def test_a_backfill_never_marks_transform_or_reverse_sync_load_records():
+    history = FakeLoadHistory()
+
+    run_judged(
+        FakeLoadBaselineReader(),
+        pipeline=BRANCH_PIPELINE,
+        history=history,
+        backfill_table="customers",
+    )
+
+    assert [(r.step, r.backfill) for r in history.records] == [
+        ("customers", True),
+        ("build", False),
+        ("push_stats", False),
+    ]
+
+
+def test_load_records_are_not_marked_as_backfill_by_default():
+    history = FakeLoadHistory()
+
+    run_judged(FakeLoadBaselineReader(), history=history)
+
+    assert history.records and not any(r.backfill for r in history.records)
+
+
+@pytest.mark.parametrize(
+    ("error", "kind"),
+    [
+        (WarehouseUnreachable(), "WarehouseUnreachable"),
+        (AttributeError("no such method"), "AttributeError"),
+    ],
+)
+def test_an_unreadable_load_history_passes_the_volume_check_by_error_type(error, kind):
+    sync = RecordingSync(load_facts={"customers": healthy_load(5000)})
+
+    result = run_judged(FakeLoadBaselineReader(fail_with=error), sync=sync)
+
+    assert result.succeeded and result.retryable is False
+    assert volume_of(result, "customers").message == (
+        f"customers: volume_anomaly passed — load history unreadable ({kind})"
+    )
+
+
+def test_an_unreadable_load_history_never_leaks_the_error_text():
+    leaky = RuntimeError("postgresql://u:SECRET@host/db")
+
+    result = run_judged(FakeLoadBaselineReader(fail_with=leaky))
+
+    assert result.succeeded
+    texts = [c.message for s in result.steps for c in s.checks]
+    texts += [s.error or "" for s in result.steps] + list(result.problems)
+    assert not any("SECRET" in text or "postgresql://" in text for text in texts)
+    assert "SECRET" not in repr(result)
+
+
+def test_a_resumed_run_never_judges_the_steps_that_passed_earlier():
+    baseline = FakeLoadBaselineReader({"customers": STEADY})
+    sync = RecordingSync(load_facts={"customers": healthy_load(5000)})
+
+    result = run_judged(baseline, sync=sync, resume_from="orders")
+
+    assert result.succeeded
+    assert result.steps[0] == StepReport("customers", StepStatus.PASSED_EARLIER)
+    assert [read[2] for read in baseline.reads] == ["orders", "order_items", "products"]

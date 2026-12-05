@@ -11,6 +11,7 @@ from adops.application.ports import (
     MASK,
     Clock,
     DeployStateStore,
+    LoadBaselineReader,
     LoadHistory,
     LoadRecord,
     Orchestrator,
@@ -58,6 +59,7 @@ from adops.domain.branch_environment import (
     uses_raw_schema_var,
 )
 from adops.domain.checks import (
+    VOLUME_WINDOW,
     CheckName,
     CheckResult,
     CheckStatus,
@@ -67,6 +69,7 @@ from adops.domain.checks import (
     evaluate_load_checks,
     evaluate_preflight_checks,
     evaluate_reverse_sync,
+    evaluate_volume_check,
 )
 from adops.domain.environment import Environment
 from adops.domain.errors import PipelineValidationError
@@ -127,6 +130,10 @@ class EmptySourceTableError(CheckFailedError):
         super().__init__(step, checks, {})
         self.table = table
         self.args = (f"Pipeline {pipeline}, Step {step}, table {table}: Source table is empty",)
+
+
+class VolumeAnomalyError(CheckFailedError):
+    """A table loaded far more or far fewer rows than its history; never retried."""
 
 
 class SyncFailedError(StepError):
@@ -320,6 +327,8 @@ class PlannedStep:
     clock: Clock
     environment: str = DEV
     records: tuple[AcceptedChangeRecord, ...] = ()
+    load_baseline: LoadBaselineReader | None = None
+    backfill_table: str | None = None
 
     @property
     def name(self) -> str:
@@ -347,6 +356,7 @@ class PlannedStep:
                 raise SyncFailedError(f"Step {self.name}: no load facts reported for {table.name}")
             checks += evaluate_load_checks(table, load_facts)
             checks += evaluate_declared_checks(table, load_facts, now)
+        checks += self._volume_checks(result.rows_loaded)
         _raise_if_failed(self.name, checks, result.rows_loaded)
         self._save_shapes(shapes, accepted)
         applied = tuple(
@@ -357,6 +367,41 @@ class PlannedStep:
         return StepOutcome(
             tuple(checks), dict(result.rows_loaded), notes=(*applied, *result.notes)
         )
+
+    def _volume_checks(self, rows_loaded: Mapping[str, int]) -> list[CheckResult]:
+        if self.load_baseline is None:
+            return []
+        return [
+            self._volume_check(self.load_baseline, table, rows_loaded.get(table.name))
+            for table in self.step.tables
+        ]
+
+    def _volume_check(
+        self, reader: LoadBaselineReader, table: SyncTable, rows_loaded: int | None
+    ) -> CheckResult:
+        check = CheckName.VOLUME_ANOMALY
+        if table.name == self.backfill_table:
+            return CheckResult(
+                check,
+                table.name,
+                CheckStatus.SKIPPED,
+                f"{table.name}: {check} skipped — a backfill run reloads this table",
+            )
+        # Not through _guard: an unreadable history must never fail or retry the Step.
+        try:
+            baseline = reader.recent_loaded_rows(
+                self.pipeline, self.name, table.name, VOLUME_WINDOW
+            )
+        except Exception as error:
+            # Only the type: the store's error text may hold a Warehouse secret.
+            return CheckResult(
+                check,
+                table.name,
+                CheckStatus.PASS,
+                f"{table.name}: {check} passed — load history unreadable"
+                f" ({type(error).__name__})",
+            )
+        return evaluate_volume_check(table, rows_loaded, baseline)
 
     def _accept_breaking(self, shapes: Mapping[str, TableShape]) -> dict[str, AcceptedChanges]:
         """The changes records accept, per table; raises if any change is still breaking."""
@@ -581,7 +626,10 @@ def _raise_if_only_empty_tables(pipeline: str, step: str, checks: Sequence[Check
 def _raise_if_failed(
     step: str, checks: Sequence[CheckResult], rows_loaded: Mapping[str, int]
 ) -> None:
-    if any(check.status is CheckStatus.FAIL for check in checks):
+    failed = {check.check for check in checks if check.status is CheckStatus.FAIL}
+    if CheckName.VOLUME_ANOMALY in failed:
+        raise VolumeAnomalyError(step, checks, rows_loaded)
+    if failed:
         raise CheckFailedError(step, checks, rows_loaded)
 
 
@@ -642,6 +690,8 @@ def run_pipeline(
     telemetry: RunTelemetry | None = None,
     resume_from: str | None = None,
     segment: Segment = Segment.WHOLE,
+    load_baseline: LoadBaselineReader | None = None,
+    backfill_table: str | None = None,
 ) -> RunResult:
     """Run a Pipeline; a Branch run uses stage's settings under the Branch Environment's name.
 
@@ -653,6 +703,8 @@ def run_pipeline(
     reporting every earlier one as passed in an earlier try; an unknown name starts at Step 1.
     A LOADS `segment` runs and reports only the Steps before the first Transform; a BUILDS one
     starts no earlier than that Transform, reporting the Steps it skips as passed earlier.
+    A stage or prod run given a `load_baseline` judges each loaded table's row count against
+    its past loads, except `backfill_table`, whose Load Record is marked as a backfill.
     """
     if branch is not None and deploy is not None:
         raise ValueError("a run is either a Branch run or a deploy run, not both")
@@ -703,6 +755,8 @@ def run_pipeline(
         start,
         pipeline_records,
         segment,
+        load_baseline,
+        backfill_table,
     )
     if fingerprinting is not None and saves_stage_fingerprint(environment_name):
         plan = _saving_fingerprints(plan, pipeline, fingerprinting)
@@ -717,7 +771,7 @@ def run_pipeline(
         record_ids,
     )
     if history is not None:
-        return _recording_loads(result, pipeline, history, telemetry, times)
+        return _recording_loads(result, pipeline, history, telemetry, times, backfill_table)
     return result
 
 
@@ -732,9 +786,10 @@ def _recording_loads(
     history: LoadHistory,
     telemetry: RunTelemetry | None,
     times: StepTimes,
+    backfill_table: str | None,
 ) -> RunResult:
     run_id = str(uuid4())
-    records = load_records(run_id, result, pipeline, times)
+    records = load_records(run_id, result, pipeline, times, backfill_table)
     problems = result.problems
     try:
         history.record(records)
@@ -755,7 +810,11 @@ def _exporting(telemetry: RunTelemetry, records: Sequence[LoadRecord]) -> None:
 
 
 def load_records(
-    run_id: str, result: RunResult, pipeline: Pipeline, times: StepTimes
+    run_id: str,
+    result: RunResult,
+    pipeline: Pipeline,
+    times: StepTimes,
+    backfill_table: str | None = None,
 ) -> tuple[LoadRecord, ...]:
     """The final result's Load Records; unchanged, deferred or earlier-passed Steps did not run."""
     steps = {step.name: step for step in pipeline.steps}
@@ -785,6 +844,7 @@ def load_records(
                     table=table.name,
                     outcome=outcome,
                     rows_loaded=report.rows_loaded.get(table.name),
+                    backfill=table.name == backfill_table,
                 )
                 for table in step.tables
             )
@@ -942,6 +1002,8 @@ def _build_plan(
     first: int = 0,
     records: Sequence[AcceptedChangeRecord] = (),
     segment: Segment = Segment.WHOLE,
+    load_baseline: LoadBaselineReader | None = None,
+    backfill_table: str | None = None,
 ) -> RunPlan:
     running = pipeline.steps[first : _segment_end(pipeline, segment)]
     sources = [environment.sources[step.source] for step in running if isinstance(step, SyncStep)]
@@ -952,6 +1014,9 @@ def _build_plan(
         env, secret_references(environment.warehouse, sources, targets)
     )
     warehouse = resolve_warehouse(environment.warehouse, secrets)
+    judged = saves_stage_fingerprint(environment_name)
+    baseline = load_baseline if judged else None
+    backfill = backfill_table if judged else None
     steps: list[StepTask] = []
     for index, step in enumerate(running, start=first):
         if isinstance(step, SyncStep):
@@ -967,6 +1032,8 @@ def _build_plan(
                     clock,
                     environment_name,
                     tuple(record for record in records if record.table in tables),
+                    baseline,
+                    backfill,
                 )
             )
         elif isinstance(step, TransformStep):
