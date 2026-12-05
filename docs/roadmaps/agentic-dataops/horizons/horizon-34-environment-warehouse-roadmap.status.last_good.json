@@ -1,0 +1,324 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-34-environment-warehouse-roadmap.json",
+  "roadmapTask": "h34: Environment Warehouse — one application port that opens an Environment's or Branch's Warehouse for a run, a read or a repair (taking the matching lock), and hands out its records and Step pieces, replacing the 14 build_* functions in run_command.py. Follow the decisions saved in memory (environment-warehouse-design): 6 phases, step by step, with candidates 3 and 4 out of scope.",
+  "createdAt": "2026-12-05T10:55:02Z",
+  "updatedAt": "2026-12-05T15:17:09Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "environment-warehouse-port-locks-records",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-05T10:55:02Z",
+      "baseRef": "3595e1545f8ca0ef1ca5cf8df85eb381485f9c47",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,docs/roadmaps/agentic-dataops/archive/discoveries-through-horizon-30.md,docs/roadmaps/agentic-dataops/horizons/horizon-34-environment-warehouse-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-34-environment-warehouse-roadmap.md | Files: src/adops/application/environment_warehouse.py (new: Opener, EnvironmentWarehouse + RunWarehouse/ReadWarehouse/RepairWarehouse Protocols), src/adops/application/ports.py (clear() on StepFingerprintStore, DeployStateStore), src/adops/infrastructure/environment_warehouse.py (new: ProjectEnvironmentWarehouse with for_run/for_read/for_repair), tests/unit/application/fakes.py (clear() on the two fakes), tests/unit/infrastructure/test_environment_warehouse.py (25 real DuckDB+Postgres tests). Change: the Environment Warehouse port and its real module wrap warehouse_lock/dbt_lock and compose the existing stores; nothing calls it yet. Constructor also takes env (Mapping) to resolve Secret References; Branch repair hands out no Deploy State. Local unit gate: 3527 passed, 100% coverage; ruff clean. | Grader: RepairWarehouse.deploy_state Protocol is non-optional but a Branch repair hands out None — phase 4 should type it DeployStateStore | None (or refuse Branch repair) when it moves rollback/drop-branch onto the repair opening.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-05T11:13:23Z",
+      "gradeResult": {
+        "phaseId": "environment-warehouse-port-locks-records",
+        "dimensionScores": [
+          {
+            "dimensionId": "port-is-pure-and-hides-read-only",
+            "score": 8,
+            "pass": true,
+            "evidence": "Pure imports, Opener members right, no read_only, clear() on both Protocols and fakes. Defect: RepairWarehouse.deploy_state typed non-optional but real Branch repair returns None."
+          },
+          {
+            "dimensionId": "run-opening-lock-order",
+            "score": 10,
+            "pass": true,
+            "evidence": "Real-Postgres same/different Pipeline, dbt probe only with Transform at wait 0, recorded order pipeline then dbt; 10: Warehouse-wide repair blocks two different Pipelines."
+          },
+          {
+            "dimensionId": "read-opening-never-creates-lock-file",
+            "score": 9,
+            "pass": true,
+            "evidence": "No .lock created; flock in another process gives WarehouseBusy; read-only only non-dev; per-load retry tested. 9: own flock helper, not the conftest fixture."
+          },
+          {
+            "dimensionId": "repair-branch-and-load-records",
+            "score": 8,
+            "pass": true,
+            "evidence": "Repair exclusive, clear() then empty loads, Branch takes stage lock/fingerprints/br_feature__adops, Load Records stage/prod only. Deduction: Branch repair deploy_state None contradicts Protocol; Branch fingerprint clear is a silent no-op."
+          },
+          {
+            "dimensionId": "state-folder-check-returns-message",
+            "score": 10,
+            "pass": true,
+            "evidence": "Exact message, leak check minus timestamped name, no typer, unreachable keeps folder, Branch tables_absent None; 10: capsys shows nothing printed."
+          },
+          {
+            "dimensionId": "real-backends-fail-not-skip",
+            "score": 9,
+            "pass": true,
+            "evidence": "postgres_warehouse fixture, no skips, without DSN 8 errors non-zero, 0 pragmas, 100% coverage."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": "g2 ruff: pass; g1 unit+coverage (g3,g4,g11 included): pass"
+    },
+    {
+      "phaseId": "environment-warehouse-step-pieces",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-05T11:21:11Z",
+      "baseRef": "3595e1545f8ca0ef1ca5cf8df85eb381485f9c47",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/ports.py,tests/unit/application/fakes.py,docs/roadmaps/agentic-dataops/archive/discoveries-through-horizon-30.md,docs/roadmaps/agentic-dataops/horizons/horizon-34-environment-warehouse-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-34-environment-warehouse-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-34-environment-warehouse-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-34-environment-warehouse-roadmap.status.last_good.json,src/adops/application/environment_warehouse.py,src/adops/infrastructure/environment_warehouse.py,tests/unit/infrastructure/test_environment_warehouse.py | Files: src/adops/application/environment_warehouse.py (SyncRewind; sync/transform/reverse_sync + fingerprinting on RunWarehouse; sync on ReadWarehouse), src/adops/infrastructure/environment_warehouse.py (_StepPieces builds DltSync/DbtTransform(+LockedTransform on Postgres)/PostgresReverseSync; Branch per-Step _StepTransforms/_StepReverseSyncs from read_layout; SyncRewind->CursorRewind; RunHandle.fingerprinting with ProjectTree), tests/unit/infrastructure/test_environment_warehouse.py (+15 cases, real DuckDB+Postgres), tests/unit/application/fakes.py (FakeLocks moved here; FakeEnvironmentWarehouse + Fake Run/Read/Repair handles), tests/unit/application/test_fake_environment_warehouse.py (new: stand-in vs real handle names, openings), tests/unit/interface/conftest.py (re-exports FakeLocks from fakes), tests/unit/conftest.py (puts tests/unit/application on sys.path so fakes imports from any test dir). run_command.py, dbt_transform.py, dlt_sync.py unchanged. Amendment 1: sync methods take the Pipeline file name. ports.py was already dirty from phase 1 and not touched. Local unit gate: 3550 passed, 1 skipped, 100% coverage; ruff clean. | Graded by helper: 9/10/10/9/10, pass.",
+      "amendments": [
+        {
+          "at": "2026-12-05T11:32:40Z",
+          "by": "execute",
+          "reason": "changes[1] planned sync(rewind) on the run handle and sync() on the read handle, but DltSync names its dlt pipelines and state by the Pipeline FILE stem (run_command passes the CLI name; server.py keeps stem and pipeline.name apart), and the read opening has no Pipeline at all. Building the Sync from pipeline.name would move dlt state when the two differ, so both sync methods take the Pipeline file name. Same goal: the Step pieces come from one opening.",
+          "grounding": "src/adops/infrastructure/dlt_sync.py:285 pipeline_name=f\"adops_{self._pipeline}_{step.name}\"; src/adops/interface/server.py:126 ServedPipeline(stem, pipeline.name, ...); accept_schema_command.py:124 build_sync(project, pipeline, ...) with the CLI file name",
+          "before": {
+            "changes": [
+              "Add a SyncRewind frozen dataclass (or StrEnum-backed value) to application/environment_warehouse.py carrying what backfill's cursor rewind needs, using only stdlib/domain types; map it to infrastructure CursorRewind inside the real module, never in application/.",
+              "Add to the run handle: sync(rewind: SyncRewind | None), transform_for(step) and reverse_sync_for(step) (or step-keyed mappings), returning the existing Sync, Transform and ReverseSync Protocols, bound when the plan is built and carrying secrets by closure (nothing goes through Dagster run config). Also add sync() (no rewind) to the read handle, returning the same Sync Protocol, so accept-schema's non-dev read can build the preflight facts from the read opening (discoveryFindings[6]).",
+              "Transform: build DbtTransform with dbt External Access off and the secret filter only when the Opener is ASSISTANT (today's assistant_run=True); wrap it in LockedTransform on Postgres only, so the real dbt Lock is still taken inside the Transform Step after the Pipeline Lock.",
+              "Branch per-Step rules, moved from StepTransforms (run_command.py:298) and StepReverseSyncs (308) without deleting those originals yet: Transforms write br_<branch>__analytics, read each Step's raw schemas, and use dbt Lock environment STAGE; Reverse Sync, Sync and snapshots use the Branch name and SchemaLayout.for_branch; Branch runs get no Deploy State, Load Records or telemetry.",
+              "Expose the snapshot store and fingerprinting for the run handle so a run gets everything run_pipeline consumes from one opening.",
+              "Extend the module tests on real DuckDB and real Postgres: pieces are built for this Project/Environment/kind (the rule the run_command args[5]/[8]/[9]/[10] wiring tests guard today); External Access off only for ASSISTANT; LockedTransform only on Postgres; Branch schemas and dbt Lock environment; SyncRewind maps to the same CursorRewind backfill passes today. The read handle's sync() builds a DltSync for this Project/Environment with no rewind.",
+              "Add the shared in-memory EnvironmentWarehouse stand-in to tests/unit/application/fakes.py, built from RecordingSync, FakeSnapshotStore, FakeTransform, FakeReverseSync, FakeFingerprintStore, FakeDeployStateStore, FakeLoadHistory, FakeAlertedStateStore and FakeLocks (moved from tests/unit/interface/conftest.py, which re-exports it until phase 6); give it a small test of its own run/read/repair openings so it matches the real module's handle shape; make sure tests/unit is importable from interface tests."
+            ]
+          },
+          "after": {
+            "changes": [
+              "Add a SyncRewind frozen dataclass (or StrEnum-backed value) to application/environment_warehouse.py carrying what backfill's cursor rewind needs, using only stdlib/domain types; map it to infrastructure CursorRewind inside the real module, never in application/.",
+              "Add to the run handle: sync(pipeline_file, rewind: SyncRewind | None = None), transform(first_changed: int | None = None) and reverse_sync(first_changed: int | None = None) (a Branch gets a step-keyed dispatcher built from read_layout; outside a Branch first_changed is unused), returning the existing Sync, Transform and ReverseSync Protocols, carrying secrets by closure (nothing goes through Dagster run config). Also add sync(pipeline_file) (no rewind) to the read handle, returning the same Sync Protocol, so accept-schema's non-dev read can build the preflight facts from the read opening (discoveryFindings[6]).",
+              "Transform: build DbtTransform with dbt External Access off and the secret filter only when the Opener is ASSISTANT (today's assistant_run=True); wrap it in LockedTransform on Postgres only, so the real dbt Lock is still taken inside the Transform Step after the Pipeline Lock.",
+              "Branch per-Step rules, moved from StepTransforms (run_command.py:298) and StepReverseSyncs (308) without deleting those originals yet: Transforms write br_<branch>__analytics, read each Step's raw schemas, and use dbt Lock environment STAGE; Reverse Sync, Sync and snapshots use the Branch name and SchemaLayout.for_branch; Branch runs get no Deploy State, Load Records or telemetry.",
+              "Expose the snapshot store and fingerprinting for the run handle so a run gets everything run_pipeline consumes from one opening.",
+              "Extend the module tests on real DuckDB and real Postgres: pieces are built for this Project/Environment/kind (the rule the run_command args[5]/[8]/[9]/[10] wiring tests guard today); External Access off only for ASSISTANT; LockedTransform only on Postgres; Branch schemas and dbt Lock environment; SyncRewind maps to the same CursorRewind backfill passes today. The read handle's sync() builds a DltSync for this Project/Environment with no rewind.",
+              "Add the shared in-memory EnvironmentWarehouse stand-in to tests/unit/application/fakes.py, built from RecordingSync, FakeSnapshotStore, FakeTransform, FakeReverseSync, FakeFingerprintStore, FakeDeployStateStore, FakeLoadHistory, FakeAlertedStateStore and FakeLocks (moved from tests/unit/interface/conftest.py, which re-exports it until phase 6); give it a small test of its own run/read/repair openings so it matches the real module's handle shape; make sure tests/unit is importable from interface tests."
+            ]
+          }
+        }
+      ],
+      "unplannedFiles": [
+        "tests/unit/application/test_fake_environment_warehouse.py",
+        "tests/unit/conftest.py"
+      ],
+      "completedAt": "2026-12-05T11:40:10Z",
+      "gradeResult": {
+        "phaseId": "environment-warehouse-step-pieces",
+        "dimensionScores": [
+          {
+            "dimensionId": "assistant-safety-only-for-assistant",
+            "score": 9,
+            "pass": true,
+            "evidence": "assistant_run = opener is ASSISTANT; DuckDB profile has enable_external_access false only for ASSISTANT; SERVER == PERSON; dbt_transform.py unchanged. Postgres renderer identical for all Openers but the flag itself is not asserted, so not a 10."
+          },
+          {
+            "dimensionId": "locked-transform-only-on-postgres",
+            "score": 10,
+            "pass": true,
+            "evidence": "Postgres LockedTransform with the run's timeout, DuckDB bare DbtTransform, Branch lock env stage. Beyond 9: real-Postgres test shows a wait-0 handle's Transform raises WarehouseLocked while another connection holds the dbt Lock."
+          },
+          {
+            "dimensionId": "branch-step-schemas",
+            "score": 10,
+            "pass": true,
+            "evidence": "Per-Step target br_feature__analytics and raw schemas from read_layout (and they differ); Reverse Syncs read stage then Branch analytics; Branch Sync layout; no Deploy State/Load Records. Beyond 9: Steps outside the read layout raise KeyError; first_changed None gives empty dispatchers."
+          },
+          {
+            "dimensionId": "sync-rewind-carries-backfill",
+            "score": 9,
+            "pass": true,
+            "evidence": "No CursorRewind in application/; SyncRewind maps to CursorRewind with an aware datetime; .table exposed; rewind None default. Equality is against a hand-built CursorRewind rather than backfill's _parse_start output, so not a 10."
+          },
+          {
+            "dimensionId": "shared-stand-in-usable",
+            "score": 10,
+            "pass": true,
+            "evidence": "Three-way public-name check fake == real handle == Protocol; test_run_command.py alone passes (226); one FakeLocks definition, re-exported. Beyond 9: busy read raises WarehouseBusy at opening and via hold(); run records lock_timeout and pipeline name."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": "g1 unit+coverage (3550 passed, 1 skipped, 100%), g2 ruff, g6 identifier guard, test_run_command.py alone; g7 e2e and g9 connectors CI-only, not run locally (h34 decision: CI e2e at horizon end)"
+    },
+    {
+      "phaseId": "run-command-on-environment-warehouse",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-05T11:42:40Z",
+      "baseRef": "3595e1545f8ca0ef1ca5cf8df85eb381485f9c47",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/ports.py,tests/unit/application/fakes.py,tests/unit/conftest.py,tests/unit/interface/conftest.py,docs/roadmaps/agentic-dataops/archive/discoveries-through-horizon-30.md,docs/roadmaps/agentic-dataops/horizons/horizon-34-environment-warehouse-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-34-environment-warehouse-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-34-environment-warehouse-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-34-environment-warehouse-roadmap.status.last_good.json,src/adops/application/environment_warehouse.py,src/adops/infrastructure/environment_warehouse.py,tests/unit/application/test_fake_environment_warehouse.py,tests/unit/infrastructure/test_environment_warehouse.py | Changed: src/adops/interface/run_command.py (build_environment_warehouse(project, settings, environment, branch, opener, *, env) seam - env= keyword added beyond the contract listing, the module constructor needs it; run_in_environment/_run_branch/_run_branch_locked open for_run once per call through _holding_lock and echo state_folder_message before the first Step; Opener replaces the assistant_run bool inside _run_and_log/_run_project/run_in_environment/_run_branch, run_project still converts assistant_run once; save_settings_marker uses for_repair(lock_timeout); check_state_folder, raw_tables_absent, _run_sync, _refuse_busy_dbt_lock, _fingerprinting deleted; nine build_* functions, read_only_warehouse_lock, StepTransforms, StepReverseSyncs kept and covered), src/adops/interface/backfill_command.py (SyncRewind), tests/e2e/test_demo_sync.py (LOCK_PROBE wraps adops.infrastructure.environment_warehouse.warehouse_lock with *args/**kwargs), tests/unit/interface/test_run_command.py, test_backfill_command.py (assistant_run False -> opener Opener.PERSON; 1800 kept), test_mcp_server.py + test_cli.py (seams fixture routes build_environment_warehouse to the shared stand-in; errors key renamed), tests/unit/interface/conftest.py (OpenedWarehouses stand-in seam; locks fixture also replaces the module's warehouse_lock), tests/unit/application/fakes.py (lock_environment field), tests/unit/infrastructure/test_environment_warehouse.py (2 tests). test_server.py needed no edit: it uses the shared locks fixture. Deleted position checks and their replacements: args[5] -> test_a_run_builds_its_snapshot_store_for_this_project_environment_and_kind; args[8] -> test_a_duckdb_transform_takes_no_dbt_lock_and_reads_the_default_schemas / test_a_postgres_transform_holds_the_dbt_lock_with_the_runs_wait; args[9] -> test_a_run_builds_its_reverse_sync_for_this_environment; args[10] -> test_a_run_builds_its_fingerprint_store_for_this_project_environment_and_warehouse + test_a_run_hands_out_its_fingerprinting_over_the_project_files; args[3] -> sight fixture reads warehouses.envs (the env handed to the opening). dbt Lock probe and State Folder tests in test_run_command replaced by module tests (test_a_run_that_does_not_wait_refuses_a_busy_dbt_lock_only_with_a_transform, test_the_dbt_lock_is_probed_after_the_pipeline_lock, test_a_duckdb_run_never_probes_the_dbt_lock, module state-folder tests) plus opener/lock-timeout and print-order tests through the stand-in; Warehouse Switch leak check (f45af61) kept on a real DuckDB switch. Branch lock test: test_a_branch_run_opens_stages_lock_for_its_pipeline_with_the_runs_wait (lock.pipelines == ['shop_sync']). | test_server.py: scheduled-run lock tests now go through the real module with the shared fake lock (locks fixture replaces environment_warehouse.warehouse_lock); the release_server run_pipeline capture keeps reading the real module's env/transform/fingerprinting, which is what proves a run reads the current release folder. Coverage: StepTransforms.run and StepReverseSyncs.read got direct tests (test_step_transforms_run_the_steps_own_transform, test_step_reverse_syncs_read_with_the_steps_own_engine). Local e2e: tests/e2e -k test_two_stage_runs_at_once passed on duckdb and postgres (2 passed) with the repointed LOCK_PROBE; the full CI e2e matrix is run at horizon end.",
+      "unplannedFiles": [
+        "tests/unit/interface/conftest.py",
+        "tests/unit/application/fakes.py",
+        "tests/unit/infrastructure/test_environment_warehouse.py"
+      ],
+      "completedAt": "2026-12-05T12:21:47Z",
+      "gateRun": "g1 unit+coverage (3543 passed, 1 skipped, 100%), g2 ruff, g6 identifier guard, g7 local selection test_two_stage_runs_at_once 2/2 (duckdb+postgres); full CI e2e matrix at horizon end by recorded decision. Grading payload: notes + run_command/backfill diff (~330 lines), LOCK_PROBE diff, targeted test hunks and module test excerpts.",
+      "gradeResult": {
+        "phaseId": "run-command-on-environment-warehouse",
+        "dimensionScores": [
+          {
+            "dimensionId": "cli-output-byte-identical",
+            "score": 9,
+            "pass": true,
+            "evidence": "Switch leak check (f45af61) kept on a real DuckDB switch; switch line printed before the first Step (CLI and Server); unreachable probe fails the first Step as retryable and keeps the folder. Not 10: test inputs of two tests changed."
+          },
+          {
+            "dimensionId": "lock-waits-and-granularity-preserved",
+            "score": 9,
+            "pass": true,
+            "evidence": "One for_run per call; run --all locks once per Pipeline per cycle part; backfill keeps 1800 and Opener.PERSON; marker saved under for_repair with 1800; Branch run locks stage with its Pipeline name and the run's wait. Not 10: cycle order proven by lock.pipelines order only."
+          },
+          {
+            "dimensionId": "opener-replaces-flag-in-run-paths",
+            "score": 8,
+            "pass": true,
+            "evidence": "Opener threads through _run_and_log/_run_project/run_in_environment/_run_branch; run_project converts once; no-opener Server run is PERSON. assistant_run also remains in the kept build_transform shim keyword and a docstring (shim kept until phase 6)."
+          },
+          {
+            "dimensionId": "position-tests-replaced-by-rule-tests",
+            "score": 9,
+            "pass": true,
+            "evidence": "Each deleted position check has a named module rule test; clock check kept. Not 10: the duckdb Transform replacement does not assert project_root."
+          },
+          {
+            "dimensionId": "e2e-lock-probe-measures-real-lock",
+            "score": 9,
+            "pass": true,
+            "evidence": "LOCK_PROBE wraps environment_warehouse.warehouse_lock with *args/**kwargs, not dbt_lock; local -k test_two_stage_runs_at_once 2/2 (duckdb+postgres). Not 10: CI matrix evidence pending horizon end."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "repair-and-read-commands-on-environment-warehouse",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-05T13:56:45Z",
+      "baseRef": "3595e1545f8ca0ef1ca5cf8df85eb381485f9c47",
+      "baseDirty": true,
+      "notes": "Already dirty at start: every file of phases 1-3 (all h34 work is uncommitted; baseRef = HEAD 3595e15), so the list below is from this phase's own edits, not git diff. ledger row written after implementation (in-progress step not recorded live). | Changed: src/adops/interface/accept_schema_command.py (accept_project_schema opens build_environment_warehouse(...).for_read(); sync from read.sync(pipeline), store read.snapshots; no read_only from the caller; _TryLockReads deleted; accept_branch_schema opens the Branch for_run(load_pipeline(text), lock_timeout) and takes sync/snapshots/environment from the handle), drop_branch_command.py (for_repair(lock_timeout) on stage, build_warehouse_schemas/build_branch_state seams kept), rollback_command.py (for_repair(wait=0); clear() through repair.fingerprints/deploy_state inside the opening; same messages), run_command.py (warehouse_kind deleted: its one caller is gone, coverage needs it), tests: test_accept_schema_command.py (sync/store fixtures feed the shared stand-in via warehouses; real-DuckDB tests use the real module with DltSync faked; busy stand-in test; Branch caller-wait test), test_drop_branch_command.py (stage_postgres on the stand-in; lock_timeout=0 test; unreachable opening test), test_rollback_command.py (stand-in tests for locked/unreachable/wait 0 + clear recorded/failed clear keeps current; held-lock test wraps the real repair handle), test_mcp_server.py (branch_warehouse fixture uses warehouses stand-in; asserts the stage opening), tests/unit/application/fakes.py (FakeDeployStateStore.clears + fail_clear). _TryLockReads had no dedicated test; its per-load rule is covered by test_each_snapshot_read_tries_the_lock_again / test_a_read_while_another_process_holds_the_lock_is_busy (module, phase 1). Gates: ruff check clean; unit 3547 passed, 1 skipped, coverage 100%.",
+      "unplannedFiles": [
+        "src/adops/interface/run_command.py",
+        "tests/unit/application/fakes.py"
+      ],
+      "completedAt": "2026-12-05T14:03:53Z",
+      "gradeResult": {
+        "phaseId": "repair-and-read-commands-on-environment-warehouse",
+        "scores": [
+          {
+            "dimensionId": "accept-schema-lock-rules",
+            "score": 10,
+            "minScore": 8,
+            "pass": true,
+            "evidence": "read_only gone from accept_schema_command.py; busy stand-in test asserts the exact BUSY line, no record, unchanged store, no Sync calls; dev asserts no lock and baseline saved; Branch test asserts stage lock, pipeline and timeout 12; real-module test: dev 0 lock calls, stage [('stage', 0)]."
+          },
+          {
+            "dimensionId": "rollback-repair-wait-zero",
+            "score": 10,
+            "minScore": 8,
+            "pass": true,
+            "evidence": "for_repair(wait=0); exact locked/unreachable lines; clear recorded on both stand-ins; failed clear keeps current at releases/third; real-handle test proves the clear happens under the real lock."
+          },
+          {
+            "dimensionId": "drop-branch-caller-chosen-wait",
+            "score": 10,
+            "minScore": 8,
+            "pass": true,
+            "evidence": "stage opening; CLI wait 1800, lock_timeout=0 gives 0; unreachable line unchanged; MCP drop tests on the stand-in assert the stage opening and ASSISTANT_LOCK_TIMEOUT; nothing-to-drop still locks."
+          },
+          {
+            "dimensionId": "try-lock-reads-deleted-with-rule-coverage",
+            "score": 9,
+            "minScore": 7,
+            "pass": true,
+            "evidence": "_TryLockReads gone; per-load rule covered by phase-1 module tests (another-process flock, per-load retry); busy interface test uses the stand-in. Not 10: uncommitted, so git log -S order is not checkable."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": [
+        {
+          "name": "g2 ruff check",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g1 unit + 100% coverage",
+          "command": "uv run pytest tests/unit --cov --cov-report=term-missing",
+          "exit": 0,
+          "pass": true
+        }
+      ]
+    },
+    {
+      "phaseId": "server-and-mcp-on-environment-warehouse",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-05T14:09:06Z",
+      "baseRef": "3595e1545f8ca0ef1ca5cf8df85eb381485f9c47",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/ports.py,src/adops/interface/accept_schema_command.py,src/adops/interface/backfill_command.py,src/adops/interface/drop_branch_command.py,src/adops/interface/rollback_command.py,src/adops/interface/run_command.py,tests/e2e/test_demo_sync.py,tests/unit/application/fakes.py,tests/unit/conftest.py,tests/unit/interface/conftest.py,tests/unit/interface/test_accept_schema_command.py,tests/unit/interface/test_backfill_command.py,tests/unit/interface/test_cli.py,tests/unit/interface/test_drop_branch_command.py,tests/unit/interface/test_mcp_server.py,tests/unit/interface/test_rollback_command.py,tests/unit/interface/test_run_command.py,docs/roadmaps/agentic-dataops/archive/discoveries-through-horizon-30.md,docs/roadmaps/agentic-dataops/horizons/horizon-34-environment-warehouse-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-34-environment-warehouse-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-34-environment-warehouse-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-34-environment-warehouse-roadmap.status.last_good.json,src/adops/application/environment_warehouse.py,src/adops/infrastructure/environment_warehouse.py,tests/unit/application/test_fake_environment_warehouse.py,tests/unit/infrastructure/test_environment_warehouse.py | Changed (this phase's own edits; every h34 file was already dirty): src/adops/interface/server.py (_run_once opener=Opener.SERVER; _check_freshness_once opens build_environment_warehouse(...Opener.SERVER).for_read() and uses read.last_loaded/read.alerted_state; _freshness_checker catches WarehouseBusy -> WAREHOUSE_BUSY; WarehouseFreshnessStore/build_warehouse_lock/resolve_environment_warehouse imports gone), src/adops/interface/mcp_server.py (_guarded_run opener=Opener.ASSISTANT, lock_timeout ASSISTANT_LOCK_TIMEOUT kept; _TryLockProbe opens the read opening lazily for DuckDB only and probes under read.hold(); drop_branch unchanged, already passes 0), src/adops/interface/run_command.py (run_project opener param replaces assistant_run; read_only_warehouse_lock deleted, last caller gone), src/adops/infrastructure/environment_warehouse.py (_TryLockFreshness: each freshness call tries the lock once, never across an alert send; for_read makes the DuckDB folder, not the lock file, so a tick before any run still records first-seen), tests: test_server.py (position checks replaced by signature().bind named args; Server opener + every-secret + PERSON dbt renderer test; busy stand-in reply; Postgres tick no lock while Pipeline Lock held; no-lock-file tick; try-once-per-call; send outside lock), test_mcp_server.py (duckdb_dev uses real opening; busy stand-in test; Branch test_connection held as br_feature_x), test_cli.py (opener assertion), test_run_command.py (7 assistant_run=True -> opener=Opener.ASSISTANT), tests/unit/infrastructure/test_environment_warehouse.py (2 freshness tests). Gates: ruff clean; unit 3556 passed, 1 skipped, 100% coverage; local e2e -k test_server (duckdb+postgres) 12 passed. Discoveries: repeat-alert window, .adops folder, read_only_warehouse_lock deleted. | Graded by helper: 10/9/9/9, pass. grading payload: ledger notes + server/mcp diffs (~120 lines) + test_server diff (~330 lines).",
+      "unplannedFiles": [
+        "src/adops/interface/run_command.py",
+        "src/adops/infrastructure/environment_warehouse.py",
+        "tests/unit/interface/test_run_command.py",
+        "tests/unit/infrastructure/test_environment_warehouse.py"
+      ],
+      "completedAt": "2026-12-05T14:59:03Z",
+      "gradeResult": {
+        "phaseId": "server-and-mcp-on-environment-warehouse",
+        "dimensionScores": [
+          {
+            "dimensionId": "freshness-busy-reply-unchanged",
+            "score": 10,
+            "pass": true,
+            "evidence": "except WarehouseBusy before except Exception; exact WAREHOUSE_BUSY test; no lock file test; Postgres tick no-lock test (10 vs 9); send-outside-lock test. Caveat: per-call try-lock repeat-alert window (recorded discovery)."
+          },
+          {
+            "dimensionId": "server-opener-keeps-person-behaviour",
+            "score": 9,
+            "pass": true,
+            "evidence": "opener=Opener.SERVER, no lock_timeout; PROD_ONLY_TOKEN in env and person dbt renderer; ordering test via locks fixture, not the stand-in."
+          },
+          {
+            "dimensionId": "mcp-tries-once-with-assistant-opener",
+            "score": 9,
+            "pass": true,
+            "evidence": "ASSISTANT_LOCK_TIMEOUT=0; opener ASSISTANT; probe under for_read()+hold(); busy/dev/free/other-process/Branch tests; lock env is STAGE underneath, same behaviour on DuckDB."
+          },
+          {
+            "dimensionId": "server-position-checks-replaced",
+            "score": 9,
+            "pass": true,
+            "evidence": "args positions replaced by signature().bind named args; release-folder tests kept and pass."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": "g1 unit+coverage: pass; g2 ruff: pass; g6 identifier guard: pass; g7 e2e test_server duckdb+postgres: pass"
+    },
+    {
+      "phaseId": "delete-warehouse-shims-and-copied-fakes",
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-05T15:00:07Z",
+      "baseRef": "3595e1545f8ca0ef1ca5cf8df85eb381485f9c47",
+      "baseDirty": true,
+      "notes": "Phase 6 files (phases 1-5 were uncommitted, so baseDirty): src/adops/interface/run_command.py, src/adops/interface/mcp_server.py, src/adops/infrastructure/connection_probe.py, src/adops/infrastructure/environment_warehouse.py, tests/unit/application/fakes.py, tests/unit/interface/{conftest,test_run_command,test_backfill_command,test_accept_schema_command,test_mcp_server,test_server,test_drop_branch_command,test_validate_command}.py, tests/unit/infrastructure/test_schema_snapshot_store.py. Deleted the 9 Warehouse build_*, StepTransforms/StepReverseSyncs, _TryLockProbe (replaced by DriverConnectionProbe(project, hold) + mcp _read_held around the read opening's hold()); copied interface fakes replaced by fakes.py (RecordingSync gained sources/rows_loaded, new FakeConnectionProbe, FakeBranchSchemas, FakeFreshnessStore; fixed an eagerly-evaluated TABLE_TYPES default in RecordingSync.preflight); infrastructure _StepTransforms/_StepReverseSyncs renamed _TransformPerStep/_ReverseSyncPerStep so the deleted-name grep is empty; tests that only exercised deleted builders removed (wiring covered by tests/unit/infrastructure/test_environment_warehouse.py). run_project already took opener (no assistant_run) from phase 3. Unit gate 3539 passed, 100% coverage; CI e2e not yet run (uncommitted).",
+      "unplannedFiles": [
+        "src/adops/infrastructure/connection_probe.py",
+        "src/adops/infrastructure/environment_warehouse.py"
+      ]
+    }
+  ]
+}

@@ -21,7 +21,6 @@ from adops.infrastructure.schema_snapshot_store import (
     ReadOnlySnapshotStoreError,
     WarehouseSnapshotStore,
 )
-from adops.interface.run_command import build_snapshot_store
 
 ORDERS = TableShape({"id": "integer", "amount": "numeric(10, 2)"})
 ORDERS_RETYPED = TableShape({"id": "bigint", "amount": "numeric(12, 2)", "note": "text"})
@@ -587,10 +586,3 @@ def test_read_only_load_keeps_the_duckdb_file_open_read_only(warehouse, monkeypa
         == ORDERS
     )
     assert opened and all(opened)
-
-
-def test_build_snapshot_store_passes_read_only_through(tmp_path):
-    store = build_snapshot_store(tmp_path, "stage", "duckdb", read_only=True)
-
-    with pytest.raises(ReadOnlySnapshotStoreError):
-        store.save(ResolvedDuckDb("wh.duckdb"), "shop", "shop", "orders", ORDERS)

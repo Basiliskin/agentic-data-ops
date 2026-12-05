@@ -1,32 +1,32 @@
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from fakes import RecordingSync, facts_with_types
 from typer.testing import CliRunner
 
+from adops.application.environment_warehouse import Opener
 from adops.application.ports import (
     ResolvedConnection,
     ResolvedDuckDb,
     WarehouseLocked,
     WarehouseUnreachable,
 )
-from adops.domain.branch_environment import SchemaLayout
 from adops.domain.checks import SourceFacts
-from adops.domain.pipeline import SyncStep
 from adops.domain.schema_snapshot import TableShape
-from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT
+from adops.infrastructure import environment_warehouse
+from adops.infrastructure.schema_snapshot_store import WarehouseSnapshotStore
+from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT, warehouse_lock
 from adops.interface import accept_schema_command, cli, run_command
 from adops.interface.accept_schema_command import RecordExists
 from adops.interface.run_command import BRANCH_WITH_ENV, ProjectFileError, load_project_records
 from adops.interface.validate_command import validate_project
 
 runner = CliRunner()
-
-REAL_BUILD_SNAPSHOT_STORE = run_command.build_snapshot_store
 
 SENTINEL = "s3cr3t-accept-command-sentinel"
 
@@ -63,25 +63,6 @@ NOW = datetime(2026, 11, 23, 8, 0, 0, tzinfo=UTC)
 RECORD_ID = "20261123T080000Z-shop_sync-orders"
 RECORD_PATH = f"pipelines/accepted/{RECORD_ID}.yaml"
 KEY = ("shop_sync", "shop", "orders")
-
-
-@dataclass
-class FakeSync:
-    error: Exception | None = None
-    sources: list[ResolvedConnection] = field(default_factory=list)
-    nullable: list[str] = field(default_factory=list)
-
-    def preflight(self, step: SyncStep, source: ResolvedConnection) -> Mapping[str, SourceFacts]:
-        self.sources.append(source)
-        if self.error is not None:
-            raise self.error
-        return {table.name: SourceFacts(True, frozenset(ORDERS), ORDERS) for table in step.tables}
-
-    def sync(self, step, source, warehouse):
-        raise AssertionError("accept-schema must not copy data")
-
-    def make_columns_nullable(self, step, table, warehouse, columns):
-        self.nullable.extend(columns)
 
 
 @dataclass
@@ -135,27 +116,34 @@ def project(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def sync(monkeypatch):
-    fake = FakeSync()
-    monkeypatch.setattr(run_command, "build_sync", lambda *_, **__: fake)
-    return fake
+def sync() -> RecordingSync:
+    return RecordingSync(
+        source_facts={"orders": facts_with_types(ORDERS)},
+        fail_sync_of={"sync_shop": AssertionError("accept-schema must not copy data")},
+    )
 
 
 @pytest.fixture
-def store_options() -> list[dict[str, object]]:
-    return []
+def opened(warehouses, sync):
+    warehouses.pieces.sync = sync
+    return warehouses
 
 
 @pytest.fixture
-def store(store_options, monkeypatch):
+def store(opened):
     fake = InMemorySnapshotStore()
-
-    def build_store(*_, **kwargs):
-        store_options.append(kwargs)
-        return fake
-
-    monkeypatch.setattr(run_command, "build_snapshot_store", build_store)
+    opened.pieces.snapshots = fake
     return fake
+
+
+@pytest.fixture
+def real_warehouse(sync, monkeypatch):
+    """The real Environment Warehouse, with only the Sync faked."""
+    monkeypatch.setattr(environment_warehouse, "DltSync", lambda *_, **__: sync)
+
+
+def snapshot_store(project: Path, environment: str, *, read_only: bool = False):
+    return WarehouseSnapshotStore(project, "duckdb", environment=environment, read_only=read_only)
 
 
 def invoke(project, *args, pipeline="shop_sync", table="orders"):
@@ -178,7 +166,7 @@ def record_files(project: Path) -> list[str]:
 
 
 @pytest.mark.usefixtures("sync")
-def test_success_names_the_table_step_pipeline_and_environment(project, store):
+def test_success_names_the_table_step_pipeline_and_environment(project, store, opened):
     result = invoke(project)
 
     assert result.exit_code == 0, result.output
@@ -189,6 +177,8 @@ def test_success_names_the_table_step_pipeline_and_environment(project, store):
     assert store.shapes == {KEY: TableShape(ORDERS)}
     assert record_files(project) == []
     assert SENTINEL not in result.output
+    assert opened.calls == [("dev", None, Opener.PERSON)]
+    assert opened.pieces.locks.timeouts == []
 
 
 def test_success_names_the_columns_made_nullable(project, sync, store):
@@ -197,7 +187,7 @@ def test_success_names_the_columns_made_nullable(project, sync, store):
     result = invoke(project)
 
     assert result.exit_code == 0, result.output
-    assert sync.nullable == ["customer_id"]
+    assert sync.nullable == [("sync_shop", "orders", ("customer_id",))]
     assert result.output.splitlines()[1] == (
         "These columns are no longer in the Source and may now be NULL in the Warehouse: "
         "customer_id"
@@ -296,6 +286,7 @@ steps:
 def test_non_plain_table_is_refused_and_leaves_dev_unchanged(project, sync, store):
     (project / "pipelines" / "shop_sync.yaml").write_text(DASHED_PIPELINE)
     store.shapes[("shop_sync", "shop", "order-lines")] = WITH_CUSTOMER_ID
+    sync.source_facts["order-lines"] = facts_with_types(ORDERS)
 
     result = invoke(project, table="order-lines")
 
@@ -308,7 +299,7 @@ def test_non_plain_table_is_refused_and_leaves_dev_unchanged(project, sync, stor
     assert record_files(project) == []
 
 
-def test_non_dev_environment_writes_only_the_record(project, sync, store, store_options):
+def test_non_dev_environment_writes_only_the_record(project, sync, store, opened):
     store.shapes[KEY] = WITH_CUSTOMER_ID
 
     result = invoke(project, "--env", "staging")
@@ -319,7 +310,9 @@ def test_non_dev_environment_writes_only_the_record(project, sync, store, store_
         "Commit it so stage and prod accept the change on their next run."
     )
     assert record_files(project) == [RECORD_PATH]
-    assert store_options == [{"read_only": True}]
+    assert opened.calls == [("staging", None, Opener.PERSON)]
+    assert opened.pieces.sync_calls == [("shop_sync", None)]
+    assert opened.pieces.locks.timeouts == []
     assert store.warehouses == []
     assert store.saved_record_ids == []
     assert store.shapes[KEY] == WITH_CUSTOMER_ID
@@ -404,13 +397,8 @@ def test_missing_pipeline_file_is_one_line(project):
 
 
 @pytest.mark.usefixtures("store")
-def test_table_missing_in_source_is_refused(project, monkeypatch):
-    @dataclass
-    class MissingTableSync(FakeSync):
-        def preflight(self, step, source):
-            return {table.name: SourceFacts(False, frozenset()) for table in step.tables}
-
-    monkeypatch.setattr(run_command, "build_sync", lambda *_, **__: MissingTableSync())
+def test_table_missing_in_source_is_refused(project, opened):
+    opened.pieces.sync.source_facts["orders"] = SourceFacts(False, frozenset())
 
     result = invoke(project)
 
@@ -422,7 +410,7 @@ def test_table_missing_in_source_is_refused(project, monkeypatch):
 
 @pytest.mark.usefixtures("store")
 def test_unexpected_error_shows_only_its_type(project, sync):
-    sync.error = RuntimeError(f"postgresql://u:{SENTINEL}@h/db")
+    sync.fail_preflight_of["sync_shop"] = RuntimeError(f"postgresql://u:{SENTINEL}@h/db")
 
     result = invoke(project)
 
@@ -431,29 +419,15 @@ def test_unexpected_error_shows_only_its_type(project, sync):
     assert "postgresql://" not in result.output
 
 
-def test_builds_sync_and_store_through_run_commands_factories(project, monkeypatch):
-    built: list[tuple[str, object]] = []
-    store = InMemorySnapshotStore()
-
-    def build_sync(project_dir, pipeline, environment, kind):
-        built.append(("sync", (project_dir, pipeline, environment, kind)))
-        return FakeSync()
-
-    def build_store(project_dir, environment, kind, *, read_only):
-        built.append(("store", (project_dir, environment, kind, read_only)))
-        return store
-
-    monkeypatch.setattr(run_command, "build_sync", build_sync)
-    monkeypatch.setattr(run_command, "build_snapshot_store", build_store)
-
+@pytest.mark.usefixtures("store")
+def test_dev_reads_and_accepts_through_one_read_opening(project, opened):
     acceptance = accept_schema_command.accept_project_schema(project, "shop_sync", "orders", "dev")
 
     assert acceptance.accepted is not None
     assert acceptance.accepted.environment == "dev"
-    assert built == [
-        ("sync", (project, "shop_sync", "dev", "postgres")),
-        ("store", (project, "dev", "postgres", False)),
-    ]
+    assert opened.calls == [("dev", None, Opener.PERSON)]
+    assert opened.pieces.sync_calls == [("shop_sync", None)]
+    assert opened.pieces.locks.timeouts == []
 
 
 DUCKDB_ENVIRONMENT = """
@@ -465,34 +439,7 @@ DUCKDB_ENVIRONMENT = """
 """
 
 
-@pytest.mark.parametrize(
-    ("env", "kind", "read_only"), [("dev", "postgres", False), ("ci", "duckdb", True)]
-)
-def test_adapters_are_built_for_the_chosen_environments_kind(
-    project, monkeypatch, env, kind, read_only
-):
-    (project / "adops.yaml").write_text(SETTINGS + DUCKDB_ENVIRONMENT)
-    built: list[tuple[str, str, str, bool | None]] = []
-
-    def build_sync(project_dir: Path, pipeline: str, environment: str, kind: str) -> FakeSync:
-        built.append(("sync", environment, kind, None))
-        return FakeSync()
-
-    def build_store(
-        project_dir: Path, environment: str, kind: str, *, read_only: bool
-    ) -> InMemorySnapshotStore:
-        built.append(("store", environment, kind, read_only))
-        return InMemorySnapshotStore()
-
-    monkeypatch.setattr(run_command, "build_sync", build_sync)
-    monkeypatch.setattr(run_command, "build_snapshot_store", build_store)
-
-    accept_schema_command.accept_project_schema(project, "shop_sync", "orders", env)
-
-    assert built == [("sync", env, kind, None), ("store", env, kind, read_only)]
-
-
-def test_ci_writes_only_the_record(project, sync, store, store_options):
+def test_ci_writes_only_the_record(project, sync, store, opened):
     (project / "adops.yaml").write_text(SETTINGS + DUCKDB_ENVIRONMENT)
     store.shapes[KEY] = WITH_CUSTOMER_ID
 
@@ -500,15 +447,14 @@ def test_ci_writes_only_the_record(project, sync, store, store_options):
 
     assert result.exit_code == 0, result.output
     assert record_files(project) == [RECORD_PATH]
-    assert store_options == [{"read_only": True}]
+    assert opened.calls == [("ci", None, Opener.PERSON)]
     assert store.warehouses == []
     assert sync.nullable == []
 
 
-@pytest.mark.usefixtures("sync")
-def test_unopenable_duckdb_file_fails_with_the_dedicated_message(project, monkeypatch):
+@pytest.mark.usefixtures("real_warehouse")
+def test_unopenable_duckdb_file_fails_with_the_dedicated_message(project):
     (project / "adops.yaml").write_text(SETTINGS + DUCKDB_ENVIRONMENT)
-    monkeypatch.setattr(run_command, "build_snapshot_store", REAL_BUILD_SNAPSHOT_STORE)
     (project / "missing" / "dir").mkdir(parents=True)
     (project / "missing" / "dir" / "wh.duckdb").write_text("not a duckdb file")
 
@@ -535,20 +481,18 @@ environments:
 """
 
 
-def test_accept_schema_in_stage_reads_stages_snapshot_and_writes_only_the_record(
-    project, sync, monkeypatch
-):
+@pytest.mark.usefixtures("real_warehouse")
+def test_accept_schema_in_stage_reads_stages_snapshot_and_writes_only_the_record(project, sync):
     (project / "adops.yaml").write_text(STAGE_DUCKDB_SETTINGS)
     stage_shape = TableShape({**ORDERS, "stage_only": "text"})
     for environment, shape in (
         ("dev", TableShape({**ORDERS, "dev_only": "text"})),
         ("stage", stage_shape),
     ):
-        REAL_BUILD_SNAPSHOT_STORE(project, environment, "duckdb").save(
+        snapshot_store(project, environment).save(
             ResolvedDuckDb(str(project / f"{environment}.duckdb")), *KEY, shape
         )
     stage_bytes = (project / "stage.duckdb").read_bytes()
-    monkeypatch.setattr(run_command, "build_snapshot_store", REAL_BUILD_SNAPSHOT_STORE)
 
     result = invoke(project, "--env", "stage")
 
@@ -559,7 +503,7 @@ def test_accept_schema_in_stage_reads_stages_snapshot_and_writes_only_the_record
     assert sync.nullable == []
     assert not (project / ".adops").exists()
     assert (project / "stage.duckdb").read_bytes() == stage_bytes
-    stage = REAL_BUILD_SNAPSHOT_STORE(project, "stage", "duckdb", read_only=True)
+    stage = snapshot_store(project, "stage", read_only=True)
     warehouse = ResolvedDuckDb(str(project / "stage.duckdb"))
     assert stage.load(warehouse, *KEY) == stage_shape
     assert stage.applied_record_ids(warehouse) == frozenset()
@@ -570,17 +514,16 @@ NOT_BUSY_TEXTS = ("Could not set lock on file", "unreachable", "gave up after 0 
 
 
 @pytest.fixture
-def stage_duckdb(project, sync, monkeypatch):
+def stage_duckdb(project, real_warehouse):
     (project / "adops.yaml").write_text(STAGE_DUCKDB_SETTINGS)
-    REAL_BUILD_SNAPSHOT_STORE(project, "stage", "duckdb").save(
+    snapshot_store(project, "stage").save(
         ResolvedDuckDb("stage.duckdb"), *KEY, TableShape({**ORDERS, "stage_only": "text"})
     )
-    monkeypatch.setattr(run_command, "build_snapshot_store", REAL_BUILD_SNAPSHOT_STORE)
     return project
 
 
 def hold_stage_lock(project: Path):
-    return run_command.build_warehouse_lock(ResolvedDuckDb("stage.duckdb"), project, "stage", 0)
+    return warehouse_lock(ResolvedDuckDb("stage.duckdb"), project, "stage", 0)
 
 
 def assert_busy(result) -> None:
@@ -629,27 +572,45 @@ def test_accept_schema_in_stage_releases_an_existing_lock_after_reading(stage_du
         pass
 
 
-@pytest.mark.usefixtures("sync", "store")
+@pytest.mark.usefixtures("real_warehouse")
 @pytest.mark.parametrize(("args", "lock_calls"), [((), 0), (("--env", "stage"), 1)])
 def test_only_a_non_dev_accept_schema_tries_the_warehouse_lock(
     project, monkeypatch, args, lock_calls
 ):
     (project / "adops.yaml").write_text(STAGE_DUCKDB_SETTINGS)
     for environment in ("dev", "stage"):
+        snapshot_store(project, environment).save(
+            ResolvedDuckDb(f"{environment}.duckdb"), *KEY, TableShape(ORDERS)
+        )
         (project / f"{environment}.duckdb.lock").touch()
-    calls: list[str] = []
+    calls: list[tuple[str, float]] = []
 
     @contextmanager
     def build_lock(warehouse, project_dir, environment, timeout):
-        calls.append(environment)
+        calls.append((environment, timeout))
         yield
 
-    monkeypatch.setattr(run_command, "build_warehouse_lock", build_lock)
+    monkeypatch.setattr(environment_warehouse, "warehouse_lock", build_lock)
 
     result = invoke(project, *args)
 
     assert result.exit_code == 0, result.output
-    assert len(calls) == lock_calls
+    assert calls == [("stage", 0)] * lock_calls
+
+
+def test_a_busy_stage_refuses_with_one_line_and_writes_nothing(project, sync, store, opened):
+    store.shapes[KEY] = WITH_CUSTOMER_ID
+    opened.pieces.busy = True
+
+    result = invoke(project, "--env", "staging")
+
+    assert_clean_failure(result)
+    assert result.output.strip() == BUSY
+    assert record_files(project) == []
+    assert not (project / "pipelines" / "accepted").exists()
+    assert store.shapes == {KEY: WITH_CUSTOMER_ID}
+    assert store.warehouses == []
+    assert sync.sources == []
 
 
 BRANCH_SETTINGS = (
@@ -677,27 +638,17 @@ class MarkingSnapshotStore(InMemorySnapshotStore):
 
 @dataclass
 class BranchAdapters:
-    sync: FakeSync
+    sync: RecordingSync
     store: MarkingSnapshotStore
-    built: list[tuple[str, str, str, SchemaLayout]] = field(default_factory=list)
+    opened: object
 
 
 @pytest.fixture
-def branch(project, monkeypatch, locks):
+def branch(project, opened, sync, locks):
     (project / "adops.yaml").write_text(BRANCH_SETTINGS)
-    adapters = BranchAdapters(FakeSync(), MarkingSnapshotStore(locks=locks))
+    adapters = BranchAdapters(sync, MarkingSnapshotStore(locks=locks), opened)
     adapters.store.shapes[KEY] = WITH_CUSTOMER_ID
-
-    def build_sync(project_dir, pipeline, environment, kind, *, layout):
-        adapters.built.append(("sync", environment, kind, layout))
-        return adapters.sync
-
-    def build_store(project_dir, environment, kind, *, layout):
-        adapters.built.append(("store", environment, kind, layout))
-        return adapters.store
-
-    monkeypatch.setattr(run_command, "build_sync", build_sync)
-    monkeypatch.setattr(run_command, "build_snapshot_store", build_store)
+    opened.pieces.snapshots = adapters.store
     return adapters
 
 
@@ -712,18 +663,27 @@ def test_branch_saves_its_baseline_while_holding_stages_lock(project, branch, lo
     assert branch.store.shapes == {KEY: TableShape(ORDERS)}
 
 
-def test_branch_uses_its_layout_and_stages_settings(project, branch):
+def test_branch_accepts_under_stages_lock_with_the_callers_wait(project, branch, locks):
+    accepted = accept_schema_command.accept_branch_schema(
+        project, "shop_sync", "orders", "feat", lock_timeout=12
+    )
+
+    assert accepted.environment == BRANCH
+    assert branch.opened.calls == [(BRANCH, "feat", Opener.PERSON)]
+    assert locks.events == [("enter", "stage"), ("save",), ("exit", "stage")]
+    assert locks.timeouts == [12]
+    assert locks.pipelines == ["shop_sync"]
+
+
+def test_branch_uses_its_opening_and_stages_settings(project, branch):
     result = invoke(project, "--branch", "feat")
 
     assert result.exit_code == 0, result.output
-    layout = SchemaLayout.for_branch(BRANCH)
-    assert branch.built == [
-        ("sync", BRANCH, "postgres", layout),
-        ("store", BRANCH, "postgres", layout),
-    ]
+    assert branch.opened.calls == [(BRANCH, "feat", Opener.PERSON)]
+    assert branch.opened.pieces.sync_calls == [("shop_sync", None)]
     assert [source.host for source in branch.sync.sources] == ["stage-shop"]
     assert [warehouse.host for warehouse in branch.store.warehouses] == ["stage-db"]
-    assert branch.sync.nullable == ["customer_id"]
+    assert branch.sync.nullable == [("sync_shop", "orders", ("customer_id",))]
     assert result.output.splitlines() == [
         "Accepted the current shape of orders (3 columns, Step sync_shop) "
         f"for Pipeline shop_sync in Environment {BRANCH}.",
@@ -737,8 +697,7 @@ def test_branch_name_is_normalised_like_a_branch_run(project, branch):
     result = invoke(project, "--branch", "Feat/Login")
 
     assert result.exit_code == 0, result.output
-    names = {environment for _, environment, _, _ in branch.built}
-    assert names == {"br_feat_login"}
+    assert [name for name, _, _ in branch.opened.calls] == ["br_feat_login"]
 
 
 def test_branch_acceptance_writes_no_record(project, branch, monkeypatch):
@@ -761,12 +720,12 @@ def test_branch_waits_out_a_locked_stage_with_one_plain_line(project, branch, lo
 
     assert_clean_failure(result)
     assert result.output == "Another run is using the stage Warehouse; gave up after 30 minutes.\n"
-    assert branch.built == []
+    assert branch.opened.pieces.sync_calls == []
     assert branch.store.warehouses == []
 
 
 def test_branch_with_unreachable_warehouse_is_one_line(project, branch, locks):
-    branch.sync.error = WarehouseUnreachable()
+    branch.sync.fail_preflight_of["sync_shop"] = WarehouseUnreachable()
 
     result = invoke(project, "--branch", "feat")
 

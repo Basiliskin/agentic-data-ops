@@ -7,7 +7,6 @@ environment variable.
 import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 
 from adops.application.alerts import (
@@ -17,17 +16,17 @@ from adops.application.alerts import (
     notify_failure,
     notify_worker_lost,
 )
+from adops.application.environment_warehouse import Opener
 from adops.application.freshness_check import check_freshness
 from adops.application.ports import (
-    ResolvedDuckDb,
     RunResult,
     RunTelemetry,
     StepReport,
     StepStatus,
-    WarehouseLocked,
+    WarehouseBusy,
 )
 from adops.application.run_pipeline import InOrderOrchestrator
-from adops.domain.environment import Environment
+from adops.domain.environment import ProjectSettings
 from adops.domain.loader import load_pipeline, load_project_settings
 from adops.domain.pipeline import Pipeline
 from adops.domain.schedule import runs_on_schedule
@@ -43,20 +42,18 @@ from adops.infrastructure.dagster_server import (
     ServedPipeline,
     build_server_definitions,
 )
-from adops.infrastructure.freshness_state_store import WarehouseFreshnessStore
 from adops.infrastructure.heartbeat import HEARTBEAT_URL_VARIABLE, HeartbeatPinger
 from adops.infrastructure.webhook_alerts import WebhookAlertSender
 from adops.interface.run_command import (
     RUN_ERRORS,
     build_clock,
+    build_environment_warehouse,
     build_otel_export,
-    build_warehouse_lock,
     error_lines,
     export_run_lines,
     pipeline_files,
     project_env,
     read_settings,
-    resolve_environment_warehouse,
     run_in_environment,
 )
 from adops.interface.validate_command import validate_project
@@ -134,7 +131,7 @@ def load_definitions(environ: Mapping[str, str]) -> Definitions:
         check_freshness=_freshness_checker(
             project,
             environment,
-            settings.environments[environment],
+            settings,
             [pipeline for pipeline in pipelines.values() if pipeline.schedule is not None],
             settings.alert_webhook_env,
         ),
@@ -213,6 +210,7 @@ def _run_once(
             InOrderOrchestrator(),
             telemetry=telemetry,
             resume_from=resume_from,
+            opener=Opener.SERVER,
         )
     except RUN_ERRORS as error:
         message = "; ".join(error_lines(error))
@@ -281,14 +279,14 @@ def _dead_run_notifier(
 def _freshness_checker(
     project: Path,
     environment: str,
-    settings: Environment,
+    settings: ProjectSettings,
     pipelines: Sequence[Pipeline],
     webhook: SecretReference | None,
 ) -> Callable[[], str | None]:
     def check() -> str | None:
         try:
             problems = _check_freshness_once(project, environment, settings, pipelines, webhook)
-        except WarehouseLocked:
+        except WarehouseBusy:
             return WAREHOUSE_BUSY
         except Exception as error:
             # Only the type: store, driver and webhook errors may hold the DSN or the URL.
@@ -301,29 +299,22 @@ def _freshness_checker(
 def _check_freshness_once(
     project: Path,
     environment: str,
-    settings: Environment,
+    settings: ProjectSettings,
     pipelines: Sequence[Pipeline],
     webhook: SecretReference | None,
 ) -> list[str]:
     # Read on each tick, so a secret or webhook URL changed in .env applies without a reload.
     env = project_env(project)
-    warehouse = resolve_environment_warehouse(settings, env)
     url = env.get(webhook.name) if webhook is not None else None
-    store = WarehouseFreshnessStore(
-        project, settings.warehouse.type, warehouse, environment=environment
+    opening = build_environment_warehouse(
+        project, settings, environment, None, Opener.SERVER, env=env
     )
-    # DuckDB allows one process at a time, so a tick never waits for a run: it tries once.
-    lock: AbstractContextManager[None] = (
-        build_warehouse_lock(warehouse, project, environment, timeout=0)
-        if isinstance(warehouse, ResolvedDuckDb)
-        else nullcontext()
-    )
-    with lock:
+    with opening.for_read() as read:
         return check_freshness(
             pipelines,
             environment,
-            store,
-            store,
+            read.last_loaded,
+            read.alerted_state,
             WebhookAlertSender(url) if url else None,
             build_clock(),
         )

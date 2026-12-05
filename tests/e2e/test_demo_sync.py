@@ -578,20 +578,21 @@ def test_prod_runs_write_only_to_prod_warehouse_and_target(demo):
 LOCK_PROBE = """
 import sys, time
 from contextlib import contextmanager
-from adops.interface import cli, run_command
+from adops.infrastructure import environment_warehouse
+from adops.interface import cli
 
-real_lock = run_command.build_warehouse_lock
+real_lock = environment_warehouse.warehouse_lock
 
 @contextmanager
-def probed_lock(*args):
-    with real_lock(*args):
+def probed_lock(*args, **kwargs):
+    with real_lock(*args, **kwargs):
         print(f"LOCK_HELD {time.time()}", flush=True)
         try:
             yield
         finally:
             print(f"LOCK_RELEASED {time.time()}", flush=True)
 
-run_command.build_warehouse_lock = probed_lock
+environment_warehouse.warehouse_lock = probed_lock
 cli.app(sys.argv[1:], prog_name="adops")
 """
 

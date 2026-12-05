@@ -4,7 +4,7 @@ import pytest
 from typer.testing import CliRunner
 
 from adops import __version__
-from adops.infrastructure import dbt_transform
+from adops.infrastructure import dbt_transform, environment_warehouse
 from adops.interface import cli, run_command, validate_command
 
 runner = CliRunner()
@@ -441,9 +441,10 @@ def reverse_skip_yaml(checks, reason):
 @pytest.fixture
 def reverse_sync_never_built(monkeypatch, no_network):
     def refuse(*args, **kwargs):
-        raise AssertionError("validate must not build the Reverse Sync adapter")
+        raise AssertionError("validate must not open a Warehouse or build a Reverse Sync adapter")
 
-    monkeypatch.setattr(run_command, "build_reverse_sync", refuse)
+    monkeypatch.setattr(run_command, "build_environment_warehouse", refuse)
+    monkeypatch.setattr(environment_warehouse, "PostgresReverseSync", refuse)
 
 
 @pytest.mark.usefixtures("reverse_sync_never_built")

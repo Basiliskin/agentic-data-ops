@@ -5,6 +5,7 @@ import typer
 
 from adops.application.drop_branch import BranchState, DroppedBranch, WarehouseSchemas
 from adops.application.drop_branch import drop_branch as drop_branch_environment
+from adops.application.environment_warehouse import Opener
 from adops.application.ports import WarehouseLocked, WarehouseUnreachable
 from adops.application.run_pipeline import stage_environment
 from adops.application.secrets import MissingSecretError
@@ -52,11 +53,14 @@ def drop_project_branch(
 ) -> DroppedBranch:
     """Drop a Branch Environment, waiting up to `lock_timeout` seconds for stage's lock."""
     settings_text = run_command.read_settings(project)
-    stage = stage_environment(load_project_settings(settings_text).environments)
+    settings = load_project_settings(settings_text)
+    stage = stage_environment(settings.environments)
     env = run_command.project_env(project)
-    warehouse = run_command.resolve_environment_warehouse(stage, env)
-    # No Pipeline: a Branch holds schemas of every Pipeline, so the drop waits for every run.
-    with run_command.build_warehouse_lock(warehouse, project, STAGE, lock_timeout):
+    opening = run_command.build_environment_warehouse(
+        project, settings, STAGE, None, Opener.PERSON, env=env
+    )
+    # A Branch holds schemas of every Pipeline, so the drop shuts out every run of stage.
+    with opening.for_repair(lock_timeout):
         return drop_branch_environment(
             settings_text,
             branch,

@@ -3,9 +3,10 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Awaitable, Callable, Iterator, Mapping
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
 from io import TextIOWrapper
 from pathlib import Path
 from typing import Annotated, TypedDict
@@ -22,11 +23,10 @@ from adops.application.connection_check import (
     check_connections,
 )
 from adops.application.drop_branch import DroppedBranch
+from adops.application.environment_warehouse import EnvironmentWarehouse, Opener
 from adops.application.ports import (
     CheckResult,
     Clock,
-    ResolvedConnection,
-    ResolvedDuckDb,
     ReverseSyncPreview,
     RunResult,
     SourceUnreachable,
@@ -495,8 +495,10 @@ def build_server(project: Path) -> FastMCP:
     return server
 
 
-def build_connection_probe(project: Path) -> ConnectionProbe:
-    return DriverConnectionProbe(project)
+def build_connection_probe(
+    project: Path, hold: Callable[[], AbstractContextManager[object]]
+) -> ConnectionProbe:
+    return DriverConnectionProbe(project, hold)
 
 
 def build_run_launcher(project: Path) -> RunLauncher:
@@ -617,7 +619,8 @@ def environment_connection_check(
     project: Path, environment: str | None, branch: str | None
 ) -> TestConnectionReply:
     arguments = guarded_run_arguments(project, environment, branch)
-    environments = load_project_settings(run_command.read_settings(project)).environments
+    settings = load_project_settings(run_command.read_settings(project))
+    environments = settings.environments
     if arguments.branch is None:
         name, checked = DEV, environments[DEV]
     else:
@@ -630,7 +633,16 @@ def environment_connection_check(
         for step in pipeline.steps
         if isinstance(step, SyncStep)
     ]
-    probe = _TryLockProbe(build_connection_probe(project), project, name)
+    opening = partial(
+        run_command.build_environment_warehouse,
+        project,
+        settings,
+        DEV if arguments.branch is None else STAGE,
+        arguments.branch,
+        Opener.ASSISTANT,
+        env=run_command.project_env(project),
+    )
+    probe = build_connection_probe(project, partial(_read_held, opening))
     results = check_connections(checked, sources, run_command.project_env(project), probe)
     return {
         "environment": name,
@@ -639,24 +651,15 @@ def environment_connection_check(
     }
 
 
-@dataclass(frozen=True)
-class _TryLockProbe:
-    """Probes a DuckDB Warehouse under one try of its lock, so a running holder reads as busy."""
+@contextmanager
+def _read_held(opening: Callable[[], EnvironmentWarehouse]) -> Iterator[None]:
+    """One try of the Warehouse's lock, so a running holder reads as busy.
 
-    probe: ConnectionProbe
-    project: Path
-    environment: str
-
-    def postgres(self, connection: ResolvedConnection) -> bool:
-        return self.probe.postgres(connection)
-
-    def source(self, connection: ResolvedConnection) -> bool:
-        return self.probe.source(connection)
-
-    def duckdb(self, path: str) -> bool:
-        warehouse = ResolvedDuckDb(path)
-        with run_command.read_only_warehouse_lock(warehouse, self.project, self.environment):
-            return self.probe.duckdb(path)
+    The Warehouse is opened only when a DuckDB check asks: opening resolves every Secret
+    Reference the Warehouse names, and a missing one is the connection check's to report.
+    """
+    with opening().for_read() as read, read.hold():
+        yield
 
 
 def _connection_result_reply(result: ConnectionResult) -> ConnectionResultReply:
@@ -736,7 +739,7 @@ def _guarded_run(
         arguments.environment,
         arguments.branch,
         lock_timeout=ASSISTANT_LOCK_TIMEOUT,
-        assistant_run=True,
+        opener=Opener.ASSISTANT,
         run_log_written=run_log_written,
     )
     _refuse_written(result)

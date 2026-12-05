@@ -1,29 +1,26 @@
-from collections.abc import Mapping
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
+from fakes import (
+    FakeFingerprintStore,
+    FakeLoadBaselineReader,
+    FakeLoadHistory,
+    FakeReverseSync,
+    FakeSnapshotStore,
+    RecordingSync,
+)
 from typer.testing import CliRunner
 
+from adops.application.environment_warehouse import Opener, SyncRewind
 from adops.application.ports import (
-    LoadRecord,
-    ResolvedConnection,
-    ResolvedWarehouse,
-    ReverseSyncRead,
     RunResult,
     StepReport,
     StepStatus,
-    SyncResult,
 )
 from adops.application.run_pipeline import InOrderOrchestrator, Segment
-from adops.domain.checks import LoadFacts, SourceFacts
-from adops.domain.pipeline import SyncStep
-from adops.domain.reverse_sync import ReverseSyncStep
-from adops.domain.reverse_sync_diff import Diff
-from adops.domain.schema_snapshot import TableShape
-from adops.infrastructure.dlt_sync import CursorRewind
+from adops.domain.checks import LoadFacts
 from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT
 from adops.interface import cli, run_command
 
@@ -186,7 +183,7 @@ def test_from_without_an_offset_is_read_in_the_project_timezone(project, run_cal
 
     assert result.exit_code == 0, result.output
     rewind = run_calls[0]["rewind"]
-    assert rewind == CursorRewind("orders", start)
+    assert rewind == SyncRewind("orders", start)
     assert rewind.start.utcoffset() == start.utcoffset()
 
 
@@ -217,8 +214,8 @@ def test_backfill_runs_the_whole_pipeline_through_the_normal_run_path(project, r
         "lock_timeout": DEFAULT_LOCK_TIMEOUT,
         "changed": False,
         "telemetry": None,
-        "rewind": CursorRewind("orders", datetime(2026, 3, 1, tzinfo=UTC)),
-        "assistant_run": False,
+        "rewind": SyncRewind("orders", datetime(2026, 3, 1, tzinfo=UTC)),
+        "opener": Opener.PERSON,
         "segment": Segment.WHOLE,
     }
     assert DEFAULT_LOCK_TIMEOUT == 1800
@@ -237,108 +234,35 @@ def test_a_failed_backfill_exits_non_zero(project, monkeypatch):
     assert result.exit_code == 1
 
 
-@dataclass
-class FakeSync:
-    rewinds: list[CursorRewind | None] = field(default_factory=list)
-
-    def preflight(self, step: SyncStep, source: ResolvedConnection) -> Mapping[str, SourceFacts]:
-        return {
-            table.name: SourceFacts(table_exists=True, columns=frozenset({"id", "updated_at"}))
-            for table in step.tables
-        }
-
-    def make_columns_nullable(self, step, table, warehouse, columns) -> None:
-        raise AssertionError
-
-    def sync(self, step: SyncStep, source, warehouse) -> SyncResult:
-        facts = {
-            "customers": LoadFacts(0, 2, 0, 0, source_rows=2),
-            "orders": LoadFacts(3, 3, 0, 0, cursor_max_before=3, cursor_max_after=3),
-        }
-        return SyncResult({"customers": 2, "orders": 2}, facts)
-
-
-@dataclass
-class FakeReverseSync:
-    applied: list[Diff] = field(default_factory=list)
-
-    def read(self, step: ReverseSyncStep, warehouse, target) -> ReverseSyncRead:
-        return ReverseSyncRead(
-            result_rows=({"customer_id": 1, "order_count": 3},),
-            target_rows=({"customer_id": 1, "orders": 2},),
-            target_table_exists=True,
-            missing_target_columns=(),
-            duplicate_keys=0,
-            null_keys=0,
-        )
-
-    def apply(self, step: ReverseSyncStep, target, diff: Diff) -> None:
-        self.applied.append(diff)
-
-
-@dataclass
-class SnapshotStore:
-    shapes: dict[tuple[str, str, str], TableShape] = field(default_factory=dict)
-
-    def load(self, warehouse, pipeline: str, source: str, table: str) -> TableShape | None:
-        return self.shapes.get((pipeline, source, table))
-
-    def applied_record_ids(self, warehouse: ResolvedWarehouse) -> frozenset[str]:
-        return frozenset()
-
-    def save(self, warehouse, pipeline, source, table, shape, *, applied_record_ids=()) -> None:
-        self.shapes[(pipeline, source, table)] = shape
-
-
-@dataclass
-class FingerprintStore:
-    saved: dict[str, dict[str, str]] = field(default_factory=dict)
-
-    def load(self, pipeline: str) -> Mapping[str, str]:
-        return dict(self.saved.get(pipeline, {}))
-
-    def save(self, pipeline: str, step: str, fingerprint: str) -> None:
-        self.saved.setdefault(pipeline, {})[step] = fingerprint
-
-    def forget(self, pipeline: str, steps) -> None:
-        for step in steps:
-            self.saved.get(pipeline, {}).pop(step, None)
-
-
-@dataclass
-class LoadHistory:
-    records: list[LoadRecord] = field(default_factory=list)
-    baseline_reads: list[tuple[str, str, str, int]] = field(default_factory=list)
-
-    def record(self, records) -> None:
-        self.records += records
-
-    def recent_loaded_rows(self, pipeline: str, step: str, table: str, limit: int) -> list[int]:
-        self.baseline_reads.append((pipeline, step, table, limit))
-        return [2] * limit
+BACKFILL_LOADS = {
+    "customers": LoadFacts(0, 2, 0, 0, source_rows=2),
+    "orders": LoadFacts(3, 3, 0, 0, cursor_max_before=3, cursor_max_after=3),
+}
 
 
 def test_a_stage_backfill_writes_the_reverse_sync_target_and_load_records(
-    project, monkeypatch, locks
+    project, monkeypatch, locks, warehouses
 ):
-    sync, reverse_sync = FakeSync(), FakeReverseSync()
-    fingerprints, history = FingerprintStore(), LoadHistory()
-
-    def build_sync(project_dir, pipeline, environment, kind, **options) -> FakeSync:
-        sync.rewinds.append(options.get("rewind"))
-        return sync
-
-    monkeypatch.setattr(run_command, "build_sync", build_sync)
-    monkeypatch.setattr(run_command, "build_reverse_sync", lambda *_: reverse_sync)
-    monkeypatch.setattr(run_command, "build_snapshot_store", lambda *_: SnapshotStore())
-    monkeypatch.setattr(run_command, "build_fingerprint_store", lambda *_: fingerprints)
-    monkeypatch.setattr(run_command, "build_load_history_store", lambda *_: history)
+    sync = RecordingSync(load_facts=BACKFILL_LOADS, rows_loaded={"customers": 2, "orders": 2})
+    reverse_sync = FakeReverseSync(
+        result_rows=({"customer_id": 1, "order_count": 3},),
+        target_rows=({"customer_id": 1, "orders": 2},),
+    )
+    fingerprints, history = FakeFingerprintStore(), FakeLoadHistory()
+    baseline = FakeLoadBaselineReader(rows={"customers": [2] * 100, "orders": [2] * 100})
+    pieces = warehouses.pieces
+    pieces.sync, pieces.reverse_sync, pieces.snapshots = sync, reverse_sync, FakeSnapshotStore()
+    pieces.fingerprints, pieces.load_history = fingerprints, history
+    pieces.load_baseline = baseline
     monkeypatch.setattr(run_command, "build_orchestrator", lambda _: InOrderOrchestrator())
 
     result = invoke(project, "shop_sync", "orders", "--from", "2026-03-01", "--env", "stage")
 
     assert result.exit_code == 0, result.output
-    assert sync.rewinds == [CursorRewind("orders", datetime(2026, 3, 1, tzinfo=UTC))]
+    assert warehouses.calls == [("stage", None, Opener.PERSON)]
+    assert pieces.sync_calls == [
+        ("shop_sync", SyncRewind("orders", datetime(2026, 3, 1, tzinfo=UTC)))
+    ]
     assert len(reverse_sync.applied) == 1
     assert "  wrote: inserted 0, updated 1, deleted 0" in result.output.splitlines()
     assert {(record.step, record.table) for record in history.records} == {
@@ -348,38 +272,23 @@ def test_a_stage_backfill_writes_the_reverse_sync_target_and_load_records(
     }
     assert locks.timeouts == [DEFAULT_LOCK_TIMEOUT]
     assert locks.pipelines == ["shop_sync"]
-    assert set(fingerprints.saved["shop_sync"]) == {"sync_shop", "push_stats"}
+    assert set(fingerprints.fingerprints["shop_sync"]) == {"sync_shop", "push_stats"}
+    assert sync.nullable == []
     assert {(record.table, record.backfill) for record in history.records} == {
         ("customers", False),
         ("orders", True),
         (None, False),
     }
-    assert [table for _, _, table, _ in history.baseline_reads] == ["customers"]
+    assert [table for _, _, table, _ in baseline.reads] == ["customers"]
     lines = result.output.splitlines()
     assert "  check customers volume_anomaly: pass" in lines
     assert "  check orders volume_anomaly: skipped" in lines
 
 
-def test_a_normal_run_builds_its_sync_without_a_rewind(project, monkeypatch, locks):
-    built: list[dict[str, object]] = []
-
-    def build_sync(project_dir, pipeline, environment, kind, **options):
-        built.append(options)
-        raise RuntimeError
-
-    monkeypatch.setattr(run_command, "build_sync", build_sync)
-
+def test_a_normal_run_takes_its_sync_without_a_rewind(project, warehouses):
     runner.invoke(cli.app, ["run", "shop_sync", "--project", str(project)])
 
-    assert built == [{}]
-
-
-def test_build_sync_passes_the_rewind_to_the_dlt_sync(tmp_path):
-    rewind = CursorRewind("orders", datetime(2026, 3, 1, tzinfo=UTC))
-
-    sync = run_command.build_sync(tmp_path, "shop_sync", "stage", "postgres", rewind=rewind)
-
-    assert vars(sync)["_rewind"] == rewind
+    assert warehouses.pieces.sync_calls == [("shop_sync", None)]
 
 
 def test_backfill_is_a_command_of_the_cli():

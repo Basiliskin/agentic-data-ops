@@ -3,11 +3,11 @@ import os
 import re
 import shutil
 import socket
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
+from inspect import signature
 from pathlib import Path
 
 import duckdb
@@ -26,10 +26,12 @@ from dagster._core.definitions.reconstruct import ReconstructableJob, Reconstruc
 from dagster._core.remote_representation.external_data import RepositorySnap
 from dagster._core.test_utils import create_run_for_test
 from dagster_shared.serdes import serialize_value
+from fakes import FakeFreshnessStore
 from otel_support import InMemoryEndpoints, root_spans, secret_scan
 from typer.testing import CliRunner
 
-from adops.application.alerts import DiskAlert
+from adops.application.alerts import Alert, DiskAlert
+from adops.application.environment_warehouse import Opener
 from adops.application.ports import (
     LOADED,
     LoadRecord,
@@ -40,11 +42,11 @@ from adops.application.ports import (
     StepStatus,
     WarehouseLocked,
 )
-from adops.application.run_pipeline import InOrderOrchestrator
+from adops.application.run_pipeline import InOrderOrchestrator, run_pipeline
 from adops.domain.deploy_rerun import settings_marker
 from adops.domain.freshness import AlertedState
 from adops.domain.loader import load_project_settings
-from adops.infrastructure import dagster_server
+from adops.infrastructure import dagster_server, environment_warehouse
 from adops.infrastructure.dagster_server import (
     DEAD_RUN_SENSOR,
     DEFAULT_DEAD_RUN_INTERVAL_SECONDS,
@@ -55,10 +57,11 @@ from adops.infrastructure.dagster_server import (
     WORKER_LOST_SENSOR,
     build_server_definitions,
 )
+from adops.infrastructure.dbt_transform import profile_renderer
 from adops.infrastructure.dlt_sync import duckdb_file
 from adops.infrastructure.otel_export import OtlpRunTelemetry
 from adops.infrastructure.run_liveness import ENVIRONMENT_TAG, LIVENESS_HELD, LIVENESS_TAG
-from adops.infrastructure.warehouse_lock import warehouse_lock
+from adops.infrastructure.warehouse_lock import warehouse_lock, warehouse_lock_file
 from adops.interface import cli, run_command, server
 from adops.interface.server import (
     BAD_DEAD_RUN_INTERVAL,
@@ -212,9 +215,10 @@ def test_runs_go_through_run_in_environment_with_the_in_order_orchestrator(
     passed = RunResult("shop_sync", "stage", (StepReport("sync_shop", StepStatus.PASSED),))
 
     def run_in_environment(
-        project_dir, pipeline, environment, orchestrator, *, telemetry, resume_from
+        project_dir, pipeline, environment, orchestrator, *, telemetry, resume_from, **options
     ):
         calls.append((project_dir, pipeline, environment, orchestrator, telemetry, resume_from))
+        assert options == {"opener": Opener.SERVER}
         return passed
 
     monkeypatch.setattr(server, "run_in_environment", run_in_environment)
@@ -251,6 +255,40 @@ def test_a_scheduled_run_holds_the_environments_warehouse_lock(
     assert captured["run"]("shop_sync", None) is passed
     assert captured["run"]("shop_sync", None) is passed
     assert locks.events == [("enter", "stage"), ("work",), ("exit", "stage")] * 2
+
+
+@pytest.mark.usefixtures("secrets_set")
+def test_a_scheduled_run_opens_as_the_server_with_a_persons_secrets_and_dbt(
+    project, captured, monkeypatch
+):
+    use_duckdb_stage(project)
+    with (project / ".env").open("a") as env_file:
+        env_file.write("PROD_ONLY_TOKEN=other-environment\n")
+    real_opening = run_command.build_environment_warehouse
+    openers: list[Opener] = []
+
+    def opening(*args, **options):
+        opened = real_opening(*args, **options)
+        openers.append(opened.opener)
+        return opened
+
+    seen = []
+
+    def record(pipeline_text, settings_text, *args, **options):
+        named = signature(run_pipeline).bind(pipeline_text, settings_text, *args, **options)
+        seen.append(named.arguments)
+        return RunResult("shop_sync", "stage", (StepReport("sync_shop", StepStatus.PASSED),))
+
+    monkeypatch.setattr(run_command, "build_environment_warehouse", opening)
+    monkeypatch.setattr(run_command, "run_pipeline", record)
+    load_definitions(environ(project))
+
+    assert captured["run"]("shop_sync", None).succeeded
+
+    assert openers == [Opener.SERVER]
+    [arguments] = seen
+    assert arguments["env"]["PROD_ONLY_TOKEN"] == "other-environment"
+    assert arguments["transform"].render_profile is profile_renderer("duckdb")
 
 
 @pytest.mark.usefixtures("secrets_set")
@@ -631,7 +669,7 @@ class ReleaseServer:
         self.switch_to: str | None = None
         self.failed_step = "sync_shop"
 
-    def run_pipeline(
+    def record(
         self,
         pipeline_text,
         settings_text,
@@ -648,8 +686,10 @@ class ReleaseServer:
         self.resumes.append(resume_from)
         self.backfill_tables.append(backfill_table)
         self.baselines_are_history.append(load_baseline is load_history)
-        env, transform, fingerprinting = args[1], args[6], args[8]
-        dbt = fingerprinting.files.read_tree("dbt")
+        named = signature(run_pipeline).bind(pipeline_text, settings_text, *args)
+        env = named.arguments["env"]
+        transform = named.arguments["transform"]
+        dbt = named.arguments["fingerprinting"].files.read_tree("dbt")
         self.reads.append(
             {
                 "adops.yaml": RELEASE_MARKER.findall(settings_text),
@@ -689,7 +729,7 @@ def release_server(project, locks, monkeypatch) -> Iterator[ReleaseServer]:
     for name in ("RELEASE_MARKER", "WAREHOUSE_PASSWORD", "SHOP_PASSWORD"):
         monkeypatch.delenv(name, raising=False)
     served = ReleaseServer(project)
-    monkeypatch.setattr(run_command, "run_pipeline", served.run_pipeline)
+    monkeypatch.setattr(run_command, "run_pipeline", served.record)
     monkeypatch.setattr(
         server, "build_server_definitions", partial(build_server_definitions, retry_delay_seconds=0)
     )
@@ -785,39 +825,6 @@ STAGE_DUCKDB = """  stage:
 """
 
 
-@dataclass
-class FakeFreshnessStore:
-    """Plays WarehouseFreshnessStore: Last Loaded times and Alerted States in memory."""
-
-    states: dict[tuple[str, str], AlertedState] = field(default_factory=dict)
-    error: Exception | None = None
-    calls: list[str] = field(default_factory=list)
-    built: list[tuple[str, str]] = field(default_factory=list)
-
-    def build(
-        self, project: Path, kind: str, warehouse: ResolvedWarehouse, *, environment: str
-    ) -> "FakeFreshnessStore":
-        self.built.append((kind, environment))
-        return self
-
-    def last_loaded(self, pipeline: str, tables: Collection[str]) -> Mapping[str, datetime]:
-        self.calls.append("last_loaded")
-        return {}
-
-    def load(self, pipeline: str) -> Mapping[str, AlertedState]:
-        self.calls.append("load")
-        if self.error is not None:
-            raise self.error
-        return {table: state for (owner, table), state in self.states.items() if owner == pipeline}
-
-    def save(self, state: AlertedState) -> None:
-        self.calls.append("save")
-        self.states[(state.pipeline, state.table)] = state
-
-    def forget(self, pipeline: str, tables: Collection[str]) -> None:
-        self.calls.append("forget")
-
-
 @pytest.fixture
 def stale_limited(project: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     pipeline = project / "pipelines" / "shop_sync.yaml"
@@ -832,7 +839,7 @@ def stale_limited(project: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> FakeFreshnessStore:
     fake = FakeFreshnessStore()
-    monkeypatch.setattr(server, "WarehouseFreshnessStore", fake.build)
+    monkeypatch.setattr(environment_warehouse, "WarehouseFreshnessStore", fake.build)
     return fake
 
 
@@ -844,7 +851,7 @@ def checker(project: Path, captured: dict[str, object], environment: str = "stag
 
 
 def stale_customers(store: FakeFreshnessStore) -> None:
-    store.states[("shop_sync", "customers")] = AlertedState("shop_sync", "customers", LONG_AGO)
+    store.states["shop_sync"] = {"customers": AlertedState("shop_sync", "customers", LONG_AGO)}
 
 
 def use_duckdb_stage(project: Path) -> ResolvedDuckDb:
@@ -991,7 +998,6 @@ def test_stage_and_prod_servers_get_a_freshness_sensor(stale_limited, environmen
 def test_a_stale_table_posts_one_stale_alert_without_a_lock_on_postgres(
     stale_limited, captured, store, locks, monkeypatch, webhook
 ):
-    monkeypatch.setattr(server, "build_warehouse_lock", locks.build)
     stale_customers(store)
     check = checker(stale_limited, captured)
     monkeypatch.setenv(WEBHOOK_VARIABLE, webhook.url(TOKEN_PATH))
@@ -1006,7 +1012,7 @@ def test_a_stale_table_posts_one_stale_alert_without_a_lock_on_postgres(
         "never Loaded, Stale Limit 1h"
     )
     assert SENTINEL not in body.decode()
-    assert store.states[("shop_sync", "customers")].alerted_at is not None
+    assert store.states["shop_sync"]["customers"].alerted_at is not None
     assert store.built == [("postgres", "stage")]
     assert locks.timeouts == []
     assert locks.events == []
@@ -1021,7 +1027,7 @@ def test_without_a_webhook_a_tick_sends_nothing_but_records_first_seen(
     assert check() is None
 
     assert webhook.requests == []
-    assert store.states[("shop_sync", "customers")].alerted_at is None
+    assert store.states["shop_sync"]["customers"].alerted_at is None
 
 
 @pytest.mark.usefixtures("secrets_set")
@@ -1051,7 +1057,7 @@ def test_a_failing_webhook_becomes_a_problem_line_naming_the_table(
     line = checker(stale_limited, captured)()
 
     assert line == "freshness of shop_sync.customers: alert could not be sent (HTTPError)"
-    assert store.states[("shop_sync", "customers")].alerted_at is None
+    assert store.states["shop_sync"]["customers"].alerted_at is None
 
 
 @pytest.mark.usefixtures("secrets_set")
@@ -1071,16 +1077,56 @@ def test_a_duckdb_tick_skips_while_a_run_holds_the_warehouse_lock(stale_limited,
     with warehouse_lock(warehouse, stale_limited, "stage", timeout=0):
         assert check() == WAREHOUSE_BUSY
 
-    assert store.calls == []
+    assert (store.loads, store.reads, store.saves) == ([], [], [])
     assert store.built == [("duckdb", "stage")]
 
 
-def test_a_duckdb_tick_tries_the_lock_once_and_closes_duckdb_before_release(
+@pytest.mark.usefixtures("secrets_set")
+def test_a_busy_read_opening_gives_the_busy_reply(
+    stale_limited, captured, warehouses, monkeypatch
+):
+    monkeypatch.setattr(server, "build_environment_warehouse", warehouses.build)
+    warehouses.pieces.busy = True
+
+    assert checker(stale_limited, captured)() == "skipped: a run holds the Warehouse lock"
+    assert warehouses.calls == [("stage", None, Opener.SERVER)]
+
+
+@pytest.mark.usefixtures("secrets_set")
+def test_a_postgres_tick_takes_no_lock_while_a_run_holds_the_pipeline_lock(
+    stale_limited, captured, store, locks
+):
+    locks.error = WarehouseLocked("stage", 0)
+
+    assert checker(stale_limited, captured)() is None
+
+    assert locks.events == []
+    assert store.saves
+
+
+def test_a_duckdb_tick_with_no_lock_file_makes_none(stale_limited, captured):
+    warehouse = use_duckdb_stage(stale_limited)
+    lock_file = warehouse_lock_file(stale_limited, warehouse.path)
+    check: Callable[[], str | None] = checker(stale_limited, captured)
+
+    assert check() is None
+
+    assert not lock_file.exists()
+    with duckdb.connect(str(duckdb_file(stale_limited, warehouse.path))) as connection:
+        rows = connection.execute(
+            "SELECT pipeline, table_name, alerted_at FROM adops._adops_freshness_state"
+        ).fetchall()
+    assert rows == [("shop_sync", "customers", None)]
+
+
+def test_a_duckdb_tick_tries_the_lock_once_per_record_read_and_closes_duckdb_before_release(
     stale_limited, captured, monkeypatch
 ):
     warehouse = use_duckdb_stage(stale_limited)
+    with warehouse_lock(warehouse, stale_limited, "stage", timeout=0):
+        pass
     timeouts: list[float] = []
-    real_lock = run_command.build_warehouse_lock
+    real_lock = environment_warehouse.warehouse_lock
 
     def spy(
         warehouse: ResolvedWarehouse, project: Path, environment: str, timeout: float
@@ -1088,17 +1134,42 @@ def test_a_duckdb_tick_tries_the_lock_once_and_closes_duckdb_before_release(
         timeouts.append(timeout)
         return real_lock(warehouse, project, environment, timeout)
 
-    monkeypatch.setattr(server, "build_warehouse_lock", spy)
+    monkeypatch.setattr(environment_warehouse, "warehouse_lock", spy)
     check: Callable[[], str | None] = checker(stale_limited, captured)
 
     assert check() is None
 
-    assert timeouts == [0]
+    assert timeouts and set(timeouts) == {0}
     with duckdb.connect(str(duckdb_file(stale_limited, warehouse.path))) as connection:
         rows = connection.execute(
             "SELECT pipeline, table_name, alerted_at FROM adops._adops_freshness_state"
         ).fetchall()
     assert rows == [("shop_sync", "customers", None)]
+
+
+@pytest.mark.usefixtures("secrets_set")
+def test_a_tick_sends_its_alert_holding_no_lock(
+    stale_limited, captured, store, locks, monkeypatch, webhook
+):
+    warehouse = use_duckdb_stage(stale_limited)
+    with warehouse_lock(warehouse, stale_limited, "stage", timeout=0):
+        pass
+    stale_customers(store)
+
+    class Watched(server.WebhookAlertSender):
+        def send(self, alert: Alert) -> None:
+            locks.mark("send")
+            super().send(alert)
+
+    monkeypatch.setattr(server, "WebhookAlertSender", Watched)
+    monkeypatch.setenv(WEBHOOK_VARIABLE, webhook.url(TOKEN_PATH))
+
+    assert checker(stale_limited, captured)() is None
+
+    sent = locks.events.index(("send",))
+    assert locks.events[sent - 1] == ("exit", "stage")
+    assert locks.events[sent + 1] == ("enter", "stage")
+    assert len(webhook.requests) == 1
 
 
 HEADER_TOKEN = "otel-server-header-token"

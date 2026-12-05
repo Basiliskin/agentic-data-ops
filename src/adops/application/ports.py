@@ -192,6 +192,10 @@ class StepFingerprintStore(Protocol):
         """Delete the saved fingerprints of these Steps; other Steps keep theirs."""
         ...
 
+    def clear(self) -> None:
+        """Forget every saved Step Fingerprint, so the next deploy runs in full."""
+        ...
+
 
 @runtime_checkable
 class LastLoadedReader(Protocol):
@@ -222,6 +226,10 @@ class DeployStateStore(Protocol):
         ...
 
     def save_marker(self, marker: str) -> None: ...
+
+    def clear(self) -> None:
+        """Forget the Settings Marker and every seen record id."""
+        ...
 
 
 @runtime_checkable

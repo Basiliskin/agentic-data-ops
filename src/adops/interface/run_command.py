@@ -1,7 +1,6 @@
 import os
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
-from dataclasses import dataclass
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, NamedTuple, NoReturn
@@ -10,27 +9,23 @@ import typer
 from dotenv import dotenv_values
 from opentelemetry.util.re import parse_env_headers
 
+from adops.application.environment_warehouse import (
+    EnvironmentWarehouse,
+    Opener,
+    RunWarehouse,
+    SyncRewind,
+)
 from adops.application.ports import (
     Clock,
     DeployStateStore,
     Orchestrator,
     ProjectFiles,
-    ResolvedConnection,
-    ResolvedDuckDb,
     ResolvedWarehouse,
-    ReverseSync,
     ReverseSyncPreview,
-    ReverseSyncRead,
     RunResult,
     RunTelemetry,
-    SchemaSnapshotStore,
-    StepFingerprintStore,
     StepReport,
     StepStatus,
-    Sync,
-    Transform,
-    TransformResult,
-    WarehouseBusy,
     WarehouseLocked,
     WarehouseUnreachable,
 )
@@ -40,7 +35,6 @@ from adops.application.run_pipeline import (
     StepFingerprinting,
     WarehouseUnreachableError,
     current_fingerprints,
-    pick_environment,
     plan_branch_run,
     run_pipeline,
     stage_branch_name,
@@ -59,7 +53,6 @@ from adops.domain.branch_environment import (
     FINGERPRINT_ENVIRONMENTS,
     STAGE,
     SchemaLayout,
-    read_layout,
 )
 from adops.domain.deploy_rerun import (
     DeployPlan,
@@ -68,7 +61,7 @@ from adops.domain.deploy_rerun import (
     plan_deploy,
     settings_marker,
 )
-from adops.domain.environment import Environment
+from adops.domain.environment import Environment, ProjectSettings
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_pipeline, load_project_settings
 from adops.domain.pipeline import Pipeline
@@ -78,32 +71,18 @@ from adops.domain.pipeline_dependency import (
     dbt_source_reads,
     first_transform_index,
     run_all_order,
-    synced_tables,
 )
-from adops.domain.reverse_sync import ReverseSyncStep
-from adops.domain.reverse_sync_diff import Diff
 from adops.domain.run_log import is_plain_name
 from adops.domain.transform import TransformStep
-from adops.domain.warehouse_identity import warehouse_identity
 from adops.infrastructure.clock import SystemClock
 from adops.infrastructure.dagster_orchestrator import DagsterOrchestrator, JobCompileError
-from adops.infrastructure.dbt_transform import DbtTransform, LockedTransform
-from adops.infrastructure.deploy_state_store import WarehouseDeployStateStore
-from adops.infrastructure.dlt_state_folder import ensure_warehouse_identity
-from adops.infrastructure.dlt_sync import CursorRewind, DltSync, local_state_dir
-from adops.infrastructure.load_history_store import WarehouseLoadHistoryStore
+from adops.infrastructure.environment_warehouse import ProjectEnvironmentWarehouse
 from adops.infrastructure.otel_export import OtlpRunTelemetry
-from adops.infrastructure.postgres_reverse_sync import PostgresReverseSync
 from adops.infrastructure.run_log_store import write_run_log
-from adops.infrastructure.schema_snapshot_store import WarehouseSnapshotStore
-from adops.infrastructure.step_fingerprint_store import ProjectTree, WarehouseFingerprintStore
+from adops.infrastructure.step_fingerprint_store import ProjectTree
 from adops.infrastructure.warehouse_lock import (
     DEFAULT_LOCK_TIMEOUT,
-    dbt_lock,
-    warehouse_lock,
-    warehouse_lock_file,
 )
-from adops.infrastructure.warehouse_schemas import WarehouseSchemaAdmin
 from adops.interface import project_secrets
 from adops.interface.project_pin import warn_about_pin
 
@@ -143,36 +122,16 @@ def error_lines(error: Exception) -> tuple[str, ...]:
     return (str(error),)
 
 
-def build_sync(
+def build_environment_warehouse(
     project: Path,
-    pipeline: str,
+    settings: ProjectSettings,
     environment: str,
-    kind: str,
+    branch: str | None,
+    opener: Opener,
     *,
-    layout: SchemaLayout = DEFAULT_LAYOUT,
-    rewind: CursorRewind | None = None,
-) -> Sync:
-    return DltSync(
-        project,
-        pipeline,
-        environment=environment,
-        warehouse_kind=kind,
-        layout=layout,
-        rewind=rewind,
-    )
-
-
-def build_snapshot_store(
-    project: Path,
-    environment: str,
-    kind: str,
-    *,
-    layout: SchemaLayout = DEFAULT_LAYOUT,
-    read_only: bool = False,
-) -> SchemaSnapshotStore:
-    return WarehouseSnapshotStore(
-        project, kind, environment=environment, layout=layout, read_only=read_only
-    )
+    env: Mapping[str, str],
+) -> EnvironmentWarehouse:
+    return ProjectEnvironmentWarehouse(project, settings, environment, branch, opener, env=env)
 
 
 def build_clock() -> Clock:
@@ -190,63 +149,6 @@ def build_orchestrator(project: Path) -> Orchestrator:
     return DagsterOrchestrator(release=project)
 
 
-def build_transform(
-    project: Path,
-    kind: str,
-    *,
-    target_schema: str = DEFAULT_LAYOUT.analytics,
-    raw_schemas: Mapping[str, str] | None = None,
-    environment: str = "",
-    lock_timeout: float = DEFAULT_LOCK_TIMEOUT,
-    assistant_run: bool = False,
-) -> Transform:
-    """The dbt Transform; on Postgres it holds the dbt Lock, waiting up to `lock_timeout`.
-
-    DuckDB needs no dbt Lock: its Warehouse lock already lets one run at a time in. An
-    `assistant_run` on DuckDB runs dbt with External Access off.
-    """
-    transform = DbtTransform(
-        project,
-        warehouse_kind=kind,
-        target_schema=target_schema,
-        raw_schemas=raw_schemas or {},
-        assistant_run=assistant_run,
-    )
-    if kind != "postgres":
-        return transform
-    return LockedTransform(transform, environment=environment, timeout=lock_timeout)
-
-
-def build_reverse_sync(
-    project: Path,
-    environment: str,
-    kind: str,
-    *,
-    analytics_schema: str = DEFAULT_LAYOUT.analytics,
-) -> ReverseSync:
-    return PostgresReverseSync(
-        project, environment=environment, warehouse_kind=kind, analytics_schema=analytics_schema
-    )
-
-
-def build_fingerprint_store(
-    project: Path, environment: str, kind: str, warehouse: ResolvedWarehouse
-) -> StepFingerprintStore:
-    return WarehouseFingerprintStore(project, kind, warehouse, environment=environment)
-
-
-def build_deploy_state_store(
-    project: Path, environment: str, kind: str, warehouse: ResolvedWarehouse
-) -> DeployStateStore:
-    return WarehouseDeployStateStore(project, kind, warehouse, environment=environment)
-
-
-def build_load_history_store(
-    project: Path, environment: str, kind: str, warehouse: ResolvedWarehouse
-) -> WarehouseLoadHistoryStore:
-    return WarehouseLoadHistoryStore(project, kind, warehouse, environment=environment)
-
-
 def build_otel_export(env: Mapping[str, str], environment: str) -> OtlpRunTelemetry | None:
     """An OTLP exporter for a stage or prod run, only when the endpoint variable is set."""
     endpoint = env.get(OTEL_ENDPOINT_VARIABLE, "").strip()
@@ -258,72 +160,6 @@ def build_otel_export(env: Mapping[str, str], environment: str) -> OtlpRunTeleme
 
 def build_project_files(project: Path) -> ProjectFiles:
     return ProjectTree(project)
-
-
-def build_warehouse_lock(
-    warehouse: ResolvedWarehouse,
-    project: Path,
-    environment: str,
-    timeout: float = DEFAULT_LOCK_TIMEOUT,
-    pipeline: str | None = None,
-) -> AbstractContextManager[None]:
-    return warehouse_lock(warehouse, project, environment, timeout, pipeline=pipeline)
-
-
-@contextmanager
-def read_only_warehouse_lock(
-    warehouse: ResolvedWarehouse, project: Path, environment: str
-) -> Iterator[None]:
-    """Try a DuckDB Warehouse's lock once around a read; WarehouseBusy if a run holds it.
-
-    With no lock file no adops run has held the lock, so the read neither takes nor creates one.
-    """
-    if not isinstance(warehouse, ResolvedDuckDb) or not (
-        warehouse_lock_file(project, warehouse.path).exists()
-    ):
-        yield
-        return
-    with ExitStack() as held:
-        try:
-            held.enter_context(build_warehouse_lock(warehouse, project, environment, timeout=0))
-        except WarehouseLocked:
-            raise WarehouseBusy() from None
-        yield
-
-
-def build_dbt_lock(warehouse: ResolvedWarehouse, environment: str) -> AbstractContextManager[None]:
-    return dbt_lock(warehouse, 0, environment=environment)
-
-
-@dataclass(frozen=True)
-class StepTransforms:
-    """One Transform per Step, because each Step of a Branch run reads its own raw schemas."""
-
-    by_step: Mapping[str, Transform]
-
-    def run(self, step: TransformStep, warehouse: ResolvedWarehouse) -> TransformResult:
-        return self.by_step[step.name].run(step, warehouse)
-
-
-@dataclass(frozen=True)
-class StepReverseSyncs:
-    """One Reverse Sync per Step, because each Step of a Branch run reads its own analytics."""
-
-    by_step: Mapping[str, ReverseSync]
-
-    def read(
-        self, step: ReverseSyncStep, warehouse: ResolvedWarehouse, target: ResolvedConnection
-    ) -> ReverseSyncRead:
-        return self.by_step[step.name].read(step, warehouse, target)
-
-    def apply(self, step: ReverseSyncStep, target: ResolvedConnection, diff: Diff) -> None:
-        self.by_step[step.name].apply(step, target, diff)
-
-
-def warehouse_kind(settings_text: str, environment: str) -> str:
-    """The Warehouse type of the chosen Environment, so adapters are built for that kind."""
-    settings = load_project_settings(settings_text)
-    return pick_environment(settings.environments, environment).warehouse.type
 
 
 def run(
@@ -474,12 +310,12 @@ def save_settings_marker(
     project: Path, environment: str, *, lock_timeout: float = DEFAULT_LOCK_TIMEOUT
 ) -> None:
     settings = load_project_settings(read_settings(project))
-    chosen = pick_environment(settings.environments, environment)
-    warehouse = resolve_environment_warehouse(chosen, project_env(project))
-    store = build_deploy_state_store(project, environment, chosen.warehouse.type, warehouse)
-    # No Pipeline: the marker covers every Pipeline, so it waits for every run.
-    with build_warehouse_lock(warehouse, project, environment, lock_timeout):
-        store.save_marker(settings_marker(settings, environment))
+    warehouse = build_environment_warehouse(
+        project, settings, environment, None, Opener.PERSON, env=project_env(project)
+    )
+    # The marker covers every Pipeline, so it waits for every run.
+    with warehouse.for_repair(lock_timeout) as opened:
+        opened.deploy_state.save_marker(settings_marker(settings, environment))
 
 
 def pipeline_files(project: Path) -> list[Path]:
@@ -524,7 +360,7 @@ def run_one(
     branch: str | None,
     changed: bool,
     *,
-    rewind: CursorRewind | None = None,
+    rewind: SyncRewind | None = None,
     segment: Segment = Segment.WHOLE,
 ) -> None:
     try:
@@ -550,8 +386,8 @@ def run_project(
     *,
     lock_timeout: float = DEFAULT_LOCK_TIMEOUT,
     changed: bool = False,
-    rewind: CursorRewind | None = None,
-    assistant_run: bool = False,
+    rewind: SyncRewind | None = None,
+    opener: Opener = Opener.PERSON,
     run_log_written: Callable[[str], None] = lambda _: None,
     segment: Segment = Segment.WHOLE,
 ) -> RunResult:
@@ -561,7 +397,7 @@ def run_project(
     With `rewind`, that one Incremental table reloads from the rewind's start (a backfill).
     Writes one Run Log holding what `adops run` prints for it, unless the Environment or
     Pipeline name cannot safely name a Run Log file. A stage or prod run also sends its
-    telemetry when the Project sets an OTLP endpoint. An `assistant_run` sees only its own
+    telemetry when the Project sets an OTLP endpoint. An Assistant `opener` sees only its own
     Environment's Secret References: stage's for a Branch, otherwise the run's Environment.
     `run_log_written` gets the name of the Run Log the run wrote, if it wrote one.
     A `segment` other than WHOLE runs only the Steps before, or from, the first Transform.
@@ -577,7 +413,7 @@ def run_project(
             changed,
             telemetry,
             rewind,
-            assistant_run,
+            opener,
             run_log_written,
             segment,
         )
@@ -596,8 +432,8 @@ def _run_and_log(
     lock_timeout: float,
     changed: bool,
     telemetry: RunTelemetry | None,
-    rewind: CursorRewind | None,
-    assistant_run: bool,
+    rewind: SyncRewind | None,
+    opener: Opener,
     run_log_written: Callable[[str], None],
     segment: Segment,
 ) -> RunResult:
@@ -611,7 +447,7 @@ def _run_and_log(
             changed,
             telemetry,
             rewind,
-            assistant_run,
+            opener,
             segment,
         )
     except RUN_ERRORS as error:
@@ -642,11 +478,11 @@ def _run_project(
     lock_timeout: float,
     changed: bool,
     telemetry: RunTelemetry | None,
-    rewind: CursorRewind | None,
-    assistant_run: bool,
+    rewind: SyncRewind | None,
+    opener: Opener,
     segment: Segment,
 ) -> RunResult:
-    own_environment = (environment if branch is None else STAGE) if assistant_run else None
+    own_environment = (environment if branch is None else STAGE) if _filtered(opener) else None
     environ = {**os.environ, **_dagster_environ(project)}
     with _scoped_environ(_own_env(project, own_environment, environ)):
         if branch is None:
@@ -659,7 +495,7 @@ def _run_project(
                 changed=changed,
                 telemetry=telemetry,
                 rewind=rewind,
-                assistant_run=assistant_run,
+                opener=opener,
                 segment=segment,
             )
         settings_text, pipeline_text = read_project_files(project, pipeline)
@@ -671,9 +507,14 @@ def _run_project(
             pipeline_text,
             _own_env(project, own_environment, project_env(project)),
             lock_timeout,
-            assistant_run=assistant_run,
+            opener=opener,
             segment=segment,
         )
+
+
+def _filtered(opener: Opener) -> bool:
+    """Only an Assistant's run sees just its own Environment's Secret References."""
+    return opener is Opener.ASSISTANT
 
 
 def _own_env(project: Path, own_environment: str | None, env: dict[str, str]) -> dict[str, str]:
@@ -768,8 +609,8 @@ def run_in_environment(
     changed: bool = False,
     telemetry: RunTelemetry | None = None,
     resume_from: str | None = None,
-    rewind: CursorRewind | None = None,
-    assistant_run: bool = False,
+    rewind: SyncRewind | None = None,
+    opener: Opener = Opener.PERSON,
     segment: Segment = Segment.WHOLE,
 ) -> RunResult:
     """Run a Pipeline in a named Environment, holding its Warehouse lock for the whole run.
@@ -777,35 +618,23 @@ def run_in_environment(
     With `changed`, the Deploy Plan is made inside the lock, from the Environment's saved
     fingerprints and Deploy State. The Project files and .env are read at call time.
     `telemetry` gets the Load Records the run writes. `resume_from` starts at that Step.
-    `rewind` reloads one Incremental table from its start. An `assistant_run` sees only the
-    Environment's own Secret References. `segment` picks the Steps before, or from, the first
-    Transform.
+    `rewind` reloads one Incremental table from its start. A run the Assistant opened sees
+    only the Environment's own Secret References. `segment` picks the Steps before, or from,
+    the first Transform.
     """
     settings_text, pipeline_text = read_project_files(project, pipeline)
     settings = load_project_settings(settings_text)
     env = project_env(project)
-    if assistant_run:
+    if _filtered(opener):
         env = own_environment_env(settings, environment, env)
-    chosen = pick_environment(settings.environments, environment)
-    kind = chosen.warehouse.type
-    warehouse = resolve_environment_warehouse(chosen, env)
+    warehouse = build_environment_warehouse(project, settings, environment, None, opener, env=env)
 
-    def run() -> RunResult:
-        loaded_by = load_pipeline(pipeline_text)
-        try:
-            check_state_folder(
-                project,
-                environment,
-                chosen,
-                tables_absent=raw_tables_absent(project, chosen, warehouse, loaded_by),
-            )
-        except WarehouseUnreachable:
-            return _warehouse_unreachable(pipeline_text, environment)
+    def run(opened: RunWarehouse) -> RunResult:
         records = load_project_records(project)
-        fingerprinting = _fingerprinting(project, environment, kind, warehouse)
+        fingerprinting = opened.fingerprinting
         deploy = None
         if changed:
-            store = build_deploy_state_store(project, environment, kind, warehouse)
+            store = opened.deploy_state
             name = load_pipeline(pipeline_text).name
             try:
                 state, saved = store.load(), fingerprinting.store.load(name)
@@ -821,79 +650,29 @@ def run_in_environment(
                 fingerprinting,
                 records,
             )
-        history = build_load_history_store(project, environment, kind, warehouse)
         return run_pipeline(
             pipeline_text,
             settings_text,
             environment,
             env,
-            _run_sync(project, pipeline, environment, kind, rewind),
-            build_snapshot_store(project, environment, kind),
+            opened.sync(pipeline, rewind),
+            opened.snapshots,
             build_clock(),
             orchestrator,
-            build_transform(
-                project,
-                kind,
-                environment=environment,
-                lock_timeout=lock_timeout,
-                assistant_run=assistant_run,
-            ),
-            build_reverse_sync(project, environment, kind),
+            opened.transform(),
+            opened.reverse_sync(),
             fingerprinting,
             records=records,
             deploy=deploy,
-            load_history=history,
+            load_history=opened.load_history,
             telemetry=telemetry,
             resume_from=resume_from,
             segment=segment,
-            load_baseline=history if environment in FINGERPRINT_ENVIRONMENTS else None,
+            load_baseline=opened.load_baseline,
             backfill_table=None if rewind is None else rewind.table,
         )
 
-    return _holding_lock(
-        project, environment, warehouse, pipeline_text, environment, run, lock_timeout
-    )
-
-
-def check_state_folder(
-    project: Path,
-    state_environment: str,
-    warehouse_owner: Environment,
-    *,
-    tables_absent: Callable[[], bool] | None = None,
-) -> None:
-    """Start the dlt State Folder afresh, keeping the old one, when its Warehouse changed.
-
-    An unstamped folder counts as changed only when `tables_absent` is given and says so.
-    """
-    state_dir = local_state_dir(project, state_environment)
-    moved = ensure_warehouse_identity(
-        state_dir, warehouse_identity(warehouse_owner.warehouse), tables_absent=tables_absent
-    )
-    if moved is not None:
-        kept = moved.relative_to(project)
-        typer.echo(
-            f"Warehouse changed for {state_environment}: old dlt state kept at {kept}; "
-            "starting fresh"
-        )
-
-
-def raw_tables_absent(
-    project: Path, owner: Environment, warehouse: ResolvedWarehouse, pipeline: Pipeline
-) -> Callable[[], bool]:
-    """Whether the Warehouse has none of the raw tables the Pipeline's Sync Steps load."""
-    schemas = WarehouseSchemaAdmin(
-        project, owner.warehouse.type, warehouse_identity(owner.warehouse)
-    )
-    return lambda: schemas.none_exist(warehouse, synced_tables(pipeline))
-
-
-def _run_sync(
-    project: Path, pipeline: str, environment: str, kind: str, rewind: CursorRewind | None
-) -> Sync:
-    if rewind is None:
-        return build_sync(project, pipeline, environment, kind)
-    return build_sync(project, pipeline, environment, kind, rewind=rewind)
+    return _holding_lock(warehouse, pipeline_text, environment, run, lock_timeout)
 
 
 def _deploy_run(
@@ -948,84 +727,43 @@ def _run_branch(
     env: Mapping[str, str],
     lock_timeout: float,
     *,
-    assistant_run: bool = False,
+    opener: Opener = Opener.PERSON,
     segment: Segment = Segment.WHOLE,
 ) -> RunResult:
-    stage = stage_environment(load_project_settings(settings_text).environments)
-    name = stage_branch_name(stage, branch)
-    warehouse = resolve_environment_warehouse(stage, env)
+    settings = load_project_settings(settings_text)
+    name = stage_branch_name(stage_environment(settings.environments), branch)
+    warehouse = build_environment_warehouse(project, settings, STAGE, branch, opener, env=env)
 
-    def run() -> RunResult:
-        # A Branch's dlt State Folder holds state for stage's Warehouse.
-        check_state_folder(project, name, stage)
+    def run(opened: RunWarehouse) -> RunResult:
         return _run_branch_locked(
-            project,
-            pipeline,
-            name,
-            stage,
-            warehouse,
-            settings_text,
-            pipeline_text,
-            env,
-            lock_timeout,
-            assistant_run=assistant_run,
-            segment=segment,
+            project, pipeline, opened, settings_text, pipeline_text, env, segment
         )
 
-    # A Branch Environment lives in stage's Warehouse, so it shares stage's lock.
-    return _holding_lock(project, STAGE, warehouse, pipeline_text, name, run, lock_timeout)
+    return _holding_lock(warehouse, pipeline_text, name, run, lock_timeout)
 
 
 def _run_branch_locked(
     project: Path,
     pipeline: str,
-    name: str,
-    stage: Environment,
-    warehouse: ResolvedWarehouse,
+    opened: RunWarehouse,
     settings_text: str,
     pipeline_text: str,
     env: Mapping[str, str],
-    lock_timeout: float,
-    *,
-    assistant_run: bool = False,
-    segment: Segment = Segment.WHOLE,
+    segment: Segment,
 ) -> RunResult:
-    kind = stage.warehouse.type
-    fingerprinting = _fingerprinting(project, STAGE, kind, warehouse)
-    plan = plan_branch_run(pipeline_text, name, fingerprinting)
-    layout = SchemaLayout.for_branch(name)
-    steps = load_pipeline(pipeline_text).steps
-    reads = {} if plan.first_changed is None else read_layout(layout, plan.first_changed, steps)
-    transforms: dict[str, Transform] = {}
-    reverse_syncs: dict[str, ReverseSync] = {}
-    for step in steps:
-        if step.name not in reads:
-            continue
-        if isinstance(step, TransformStep):
-            transforms[step.name] = build_transform(
-                project,
-                kind,
-                target_schema=layout.analytics,
-                raw_schemas=reads[step.name].raw,
-                environment=STAGE,
-                lock_timeout=lock_timeout,
-                assistant_run=assistant_run,
-            )
-        elif isinstance(step, ReverseSyncStep):
-            reverse_syncs[step.name] = build_reverse_sync(
-                project, name, kind, analytics_schema=reads[step.name].analytics
-            )
+    fingerprinting = opened.fingerprinting
+    plan = plan_branch_run(pipeline_text, opened.environment, fingerprinting)
     return run_pipeline(
         pipeline_text,
         settings_text,
-        name,
+        opened.environment,
         env,
-        build_sync(project, pipeline, name, kind, layout=layout),
-        build_snapshot_store(project, name, kind, layout=layout),
+        opened.sync(pipeline),
+        opened.snapshots,
         build_clock(),
         build_orchestrator(project),
-        StepTransforms(transforms),
-        StepReverseSyncs(reverse_syncs),
+        opened.transform(plan.first_changed),
+        opened.reverse_sync(plan.first_changed),
         fingerprinting,
         plan,
         records=load_project_records(project),
@@ -1034,40 +772,21 @@ def _run_branch_locked(
 
 
 def _holding_lock(
-    project: Path,
-    lock_environment: str,
-    warehouse: ResolvedWarehouse,
+    warehouse: EnvironmentWarehouse,
     pipeline_text: str,
     environment: str,
-    run: Callable[[], RunResult],
+    run: Callable[[RunWarehouse], RunResult],
     lock_timeout: float,
 ) -> RunResult:
     pipeline = load_pipeline(pipeline_text)
     with ExitStack() as stack:
         try:
-            stack.enter_context(
-                build_warehouse_lock(
-                    warehouse, project, lock_environment, lock_timeout, pipeline.name
-                )
-            )
-            if lock_timeout == 0:
-                _refuse_busy_dbt_lock(pipeline, warehouse, lock_environment)
+            opened = stack.enter_context(warehouse.for_run(pipeline, lock_timeout))
         except WarehouseUnreachable:
             return _warehouse_unreachable(pipeline_text, environment)
-        return run()
-
-
-def _refuse_busy_dbt_lock(
-    pipeline: Pipeline, warehouse: ResolvedWarehouse, lock_environment: str
-) -> None:
-    """A run that does not wait finds a busy dbt Lock before it loads any data.
-
-    The lock is released at once; the run's own Transform Step takes it again.
-    """
-    has_transform = any(isinstance(step, TransformStep) for step in pipeline.steps)
-    if has_transform and isinstance(warehouse, ResolvedConnection):
-        with build_dbt_lock(warehouse, lock_environment):
-            pass
+        if opened.state_folder_message is not None:
+            typer.echo(opened.state_folder_message)
+        return run(opened)
 
 
 def _warehouse_unreachable(pipeline_text: str, environment: str) -> RunResult:
@@ -1096,15 +815,6 @@ def resolve_environment_warehouse(
 ) -> ResolvedWarehouse:
     secrets = resolve_secret_references(env, secret_references(settings.warehouse, ()))
     return resolve_warehouse(settings.warehouse, secrets)
-
-
-def _fingerprinting(
-    project: Path, environment: str, kind: str, warehouse: ResolvedWarehouse
-) -> StepFingerprinting:
-    return StepFingerprinting(
-        build_fingerprint_store(project, environment, kind, warehouse),
-        build_project_files(project),
-    )
 
 
 def read_project_files(project: Path, pipeline: str) -> tuple[str, str]:

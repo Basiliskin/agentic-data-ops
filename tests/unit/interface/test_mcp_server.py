@@ -3,6 +3,8 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -10,6 +12,8 @@ from pathlib import Path
 import anyio
 import duckdb
 import pytest
+from conftest import OpenedWarehouses
+from fakes import FakeBranchSchemas, FakeConnectionProbe, FakeEnvironmentWarehouse
 from mcp.shared.memory import create_connected_server_and_client_session
 from mcp.types import CallToolResult, TextContent
 from mcp_harness import (
@@ -23,6 +27,7 @@ from mcp_harness import (
 )
 from typer.testing import CliRunner
 
+from adops.application.environment_warehouse import Opener
 from adops.application.ports import (
     PreviewSample,
     ResolvedConnection,
@@ -34,6 +39,7 @@ from adops.application.ports import (
     StepReport,
     StepStatus,
     Sync,
+    WarehouseBusy,
     WarehouseLocked,
     WarehouseUnreachable,
 )
@@ -52,8 +58,10 @@ from adops.domain.checks import CheckResult, CheckStatus, SourceFacts
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_project_settings
 from adops.domain.schema_snapshot import TableShape
+from adops.infrastructure import environment_warehouse
 from adops.infrastructure.background_runs import runs_dir, write_status
 from adops.infrastructure.connection_probe import DriverConnectionProbe
+from adops.infrastructure.environment_warehouse import ProjectEnvironmentWarehouse
 from adops.infrastructure.run_log_store import write_run_log
 from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT
 from adops.interface import cli, drop_branch_command, mcp_server, run_command
@@ -100,13 +108,9 @@ TOOLS = {
 }
 
 SEAMS = (
-    "build_sync",
-    "build_snapshot_store",
+    "build_environment_warehouse",
     "build_clock",
     "build_orchestrator",
-    "build_transform",
-    "build_reverse_sync",
-    "build_fingerprint_store",
     "build_project_files",
     "build_run_log_writer",
     "build_connection_probe",
@@ -122,6 +126,9 @@ MCP_SEAMS = {
     "build_run_liveness",
     "build_run_sleep",
 }
+REAL_BUILD_ENVIRONMENT_WAREHOUSE = run_command.build_environment_warehouse
+REAL_WAREHOUSE_LOCK = environment_warehouse.warehouse_lock
+OPENING_SEAMS = ["build_environment_warehouse"]
 RUN_LOG_SEAMS = ["build_run_log_writer", "build_clock"]
 START_SEAMS = ["build_run_clock", "build_run_launcher"]
 STATUS_SEAMS = ["build_run_clock", "build_run_sleep"]
@@ -199,36 +206,6 @@ class InMemorySnapshots:
 
 
 @dataclass
-class FakeProbe:
-    unreachable: set[str] = field(default_factory=set)
-    dialed: list[ResolvedConnection] = field(default_factory=list)
-    source_calls: list[ResolvedConnection] = field(default_factory=list)
-    duckdb_calls: list[str] = field(default_factory=list)
-    error: Exception | None = None
-
-    def postgres(self, connection: ResolvedConnection) -> bool:
-        return self._dial(connection)
-
-    def source(self, connection: ResolvedConnection) -> bool:
-        self.source_calls.append(connection)
-        return self._dial(connection)
-
-    def _dial(self, connection: ResolvedConnection) -> bool:
-        if self.error is not None:
-            raise self.error
-        self.dialed.append(connection)
-        return connection.database not in self.unreachable
-
-    def duckdb(self, path: str) -> bool:
-        self.duckdb_calls.append(path)
-        return path not in self.unreachable
-
-    @property
-    def databases(self) -> list[str]:
-        return [connection.database for connection in self.dialed]
-
-
-@dataclass
 class FakeRunClock:
     moment: datetime = NOW
 
@@ -250,10 +227,17 @@ class Seams:
     fingerprints: StageFingerprints = field(default_factory=StageFingerprints)
     sync: AcceptSync = field(default_factory=AcceptSync)
     snapshots: InMemorySnapshots = field(default_factory=InMemorySnapshots)
-    probe: FakeProbe = field(default_factory=FakeProbe)
+    opened: list[tuple[str, str | None, Opener]] = field(default_factory=list)
+    probe: FakeConnectionProbe = field(default_factory=FakeConnectionProbe)
     calls: list[str] = field(default_factory=list)
     errors: dict[str, Exception] = field(default_factory=dict)
     run_logs: list[tuple[str, str, str]] = field(default_factory=list)
+
+    def connection_probe(
+        self, project: Path, hold: Callable[[], AbstractContextManager[object]]
+    ) -> FakeConnectionProbe:
+        self.probe.hold = hold
+        return self.probe
 
     def write_run_log(
         self, project: Path, environment: str, pipeline: str, timestamp: datetime, text: str
@@ -289,18 +273,19 @@ class FixedClock:
 
 
 @pytest.fixture
-def seams(monkeypatch):
+def seams(monkeypatch, locks):
     fake = Seams()
     real_project_files = run_command.build_project_files
+    pieces = FakeEnvironmentWarehouse(
+        locks=locks, sync=fake.sync, snapshots=fake.snapshots, fingerprints=fake.fingerprints
+    )
     results = {
+        "build_environment_warehouse": OpenedWarehouses(pieces).build,
         "build_orchestrator": lambda *_: fake.orchestrator,
-        "build_fingerprint_store": lambda *_: fake.fingerprints,
-        "build_sync": lambda *_: fake.sync,
-        "build_snapshot_store": lambda *_: fake.snapshots,
         "build_project_files": real_project_files,
         "build_run_log_writer": lambda *_: fake.write_run_log,
         "build_clock": lambda *_: FixedClock(),
-        "build_connection_probe": lambda *_: fake.probe,
+        "build_connection_probe": fake.connection_probe,
         "build_run_launcher": lambda project: lambda request: fake.launch(project, request),
         "build_run_clock": lambda *_: fake.run_clock,
         "build_run_liveness": lambda *_: fake.is_alive,
@@ -312,6 +297,8 @@ def seams(monkeypatch):
             fake.calls.append(name)
             if name in fake.errors:
                 raise fake.errors[name]
+            if name == "build_environment_warehouse":
+                return results[name](*args, **kwargs)
             return results.get(name, lambda *_: object())(*args)
 
         return build
@@ -529,7 +516,7 @@ async def test_a_held_stage_lock_replies_busy_for_a_branch_run(project, seams, l
 
     assert failure(result) == "The stage Warehouse is busy with another run; try again later."
     assert locks.timeouts == [0]
-    assert seams.calls == START_SEAMS + RUN_LOG_SEAMS + STATUS_SEAMS
+    assert seams.calls == START_SEAMS + OPENING_SEAMS + RUN_LOG_SEAMS + STATUS_SEAMS
     assert seams.run_logs == [
         (
             "br_feat",
@@ -629,7 +616,9 @@ async def test_an_unreachable_warehouse_fails_the_first_step(project, seams, loc
 
 async def test_an_unexpected_error_is_reduced_to_its_type(project, seams, locks):
     secret = secret_values()["ADOPS_MCP_DEV_WAREHOUSE_PASSWORD"]
-    seams.errors["build_sync"] = RuntimeError(f"connect failed with password {secret}")
+    seams.errors["build_environment_warehouse"] = RuntimeError(
+        f"connect failed with password {secret}"
+    )
 
     result = await run_tool(project, pipeline="shop_sync", environment="dev")
 
@@ -1316,33 +1305,11 @@ async def test_preview_maps_invalid_adops_yaml_to_its_problem_lines(project, sea
 
 
 STAGE_SCHEMAS = ("analytics", "raw_shop", "adops")
-FEAT_SCHEMAS = ("br_feat__raw_shop", "br_feat__analytics")
-
-
-@dataclass
-class FakeBranchWarehouse:
-    names: tuple[str, ...] = STAGE_SCHEMAS + FEAT_SCHEMAS + ("br_feat2__analytics",)
-    error: Exception | None = None
-    listed: list[object] = field(default_factory=list)
-    dropped: list[str] = field(default_factory=list)
-    deleted_state: list[str] = field(default_factory=list)
-
-    def list_schemas(self, warehouse) -> list[str]:
-        self.listed.append(warehouse)
-        if self.error is not None:
-            raise self.error
-        return list(self.names)
-
-    def drop(self, warehouse, schema: str) -> None:
-        self.dropped.append(schema)
-
-    def delete(self, environment: str) -> None:
-        self.deleted_state.append(environment)
 
 
 @pytest.fixture
-def branch_warehouse(monkeypatch):
-    fake = FakeBranchWarehouse()
+def branch_warehouse(monkeypatch, warehouses):
+    fake = FakeBranchSchemas()
     monkeypatch.setattr(drop_branch_command, "build_warehouse_schemas", lambda *_: fake)
     monkeypatch.setattr(drop_branch_command, "build_branch_state", lambda *_: fake)
     return fake
@@ -1369,7 +1336,7 @@ async def test_drop_branch_takes_only_a_branch(tmp_path):
 
 
 async def test_drop_branch_drops_only_the_branchs_schemas_under_stages_lock(
-    project, branch_warehouse, locks
+    project, branch_warehouse, warehouses, locks
 ):
     result = await drop_branch_tool(project, branch="feat")
 
@@ -1382,6 +1349,7 @@ async def test_drop_branch_drops_only_the_branchs_schemas_under_stages_lock(
     assert locks.events == [("enter", "stage"), ("exit", "stage")]
     assert locks.timeouts == [mcp_server.ASSISTANT_LOCK_TIMEOUT]
     assert [warehouse.database for warehouse in locks.warehouses] == ["w_stage"]
+    assert [(name, branch) for name, branch, _ in warehouses.calls] == [("stage", None)]
 
 
 async def test_drop_branch_with_nothing_left_succeeds(project, branch_warehouse, locks):
@@ -2783,12 +2751,12 @@ NOT_BUSY_TEXTS = ("Could not set lock on file", "unreachable", "gave up after 0 
 
 
 @dataclass
-class RealDuckDbProbe(FakeProbe):
+class RealDuckDbProbe(FakeConnectionProbe):
     project: Path = Path()
 
     def duckdb(self, path: str) -> bool:
         self.duckdb_calls.append(path)
-        return DriverConnectionProbe(self.project).duckdb(path)
+        return DriverConnectionProbe(self.project, self.hold).duckdb(path)
 
 
 @pytest.fixture
@@ -2803,11 +2771,22 @@ def duckdb_dev(tmp_path, seams, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     duckdb.connect(str(tmp_path / "dev.duckdb")).close()
     seams.probe = RealDuckDbProbe(project=tmp_path)
+    monkeypatch.setattr(environment_warehouse, "warehouse_lock", REAL_WAREHOUSE_LOCK)
+    opened: list[tuple[str, str | None, Opener]] = []
+
+    def opening(project, settings, environment, branch, opener, *, env):
+        opened.append((environment, branch, opener))
+        return REAL_BUILD_ENVIRONMENT_WAREHOUSE(
+            project, settings, environment, branch, opener, env=env
+        )
+
+    monkeypatch.setattr(run_command, "build_environment_warehouse", opening)
+    seams.opened = opened
     return tmp_path
 
 
 def hold_dev_lock(project: Path):
-    return run_command.build_warehouse_lock(ResolvedDuckDb("dev.duckdb"), project, "dev", 0)
+    return REAL_WAREHOUSE_LOCK(ResolvedDuckDb("dev.duckdb"), project, "dev", 0)
 
 
 async def warehouse_result(project: Path) -> dict[str, object]:
@@ -2826,9 +2805,57 @@ def assert_busy(warehouse: dict[str, object]) -> None:
         assert text not in json.dumps(warehouse)
 
 
-async def test_test_connection_on_a_duckdb_file_a_run_holds_is_busy(duckdb_dev):
+async def test_test_connection_on_a_duckdb_file_a_run_holds_is_busy(duckdb_dev, seams):
     with hold_dev_lock(duckdb_dev):
         assert_busy(await warehouse_result(duckdb_dev))
+    assert seams.opened == [("dev", None, Opener.ASSISTANT)]
+
+
+async def test_a_branch_test_connection_reads_stages_warehouse_as_the_branch(duckdb_dev, seams):
+    settings = (duckdb_dev / "adops.yaml").read_text()
+    (duckdb_dev / "adops.yaml").write_text(
+        settings.replace(
+            """warehouse: {type: postgres, host: localhost, port: 5433, database: w_stage, user: w,
+                password_env: ADOPS_MCP_STAGE_WAREHOUSE_PASSWORD}""",
+            "warehouse: {type: duckdb, path: dev.duckdb}",
+        )
+    )
+    held = []
+    real_try_lock = ProjectEnvironmentWarehouse._try_lock
+
+    def try_lock(self):
+        held.append(self._name)
+        return real_try_lock(self)
+
+    secrets = write_project_secrets(duckdb_dev)
+    with (
+        pytest.MonkeyPatch.context() as patch,
+        hold_dev_lock(duckdb_dev),
+    ):
+        patch.setattr(ProjectEnvironmentWarehouse, "_try_lock", try_lock)
+        result = await connection_tool(duckdb_dev, secrets, branch="feature/x")
+
+    assert result.structuredContent["environment"] == "br_feature_x"
+    assert_busy(result.structuredContent["results"][0])
+    assert seams.opened == [("stage", "feature/x", Opener.ASSISTANT)]
+    assert held == ["br_feature_x"]
+
+
+async def test_a_busy_read_opening_makes_the_warehouse_busy(project, seams, warehouses):
+    settings = (project / "adops.yaml").read_text()
+    (project / "adops.yaml").write_text(
+        settings.replace(
+            """warehouse: {type: postgres, host: localhost, port: 5433, database: w_dev, user: w,
+                password_env: ADOPS_MCP_DEV_WAREHOUSE_PASSWORD}""",
+            "warehouse: {type: duckdb, path: dev.duckdb}",
+        )
+    )
+    warehouses.pieces.busy = True
+
+    result = await connection_tool(project, environment="dev")
+
+    assert_busy(result.structuredContent["results"][0])
+    assert warehouses.calls == [("dev", None, Opener.ASSISTANT)]
 
 
 async def test_test_connection_on_a_duckdb_file_another_process_holds_is_busy(
@@ -2973,5 +3000,14 @@ async def test_test_connection_reduces_an_unexpected_error_to_its_type(project, 
     assert error_text(result) == "Error executing tool test_connection: unexpected RuntimeError"
 
 
-def test_the_connection_probe_seam_builds_the_driver_probe(tmp_path):
-    assert isinstance(mcp_server.build_connection_probe(tmp_path), DriverConnectionProbe)
+def test_the_connection_probe_seam_builds_the_driver_probe_checking_duckdb_inside_hold(tmp_path):
+    @contextmanager
+    def busy() -> Iterator[None]:
+        raise WarehouseBusy()
+        yield
+
+    probe = mcp_server.build_connection_probe(tmp_path, busy)
+
+    assert isinstance(probe, DriverConnectionProbe)
+    with pytest.raises(WarehouseBusy):
+        probe.duckdb("dev.duckdb")

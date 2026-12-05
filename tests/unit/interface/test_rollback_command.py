@@ -2,7 +2,10 @@ import os
 import re
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from dagster import DagsterInstance, DagsterRunStatus
@@ -10,13 +13,14 @@ from dagster._core.remote_origin import RegisteredCodeLocationOrigin, RemoteRepo
 from dagster._core.test_utils import create_run_for_test
 from typer.testing import CliRunner
 
+from adops.application.environment_warehouse import Opener
 from adops.application.ports import ResolvedDuckDb, WarehouseLocked, WarehouseUnreachable
 from adops.infrastructure.deploy_state_store import WarehouseDeployStateStore
 from adops.infrastructure.release_folders import prepare_release, switch_current
 from adops.infrastructure.run_liveness import ENVIRONMENT_TAG
 from adops.infrastructure.step_fingerprint_store import WarehouseFingerprintStore
 from adops.infrastructure.warehouse_lock import warehouse_lock
-from adops.interface import cli, rollback_command
+from adops.interface import cli, rollback_command, run_command
 from adops.interface.release_command import CONFIG_SECTION, UPGRADE_PLAYBOOK
 
 runner = CliRunner()
@@ -177,9 +181,9 @@ def test_a_previous_release_with_other_server_config_is_refused(server, checkout
 
 
 @pytest.mark.parametrize("environment", ["prod", None])
-def test_an_unfinished_run_of_the_environment_is_refused(released, environment, monkeypatch):
+def test_an_unfinished_run_of_the_environment_is_refused(released, environment, warehouses):
     add_run(DagsterRunStatus.STARTED, environment)
-    monkeypatch.setattr(rollback_command, "build_warehouse_lock", pytest.fail)
+    warehouses.pieces.locks.error = AssertionError("the Warehouse must not be opened")
 
     assert_refused_unchanged(released, "not finished")
 
@@ -205,13 +209,38 @@ def test_a_busy_warehouse_is_refused_at_once(released):
     assert result.stderr.rstrip().endswith("Nothing was changed.")
 
 
-def test_an_unreachable_warehouse_is_refused(released, monkeypatch):
-    def unreachable(*args, **kwargs):
-        raise WarehouseUnreachable()
+def test_an_unreachable_warehouse_is_refused(released, warehouses):
+    warehouses.pieces.locks.error = WarehouseUnreachable()
 
-    monkeypatch.setattr(rollback_command, "build_warehouse_lock", unreachable)
+    err = assert_refused_unchanged(released, "Could not reach the prod Warehouse")
 
-    assert_refused_unchanged(released, "Could not reach the prod Warehouse")
+    assert err.strip() == "Could not reach the prod Warehouse. Nothing was changed."
+
+
+def test_a_locked_repair_opening_is_refused_with_one_line(released, warehouses):
+    warehouses.pieces.locks.error = WarehouseLocked("prod", 0)
+
+    err = assert_refused_unchanged(released, "Another run is using the prod Warehouse")
+
+    assert err.strip() == (
+        "Another run is using the prod Warehouse; roll back later. Nothing was changed."
+    )
+    assert warehouses.pieces.locks.timeouts == [0]
+
+
+def test_the_rollback_clears_through_a_repair_opening_that_does_not_wait(released, warehouses):
+    pieces = warehouses.pieces
+
+    result = rollback(released)
+
+    assert result.exit_code == 0, result.stderr
+    assert warehouses.calls == [("prod", None, Opener.PERSON)]
+    assert pieces.locks.timeouts == [0]
+    assert pieces.locks.pipelines == [None]
+    assert pieces.locks.events == [("enter", "prod"), ("exit", "prod")]
+    assert pieces.fingerprints.calls == [("clear",)]
+    assert pieces.deploy_state.clears == 1
+    assert os.readlink(released / "current") == "releases/second"
 
 
 def test_an_unknown_environment_is_refused(released):
@@ -225,18 +254,15 @@ def test_an_unknown_environment_is_refused(released):
     assert state(released) == before
 
 
-def test_a_failed_clear_leaves_current_where_it_was(released, monkeypatch):
-    class Unreachable:
-        def clear(self) -> None:
-            raise WarehouseUnreachable()
-
-    monkeypatch.setattr(rollback_command, "build_deploy_state_store", lambda *a: Unreachable())
+def test_a_failed_clear_leaves_current_where_it_was(released, warehouses):
+    warehouses.pieces.deploy_state.fail_clear = WarehouseUnreachable()
 
     result = rollback(released)
 
     assert result.exit_code != 0
     assert "current still points at releases/third" in result.stderr
     assert os.readlink(released / "current") == "releases/third"
+    assert warehouses.pieces.locks.events == [("enter", "prod"), ("exit", "prod")]
 
 
 def test_a_rollback_switches_current_and_clears_the_deploy_state(released, monkeypatch):
@@ -284,8 +310,19 @@ def test_the_clear_and_the_switch_run_while_the_warehouse_lock_is_held(released,
             lock_is_held(self.name)
 
     switch = rollback_command.switch_current
-    monkeypatch.setattr(rollback_command, "build_fingerprint_store", lambda *a: Store("fp"))
-    monkeypatch.setattr(rollback_command, "build_deploy_state_store", lambda *a: Store("ds"))
+    build = run_command.build_environment_warehouse
+
+    def opening(*args, **kwargs):
+        real = build(*args, **kwargs)
+
+        @contextmanager
+        def for_repair(wait: float):
+            with real.for_repair(wait) as repair:
+                yield replace(repair, fingerprints=Store("fp"), deploy_state=Store("ds"))
+
+        return SimpleNamespace(for_repair=for_repair)
+
+    monkeypatch.setattr(run_command, "build_environment_warehouse", opening)
 
     def switch_while_held(server_dir: Path, commit: str) -> None:
         lock_is_held("switch")

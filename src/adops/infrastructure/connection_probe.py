@@ -1,4 +1,6 @@
 import os
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 
 import duckdb
@@ -9,10 +11,18 @@ from adops.infrastructure.dlt_sync import duckdb_file, duckdb_file_locked, sourc
 
 
 class DriverConnectionProbe:
-    """Opens and closes a connection to answer whether it works; never writes or creates."""
+    """Opens and closes a connection to answer whether it works; never writes or creates.
 
-    def __init__(self, project_dir: Path) -> None:
+    A DuckDB check runs inside `hold`, so a caller can make a run holding the file read as busy.
+    """
+
+    def __init__(
+        self,
+        project_dir: Path,
+        hold: Callable[[], AbstractContextManager[object]] = nullcontext,
+    ) -> None:
         self._project_dir = project_dir
+        self._hold = hold
 
     def postgres(self, connection: ResolvedConnection) -> bool:
         try:
@@ -41,6 +51,10 @@ class DriverConnectionProbe:
 
     def duckdb(self, path: str) -> bool:
         """Raises WarehouseBusy when another process holds the file."""
+        with self._hold():
+            return self._duckdb(path)
+
+    def _duckdb(self, path: str) -> bool:
         file = duckdb_file(self._project_dir, path)
         if not file.exists():
             # A first run creates the file, so a writable folder is all it needs.

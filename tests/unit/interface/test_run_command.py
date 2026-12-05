@@ -3,7 +3,7 @@ import re
 import socket
 import sqlite3
 import time
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -13,13 +13,19 @@ from typing import NoReturn
 import duckdb
 import mcp_harness
 import pytest
-import yaml
-from conftest import FakeLocks
+from conftest import OpenedWarehouses
+from fakes import FakeReverseSync, FakeRunHandle, FakeTransform, RecordingSync, facts_with_types
 from mcp.server.fastmcp.exceptions import ToolError
 from otel_support import InMemoryEndpoints, metric_points, root_spans, secret_scan
 from typer.testing import CliRunner
 
 from adops import __version__
+from adops.application.environment_warehouse import (
+    EnvironmentWarehouse,
+    Opener,
+    RunWarehouse,
+    SyncRewind,
+)
 from adops.application.ports import (
     LOADED,
     Clock,
@@ -27,16 +33,11 @@ from adops.application.ports import (
     Orchestrator,
     ResolvedConnection,
     ResolvedDuckDb,
-    ResolvedWarehouse,
-    ReverseSyncRead,
     RunPlan,
     RunResult,
-    SchemaSnapshotStore,
     StepReport,
     StepStatus,
     Sync,
-    SyncResult,
-    Transform,
     TransformResult,
     WarehouseLocked,
     WarehouseUnreachable,
@@ -44,49 +45,33 @@ from adops.application.ports import (
 from adops.application.run_pipeline import (
     InOrderOrchestrator,
     Segment,
-    StepFingerprinting,
     current_fingerprints,
 )
 from adops.domain.accepted_change_record import AcceptedChangeRecord
 from adops.domain.branch_environment import SchemaLayout
 from adops.domain.checks import LoadFacts, SourceFacts
 from adops.domain.deploy_rerun import DeployState, settings_marker
-from adops.domain.environment import PostgresConnection
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_pipeline, load_project_settings
-from adops.domain.pipeline import SyncStep, SyncTable
-from adops.domain.reverse_sync import ReverseSyncStep
-from adops.domain.reverse_sync_diff import Diff, Row
+from adops.domain.pipeline import Pipeline
+from adops.domain.reverse_sync_diff import Row
 from adops.domain.schema_snapshot import TableShape
-from adops.domain.transform import DbtTestFacts, DbtTestStatus, TransformStep
-from adops.domain.warehouse_identity import warehouse_identity
+from adops.domain.transform import DbtTestFacts, DbtTestStatus
 from adops.infrastructure.clock import SystemClock
 from adops.infrastructure.dagster_orchestrator import DagsterOrchestrator, JobCompileError
-from adops.infrastructure.dbt_transform import (
-    DbtTransform,
-    LockedTransform,
-    render_duckdb_profile,
-    render_postgres_profile,
-)
-from adops.infrastructure.deploy_state_store import WarehouseDeployStateStore
 from adops.infrastructure.dlt_state_folder import IDENTITY_FILE
 from adops.infrastructure.dlt_sync import CursorRewind, DltSync, _resource, source_engine
-from adops.infrastructure.load_history_store import LOAD_HISTORY_TABLE, WarehouseLoadHistoryStore
+from adops.infrastructure.load_history_store import LOAD_HISTORY_TABLE
 from adops.infrastructure.otel_export import OtlpRunTelemetry
-from adops.infrastructure.postgres_reverse_sync import PostgresReverseSync
-from adops.infrastructure.schema_snapshot_store import WarehouseSnapshotStore
-from adops.infrastructure.step_fingerprint_store import ProjectTree, WarehouseFingerprintStore
-from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT, dbt_lock
+from adops.infrastructure.step_fingerprint_store import ProjectTree
+from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT
+from adops.infrastructure.warehouse_schemas import WarehouseSchemaAdmin
 from adops.interface import cli, mcp_server, run_command
 from adops.interface.run_command import ProjectFileError
 
 runner = CliRunner()
 
-REAL_BUILD_SNAPSHOT_STORE = run_command.build_snapshot_store
-REAL_BUILD_FINGERPRINT_STORE = run_command.build_fingerprint_store
-REAL_BUILD_WAREHOUSE_LOCK = run_command.build_warehouse_lock
-REAL_BUILD_DEPLOY_STATE_STORE = run_command.build_deploy_state_store
-REAL_BUILD_LOAD_HISTORY_STORE = run_command.build_load_history_store
+REAL_BUILD_ENVIRONMENT_WAREHOUSE = run_command.build_environment_warehouse
 DEFAULT_LAYOUT = SchemaLayout.default()
 
 SENTINEL = "s3cr3t-run-command-sentinel"
@@ -125,44 +110,10 @@ TRANSFORM_STEP = """
 COLUMNS = {"customers": frozenset({"id"}), "orders": frozenset({"id", "updated_at"})}
 
 
-@dataclass
-class FakeSync:
-    missing_tables: set[str] = field(default_factory=set)
-    sync_error: Exception | None = None
-    sources: list[ResolvedConnection] = field(default_factory=list)
-    column_types: dict[str, dict[str, str]] = field(default_factory=dict)
-    made_nullable: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
-
-    def preflight(self, step: SyncStep, source: ResolvedConnection) -> Mapping[str, SourceFacts]:
-        self.sources.append(source)
-        return {
-            table.name: SourceFacts(
-                table_exists=table.name not in self.missing_tables,
-                columns=COLUMNS[table.name],
-                column_types=self.column_types.get(table.name, {}),
-            )
-            for table in step.tables
-        }
-
-    def make_columns_nullable(
-        self,
-        step: SyncStep,
-        table: SyncTable,
-        warehouse: ResolvedWarehouse,
-        columns: tuple[str, ...],
-    ) -> None:
-        self.made_nullable.append((table.name, tuple(columns)))
-
-    def sync(
-        self, step: SyncStep, source: ResolvedConnection, warehouse: ResolvedConnection
-    ) -> SyncResult:
-        if self.sync_error is not None:
-            raise self.sync_error
-        facts = {
-            "customers": LoadFacts(0, 20, 0, 0, source_rows=20),
-            "orders": LoadFacts(98, 100, 0, 0, cursor_max_before=1, cursor_max_after=2),
-        }
-        return SyncResult({"customers": 20, "orders": 2}, facts)
+RUN_LOADS = {
+    "customers": LoadFacts(0, 20, 0, 0, source_rows=20),
+    "orders": LoadFacts(98, 100, 0, 0, cursor_max_before=1, cursor_max_after=2),
+}
 
 
 @dataclass
@@ -189,9 +140,9 @@ def project(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def sync(monkeypatch):
-    fake = FakeSync()
-    monkeypatch.setattr(run_command, "build_sync", lambda *_: fake)
+def sync(warehouses):
+    fake = RecordingSync(load_facts=dict(RUN_LOADS), rows_loaded={"customers": 20, "orders": 2})
+    warehouses.pieces.sync = fake
     return fake
 
 
@@ -223,16 +174,15 @@ class InMemorySnapshotStore:
 
 
 @pytest.fixture(autouse=True)
-def snapshot_store(monkeypatch):
+def snapshot_store(warehouses):
     store = InMemorySnapshotStore()
-    monkeypatch.setattr(run_command, "build_snapshot_store", lambda *_: store)
+    warehouses.pieces.snapshots = store
     return store
 
 
 @dataclass
 class InMemoryFingerprintStore:
     saved: dict[str, dict[str, str]] = field(default_factory=dict)
-    built_for: list[tuple[str, str, ResolvedWarehouse]] = field(default_factory=list)
 
     def load(self, pipeline: str) -> Mapping[str, str]:
         return dict(self.saved.get(pipeline, {}))
@@ -246,23 +196,15 @@ class InMemoryFingerprintStore:
 
 
 @pytest.fixture(autouse=True)
-def fingerprint_store(monkeypatch):
+def fingerprint_store(warehouses):
     store = InMemoryFingerprintStore()
-
-    def build(
-        project_dir: Path, environment: str, kind: str, warehouse: ResolvedWarehouse
-    ) -> InMemoryFingerprintStore:
-        store.built_for.append((environment, kind, warehouse))
-        return store
-
-    monkeypatch.setattr(run_command, "build_fingerprint_store", build)
+    warehouses.pieces.fingerprints = store
     return store
 
 
 @dataclass
 class InMemoryLoadHistory:
     records: list[LoadRecord] = field(default_factory=list)
-    built_for: list[tuple[str, str, ResolvedWarehouse]] = field(default_factory=list)
     error: Exception | None = None
     locks: object | None = None
     baseline_reads: list[tuple[str, list[int]]] = field(default_factory=list)
@@ -290,22 +232,14 @@ class InMemoryLoadHistory:
 
 
 @pytest.fixture(autouse=True)
-def load_history(monkeypatch):
+def load_history(warehouses):
     store = InMemoryLoadHistory()
-
-    def build(
-        project_dir: Path, environment: str, kind: str, warehouse: ResolvedWarehouse
-    ) -> InMemoryLoadHistory:
-        store.mark("build load history")
-        store.built_for.append((environment, kind, warehouse))
-        return store
-
-    monkeypatch.setattr(run_command, "build_load_history_store", build)
+    warehouses.pieces.load_history = warehouses.pieces.load_baseline = store
     return store
 
 
 @pytest.fixture(autouse=True)
-def lock(locks):
+def lock(locks, warehouses):
     return locks
 
 
@@ -316,25 +250,19 @@ def orchestrator(monkeypatch):
     return fake
 
 
-@dataclass
-class FakeTransform:
-    tests: tuple[DbtTestFacts, ...] = ()
-    warehouses: list[ResolvedConnection] = field(default_factory=list)
-
-    def run(self, step: TransformStep, warehouse: ResolvedConnection) -> TransformResult:
-        self.warehouses.append(warehouse)
-        return TransformResult(tests=self.tests, crashed=False, failed_models=())
-
-
 def dbt_test(name: str, table: str, status: DbtTestStatus, failures: int) -> DbtTestFacts:
     return DbtTestFacts(f"test.shop.{name}.0", name, table, status, failures)
 
 
+def passing_transform(*tests: DbtTestFacts) -> TransformResult:
+    return TransformResult(tests=tests, crashed=False, failed_models=())
+
+
 @pytest.fixture
-def transform(project, monkeypatch):
+def transform(project, warehouses):
     (project / "pipelines" / "shop_sync.yaml").write_text(PIPELINE + TRANSFORM_STEP)
     fake = FakeTransform()
-    monkeypatch.setattr(run_command, "build_transform", lambda project_dir, kind, **_: fake)
+    warehouses.pieces.transform = fake
     return fake
 
 
@@ -363,7 +291,7 @@ def test_success_prints_steps_rows_and_checks(project):
 
 @pytest.mark.usefixtures("orchestrator")
 def test_missing_source_table_fails_its_check_and_names_the_table(project, sync):
-    sync.missing_tables.add("customers")
+    sync.source_facts["customers"] = SourceFacts(False, frozenset())
 
     result = invoke(project)
 
@@ -375,7 +303,7 @@ def test_missing_source_table_fails_its_check_and_names_the_table(project, sync)
 
 @pytest.mark.usefixtures("sync", "orchestrator")
 def test_dbt_checks_print_in_the_sync_check_line_format(project, transform):
-    transform.tests = (
+    transform.result = passing_transform(
         dbt_test("unique_customers_id", "customers", DbtTestStatus.PASS, 0),
         dbt_test("relationships_orders_customer_id", "orders", DbtTestStatus.FAIL, 1),
     )
@@ -393,12 +321,14 @@ def test_dbt_checks_print_in_the_sync_check_line_format(project, transform):
     assert "orders: dbt test relationships_orders_customer_id failed — 1 failing rows" in (
         result.output
     )
-    assert [w.password for w in transform.warehouses] == [SENTINEL]
+    assert [w.password for _, w in transform.calls] == [SENTINEL]
 
 
 @pytest.mark.usefixtures("sync", "orchestrator")
 def test_passing_transform_step_follows_the_sync_step(project, transform):
-    transform.tests = (dbt_test("not_null_customers_id", "customers", DbtTestStatus.PASS, 0),)
+    transform.result = passing_transform(
+        dbt_test("not_null_customers_id", "customers", DbtTestStatus.PASS, 0)
+    )
 
     result = invoke(project)
 
@@ -412,7 +342,7 @@ def test_passing_transform_step_follows_the_sync_step(project, transform):
 
 @pytest.mark.usefixtures("orchestrator")
 def test_sync_failure_is_reported_without_the_secret(project, sync):
-    sync.sync_error = RuntimeError(f"connection refused for password {SENTINEL}")
+    sync.fail_sync_of["sync_shop"] = RuntimeError(f"connection refused for password {SENTINEL}")
 
     result = invoke(project)
 
@@ -540,10 +470,10 @@ def test_adops_run_goes_through_run_in_environment_with_the_built_orchestrator(
         changed: bool,
         telemetry: object,
         rewind: object,
-        assistant_run: bool,
+        opener: Opener,
         segment: Segment,
     ) -> RunResult:
-        calls.append((*args, lock_timeout, changed, telemetry, rewind, assistant_run, segment))
+        calls.append((*args, lock_timeout, changed, telemetry, rewind, opener, segment))
         return RunResult("shop_sync", "dev", ())
 
     monkeypatch.setattr(run_command, "run_in_environment", capture)
@@ -559,31 +489,10 @@ def test_adops_run_goes_through_run_in_environment_with_the_built_orchestrator(
             False,
             None,
             None,
-            False,
+            Opener.PERSON,
             Segment.WHOLE,
         )
     ]
-
-
-def test_run_passes_the_project_snapshot_store_to_the_pipeline(project, monkeypatch):
-    sentinel = InMemorySnapshotStore()
-    built_for: list[Path] = []
-    received: list[object] = []
-
-    def build(project_dir: Path, environment: str, kind: str) -> InMemorySnapshotStore:
-        built_for.append(project_dir)
-        return sentinel
-
-    def capture(*args: object, **kwargs: object) -> RunResult:
-        received.append(args[5])
-        return RunResult("shop_sync", "dev", ())
-
-    monkeypatch.setattr(run_command, "build_snapshot_store", build)
-    monkeypatch.setattr(run_command, "run_pipeline", capture)
-
-    assert invoke(project).exit_code == 0
-    assert received == [sentinel] and received[0] is sentinel
-    assert built_for == [project.resolve()]
 
 
 @pytest.mark.usefixtures("sync", "orchestrator", "snapshot_store")
@@ -602,49 +511,6 @@ def test_run_passes_the_built_clock_to_the_pipeline(project, monkeypatch):
     assert received == [clock] and received[0] is clock
 
 
-@pytest.mark.usefixtures("sync", "orchestrator", "snapshot_store")
-def test_run_passes_the_transform_built_for_the_project_to_the_pipeline(project, monkeypatch):
-    built: list[FakeTransform] = []
-    built_for: list[Path] = []
-    received: list[object] = []
-
-    def build(project_dir: Path, kind: str, **_: object) -> FakeTransform:
-        built_for.append(project_dir)
-        built.append(FakeTransform())
-        return built[-1]
-
-    def capture(*args: object, **kwargs: object) -> RunResult:
-        received.append(args[8])
-        return RunResult("shop_sync", "dev", ())
-
-    monkeypatch.setattr(run_command, "build_transform", build)
-    monkeypatch.setattr(run_command, "run_pipeline", capture)
-
-    assert invoke(project).exit_code == 0
-    assert received == built and received[0] is built[0]
-    assert built_for == [project.resolve()]
-
-
-def test_run_passes_the_reverse_sync_built_for_the_project_to_the_pipeline(project, monkeypatch):
-    built: list[FakeReverseSync] = []
-    received: list[object] = []
-
-    def build(project_dir: Path, environment: str, kind: str) -> FakeReverseSync:
-        assert (project_dir, environment, kind) == (project.resolve(), "dev", "postgres")
-        built.append(FakeReverseSync())
-        return built[-1]
-
-    def capture(*args: object, **kwargs: object) -> RunResult:
-        received.append(args[9])
-        return RunResult("shop_sync", "dev", ())
-
-    monkeypatch.setattr(run_command, "build_reverse_sync", build)
-    monkeypatch.setattr(run_command, "run_pipeline", capture)
-
-    assert invoke(project).exit_code == 0
-    assert len(built) == 1 and received[0] is built[0]
-
-
 def test_first_run_records_a_snapshot_for_every_table(project, sync, orchestrator, snapshot_store):
     assert invoke(project).exit_code == 0
 
@@ -654,54 +520,16 @@ def test_first_run_records_a_snapshot_for_every_table(project, sync, orchestrato
     }
 
 
-def test_real_adapters_are_built_for_the_project(tmp_path, monkeypatch):
-    monkeypatch.undo()
-    sync = run_command.build_sync(tmp_path, "shop_sync", "stage", "postgres")
+def test_the_plain_factories_build_the_real_adapters(tmp_path):
     orchestrator = run_command.build_orchestrator(tmp_path)
-    store = run_command.build_snapshot_store(tmp_path, "stage", "postgres")
     clock = run_command.build_clock()
-    transform = run_command.build_transform(tmp_path, "postgres")
-    reverse_sync = run_command.build_reverse_sync(tmp_path, "stage", "postgres")
 
-    assert isinstance(reverse_sync, PostgresReverseSync)
-    assert vars(reverse_sync) == {
-        "_project_dir": tmp_path,
-        "_pipelines_dir": tmp_path / ".adops" / "dlt" / "stage",
-        "_warehouse_kind": "postgres",
-        "_analytics_schema": "analytics",
-        "_result_rows": {},
-    }
-    assert isinstance(transform, LockedTransform)
-    assert isinstance(transform, Transform)
-    assert transform.timeout == DEFAULT_LOCK_TIMEOUT
-    assert isinstance(transform.transform, DbtTransform)
-    assert transform.transform.project_root == tmp_path
-    assert transform.transform.render_profile is render_postgres_profile
-    assert isinstance(sync, DltSync)
-    assert isinstance(sync, Sync)
     assert isinstance(orchestrator, DagsterOrchestrator)
     assert orchestrator.release == tmp_path
     assert isinstance(orchestrator, Orchestrator)
-    assert isinstance(store, WarehouseSnapshotStore)
-    assert isinstance(store, SchemaSnapshotStore)
     assert isinstance(clock, SystemClock)
     assert isinstance(clock, Clock)
-    assert vars(store) == {
-        "_project": tmp_path,
-        "_environment": "stage",
-        "_warehouse_kind": "postgres",
-        "_layout": SchemaLayout.default(),
-        "_read_only": False,
-    }
-    assert vars(sync) == {
-        "_project_dir": tmp_path,
-        "_layout": SchemaLayout.default(),
-        "_pipelines_dir": tmp_path / ".adops" / "dlt" / "stage",
-        "_pipeline": "shop_sync",
-        "_source_kind": None,
-        "_warehouse_kind": "postgres",
-        "_rewind": None,
-    }
+    assert run_command.build_project_files(tmp_path) == ProjectTree(tmp_path)
 
 
 TWO_KINDS_SETTINGS = """
@@ -720,58 +548,17 @@ environments:
 """
 
 
-@pytest.mark.usefixtures("orchestrator")
-@pytest.mark.parametrize(("env", "kind"), [("dev", "postgres"), ("ci", "duckdb")])
-def test_every_adapter_is_built_for_the_chosen_environments_kind(
-    project, sync, snapshot_store, monkeypatch, env, kind
-):
+@pytest.mark.usefixtures("orchestrator", "sync")
+@pytest.mark.parametrize("env", ["dev", "ci"])
+def test_every_piece_comes_from_the_chosen_environments_warehouse(project, warehouses, env):
     (project / "adops.yaml").write_text(TWO_KINDS_SETTINGS)
-    built: list[tuple[str, ...]] = []
-
-    def build_sync(project_dir: Path, pipeline: str, environment: str, kind: str) -> FakeSync:
-        built.append(("sync", environment, kind))
-        return sync
-
-    def build_store(project_dir: Path, environment: str, kind: str) -> InMemorySnapshotStore:
-        built.append(("store", environment, kind))
-        return snapshot_store
-
-    def build_transform(project_dir: Path, kind: str, **_: object) -> FakeTransform:
-        built.append(("transform", kind))
-        return FakeTransform()
-
-    def build_reverse_sync(project_dir: Path, environment: str, kind: str) -> FakeReverseSync:
-        built.append(("reverse_sync", environment, kind))
-        return FakeReverseSync()
-
-    monkeypatch.setattr(run_command, "build_sync", build_sync)
-    monkeypatch.setattr(run_command, "build_snapshot_store", build_store)
-    monkeypatch.setattr(run_command, "build_transform", build_transform)
-    monkeypatch.setattr(run_command, "build_reverse_sync", build_reverse_sync)
 
     result = invoke(project, "--env", env)
 
     assert result.exit_code == 0, result.output
-    assert built == [
-        ("sync", env, kind),
-        ("store", env, kind),
-        ("transform", kind),
-        ("reverse_sync", env, kind),
-    ]
-
-
-def test_real_adapters_are_built_for_a_duckdb_warehouse(tmp_path):
-    sync = run_command.build_sync(tmp_path, "shop_sync", "dev", "duckdb")
-    store = REAL_BUILD_SNAPSHOT_STORE(tmp_path, "dev", "duckdb")
-    transform = run_command.build_transform(tmp_path, "duckdb")
-    reverse_sync = run_command.build_reverse_sync(tmp_path, "dev", "duckdb")
-
-    assert isinstance(reverse_sync, PostgresReverseSync)
-    assert vars(reverse_sync)["_warehouse_kind"] == "duckdb"
-    assert vars(sync)["_warehouse_kind"] == "duckdb"
-    assert vars(store)["_warehouse_kind"] == "duckdb"
-    assert isinstance(transform, DbtTransform)
-    assert transform.render_profile is render_duckdb_profile
+    assert warehouses.calls == [(env, None, Opener.PERSON)]
+    assert warehouses.pieces.sync_calls == [("shop_sync", None)]
+    assert warehouses.pieces.first_changed == [None, None]
 
 
 DUCKDB_SETTINGS = """
@@ -793,6 +580,52 @@ steps:
 """
 
 
+SyncMaker = Callable[[RunWarehouse, str, SyncRewind | None], Sync]
+
+
+@dataclass(frozen=True)
+class RealRun:
+    """A real run opening whose Sync comes from `make_sync`."""
+
+    opened: RunWarehouse
+    make_sync: SyncMaker
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self.opened, name)
+
+    def sync(self, pipeline_file: str, rewind: SyncRewind | None = None) -> Sync:
+        return self.make_sync(self.opened, pipeline_file, rewind)
+
+
+@dataclass(frozen=True)
+class RealWarehouse:
+    """The real Environment Warehouse, with every run's Sync from `make_sync`."""
+
+    opening: EnvironmentWarehouse
+    make_sync: SyncMaker
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self.opening, name)
+
+    @contextmanager
+    def for_run(
+        self, pipeline: Pipeline, lock_timeout: float = DEFAULT_LOCK_TIMEOUT
+    ) -> Iterator[RealRun]:
+        with self.opening.for_run(pipeline, lock_timeout) as opened:
+            yield RealRun(opened, self.make_sync)
+
+
+def open_real_warehouses(monkeypatch, make_sync: SyncMaker) -> None:
+    def build(*args: object, **kwargs: object) -> RealWarehouse:
+        return RealWarehouse(REAL_BUILD_ENVIRONMENT_WAREHOUSE(*args, **kwargs), make_sync)
+
+    monkeypatch.setattr(run_command, "build_environment_warehouse", build)
+
+
+def warehouse_kind_of(opened: RunWarehouse) -> str:
+    return "duckdb" if isinstance(opened.warehouse, ResolvedDuckDb) else "postgres"
+
+
 @pytest.fixture
 def duckdb_project(project, monkeypatch):
     """A Project whose Source is a SQLite file and whose dev Warehouse is a DuckDB file."""
@@ -803,18 +636,18 @@ def duckdb_project(project, monkeypatch):
     (project / "pipelines" / "shop_sync.yaml").write_text(CUSTOMERS_PIPELINE)
     kinds: list[str] = []
 
-    def sqlite_source_sync(project_dir: Path, pipeline: str, environment: str, kind: str):
-        kinds.append(kind)
+    def sqlite_source_sync(opened: RunWarehouse, pipeline: str, rewind: SyncRewind | None):
+        kinds.append(warehouse_kind_of(opened))
         return DltSync(
-            project_dir,
+            project,
             pipeline,
-            environment=environment,
+            environment=opened.environment,
             source_kind="sqlite",
-            warehouse_kind=kind,
+            warehouse_kind=warehouse_kind_of(opened),
+            rewind=None if rewind is None else CursorRewind(rewind.table, rewind.start),
         )
 
-    monkeypatch.setattr(run_command, "build_sync", sqlite_source_sync)
-    monkeypatch.setattr(run_command, "build_snapshot_store", REAL_BUILD_SNAPSHOT_STORE)
+    open_real_warehouses(monkeypatch, sqlite_source_sync)
 
     def use_warehouse_path(path: str) -> list[str]:
         (project / "adops.yaml").write_text(DUCKDB_SETTINGS.format(path=path, source=source))
@@ -1088,38 +921,17 @@ TARGET_ROWS: tuple[Row, ...] = (
 )
 
 
-@dataclass
-class FakeReverseSync:
-    result_rows: tuple[Row, ...] = RESULT_ROWS
-    target_rows: tuple[Row, ...] = TARGET_ROWS
-    null_keys: int = 0
-    targets: list[ResolvedConnection] = field(default_factory=list)
-    applied: list[Diff] = field(default_factory=list)
-
-    def read(
-        self, step: ReverseSyncStep, warehouse: ResolvedWarehouse, target: ResolvedConnection
-    ) -> ReverseSyncRead:
-        self.targets.append(target)
-        return ReverseSyncRead(
-            result_rows=self.result_rows,
-            target_rows=self.target_rows,
-            target_table_exists=True,
-            missing_target_columns=(),
-            duplicate_keys=0,
-            null_keys=self.null_keys,
-        )
-
-    def apply(self, step: ReverseSyncStep, target: ResolvedConnection, diff: Diff) -> None:
-        self.applied.append(diff)
+def sentinel_reverse_sync(null_keys: int = 0) -> FakeReverseSync:
+    return FakeReverseSync(result_rows=RESULT_ROWS, target_rows=TARGET_ROWS, null_keys=null_keys)
 
 
 @pytest.fixture
-def reverse_sync(project, monkeypatch):
+def reverse_sync(project, monkeypatch, warehouses):
     (project / "adops.yaml").write_text(REVERSE_SETTINGS)
     (project / "pipelines" / "shop_sync.yaml").write_text(reverse_pipeline())
     monkeypatch.setenv("ADOPS_TEST_CRM_PASSWORD", TARGET_SENTINEL)
-    fake = FakeReverseSync()
-    monkeypatch.setattr(run_command, "build_reverse_sync", lambda *_: fake)
+    fake = sentinel_reverse_sync()
+    warehouses.pieces.reverse_sync = fake
     return fake
 
 
@@ -1146,7 +958,7 @@ def test_dev_prints_a_preview_with_kept_rows_and_writes_nothing(project, reverse
     ]
     assert not any("wrote" in line or "would delete" in line for line in lines)
     assert reverse_sync.applied == []
-    assert reverse_sync.targets[0].password == TARGET_SENTINEL
+    assert reverse_sync.reads[0][2].password == TARGET_SENTINEL
 
 
 @pytest.mark.usefixtures("sync", "orchestrator")
@@ -1263,15 +1075,25 @@ sources:
 """
 
 
-@dataclass
+@dataclass(frozen=True)
 class BranchBuilds:
-    sync: list[tuple[str, str, SchemaLayout]] = field(default_factory=list)
-    store: list[tuple[str, str, SchemaLayout]] = field(default_factory=list)
-    transform: list[tuple[str, str, Mapping[str, str] | None]] = field(default_factory=list)
-    reverse_sync: list[tuple[str, str, str]] = field(default_factory=list)
-    transform_waits: list[dict[str, object]] = field(default_factory=list)
-    transforms: list[FakeTransform] = field(default_factory=list)
-    reverse_syncs: list[FakeReverseSync] = field(default_factory=list)
+    """What each run took from the Environment Warehouse it opened."""
+
+    warehouses: OpenedWarehouses
+    transform: FakeTransform
+    reverse_sync: FakeReverseSync
+
+    @property
+    def openings(self) -> list[tuple[str, str | None, Opener]]:
+        return self.warehouses.calls
+
+    @property
+    def syncs(self) -> list[tuple[str, SyncRewind | None]]:
+        return self.warehouses.pieces.sync_calls
+
+    @property
+    def first_changed(self) -> list[int | None]:
+        return self.warehouses.pieces.first_changed
 
 
 def stage_fingerprints(project: Path, pipeline_text: str) -> dict[str, str]:
@@ -1280,7 +1102,7 @@ def stage_fingerprints(project: Path, pipeline_text: str) -> dict[str, str]:
 
 
 @pytest.fixture
-def branch_project(project, sync, orchestrator, snapshot_store, fingerprint_store, monkeypatch):
+def branch_project(project, sync, orchestrator, warehouses, monkeypatch):
     (project / "adops.yaml").write_text(BRANCH_SETTINGS)
     (project / "pipelines" / "shop_sync.yaml").write_text(BRANCH_PIPELINE)
     (project / "dbt" / "models").mkdir(parents=True)
@@ -1288,54 +1110,9 @@ def branch_project(project, sync, orchestrator, snapshot_store, fingerprint_stor
     (project / "dbt" / "models" / "customer_stats.sql").write_text("select 1 as customer_id\n")
     monkeypatch.setenv("ADOPS_TEST_STAGE_PASSWORD", STAGE_SECRET)
     monkeypatch.setenv("ADOPS_TEST_CRM_PASSWORD", TARGET_SENTINEL)
-    builds = BranchBuilds()
-
-    def build_sync(
-        project_dir: Path,
-        pipeline: str,
-        environment: str,
-        kind: str,
-        *,
-        layout: SchemaLayout = DEFAULT_LAYOUT,
-    ) -> FakeSync:
-        builds.sync.append((environment, kind, layout))
-        return sync
-
-    def build_store(
-        project_dir: Path,
-        environment: str,
-        kind: str,
-        *,
-        layout: SchemaLayout = DEFAULT_LAYOUT,
-    ) -> InMemorySnapshotStore:
-        builds.store.append((environment, kind, layout))
-        return snapshot_store
-
-    def build_transform(
-        project_dir: Path,
-        kind: str,
-        *,
-        target_schema: str = "analytics",
-        raw_schemas: Mapping[str, str] | None = None,
-        **wait: object,
-    ) -> FakeTransform:
-        builds.transform.append((kind, target_schema, raw_schemas))
-        builds.transform_waits.append(wait)
-        builds.transforms.append(FakeTransform())
-        return builds.transforms[-1]
-
-    def build_reverse_sync(
-        project_dir: Path, environment: str, kind: str, *, analytics_schema: str = "analytics"
-    ) -> FakeReverseSync:
-        builds.reverse_sync.append((environment, kind, analytics_schema))
-        builds.reverse_syncs.append(FakeReverseSync())
-        return builds.reverse_syncs[-1]
-
-    monkeypatch.setattr(run_command, "build_sync", build_sync)
-    monkeypatch.setattr(run_command, "build_snapshot_store", build_store)
-    monkeypatch.setattr(run_command, "build_transform", build_transform)
-    monkeypatch.setattr(run_command, "build_reverse_sync", build_reverse_sync)
-    return builds
+    warehouses.pieces.transform = FakeTransform()
+    warehouses.pieces.reverse_sync = sentinel_reverse_sync()
+    return BranchBuilds(warehouses, warehouses.pieces.transform, warehouses.pieces.reverse_sync)
 
 
 def assert_no_secret(result):
@@ -1358,20 +1135,13 @@ def test_branch_with_a_changed_transform_rebuilds_from_it_reading_stage_raw(
 
     assert result.exit_code == 0, result.output
     assert_no_secret(result)
-    branch = SchemaLayout.for_branch("br_feat")
-    assert branch_project.sync == [("br_feat", "postgres", branch)]
-    assert branch_project.store == [("br_feat", "postgres", branch)]
-    assert branch_project.transform == [("postgres", "br_feat__analytics", {"shop": "raw_shop"})]
-    assert branch_project.reverse_sync == [("br_feat", "postgres", "br_feat__analytics")]
-    [(store_env, store_kind, store_warehouse)] = fingerprint_store.built_for
-    assert (store_env, store_kind) == ("stage", "postgres")
-    assert isinstance(store_warehouse, ResolvedConnection)
-    assert (store_warehouse.host, store_warehouse.port) == ("stage-warehouse", 5434)
-    [transform] = branch_project.transforms
-    [warehouse] = transform.warehouses
+    assert branch_project.openings == [("br_feat", "feat", Opener.PERSON)]
+    assert branch_project.syncs == [("shop_sync", None)]
+    assert branch_project.first_changed == [1, 1]
+    [(_, warehouse)] = branch_project.transform.calls
     assert isinstance(warehouse, ResolvedConnection)
     assert (warehouse.host, warehouse.port) == ("stage-warehouse", 5434)
-    assert branch_project.reverse_syncs[0].applied == []
+    assert branch_project.reverse_sync.applied == []
     lines = result.output.splitlines()
     assert lines[0] == "step sync_shop: deferred to stage"
     assert lines[1] == "step transform_shop: passed"
@@ -1391,11 +1161,8 @@ def test_branch_with_a_changed_sync_reads_its_own_raw_schema_downstream(
 
     assert result.exit_code == 0, result.output
     assert_no_secret(result)
-    assert branch_project.sync == [("br_feat", "postgres", SchemaLayout.for_branch("br_feat"))]
-    assert branch_project.transform == [
-        ("postgres", "br_feat__analytics", {"shop": "br_feat__raw_shop"})
-    ]
-    assert branch_project.reverse_sync == [("br_feat", "postgres", "br_feat__analytics")]
+    assert branch_project.syncs == [("shop_sync", None)]
+    assert branch_project.first_changed == [0, 0]
     assert result.output.splitlines()[0] == (
         "step sync_shop: passed — customers 20 rows, orders 2 rows"
     )
@@ -1411,8 +1178,7 @@ def test_branch_with_only_the_reverse_sync_changed_reads_stage_analytics(
     result = invoke(project, "--branch", "feat")
 
     assert result.exit_code == 0, result.output
-    assert branch_project.transform == []
-    assert branch_project.reverse_sync == [("br_feat", "postgres", "analytics")]
+    assert branch_project.first_changed == [2, 2]
 
 
 def test_branch_matching_stage_defers_every_step_and_exits_zero(
@@ -1432,7 +1198,7 @@ def test_branch_matching_stage_defers_every_step_and_exits_zero(
         "Pipeline shop_sync passed in Environment br_feature_feat.",
     ]
     assert orchestrator.environ == []
-    assert branch_project.transform == [] and branch_project.reverse_sync == []
+    assert branch_project.first_changed == [None, None]
 
 
 def test_branch_before_any_stage_run_rebuilds_every_step(
@@ -1450,7 +1216,7 @@ def test_branch_before_any_stage_run_rebuilds_every_step(
     ]
     assert lines[-1] == "Pipeline shop_sync passed in Environment br_feat."
     assert "deferred to stage" not in result.output
-    assert branch_project.sync == [("br_feat", "postgres", SchemaLayout.for_branch("br_feat"))]
+    assert branch_project.syncs == [("shop_sync", None)]
     assert fingerprint_store.saved == {}
     assert the_run_log(project, "br_feat") == result.output
 
@@ -1490,7 +1256,7 @@ def test_branch_unexpected_error_prints_only_its_type(
     def explode(*args: object, **kwargs: object) -> FakeTransform:
         raise RuntimeError(f"cannot reach postgres://w:{STAGE_SECRET}@stage-warehouse")
 
-    monkeypatch.setattr(run_command, "build_transform", explode)
+    monkeypatch.setattr(FakeRunHandle, "transform", explode)
 
     result = invoke(project, "--branch", "feat")
 
@@ -1506,91 +1272,30 @@ def test_branch_cannot_be_combined_with_env(project, branch_project, env):
     assert result.exit_code == 2
     assert "--branch" in result.output and "--env" in result.output
     assert_no_secret(result)
-    assert branch_project.sync == []
+    assert branch_project.syncs == []
 
 
-def test_stage_run_saves_fingerprints_in_step_order(project, branch_project, fingerprint_store):
+def test_stage_run_saves_fingerprints_in_step_order(
+    project, branch_project, fingerprint_store, lock
+):
     result = invoke(project, "--env", "stage")
 
     assert result.exit_code == 0, result.output
-    [(environment, kind, warehouse)] = fingerprint_store.built_for
-    assert (environment, kind) == ("stage", "postgres")
+    assert branch_project.openings == [("stage", None, Opener.PERSON)]
+    [warehouse] = lock.warehouses
     assert isinstance(warehouse, ResolvedConnection) and warehouse.host == "stage-warehouse"
     assert list(fingerprint_store.saved["shop_sync"].items()) == list(
         stage_fingerprints(project, BRANCH_PIPELINE).items()
     )
-    assert branch_project.sync == [("stage", "postgres", SchemaLayout.default())]
+    assert branch_project.syncs == [("shop_sync", None)]
 
 
-def test_dev_run_builds_a_fingerprint_store_but_saves_nothing(
-    project, branch_project, fingerprint_store
-):
+def test_dev_run_saves_no_fingerprints(project, branch_project, fingerprint_store):
     result = invoke(project)
 
     assert result.exit_code == 0, result.output
-    assert [(env, kind) for env, kind, _ in fingerprint_store.built_for] == [("dev", "duckdb")]
+    assert branch_project.openings == [("dev", None, Opener.PERSON)]
     assert fingerprint_store.saved == {}
-
-
-@pytest.mark.usefixtures("sync", "orchestrator", "snapshot_store")
-def test_run_passes_fingerprinting_for_the_project_to_the_pipeline(
-    project, fingerprint_store, monkeypatch
-):
-    received: list[object] = []
-
-    def capture(*args: object, **kwargs: object) -> RunResult:
-        received.append(args[10])
-        return RunResult("shop_sync", "dev", ())
-
-    monkeypatch.setattr(run_command, "run_pipeline", capture)
-
-    assert invoke(project).exit_code == 0
-    [fingerprinting] = received
-    assert isinstance(fingerprinting, StepFingerprinting)
-    assert fingerprinting.store is fingerprint_store
-    assert fingerprinting.files == ProjectTree(project.resolve())
-
-
-def test_real_adapters_take_branch_schemas(tmp_path, monkeypatch):
-    monkeypatch.undo()
-    layout = SchemaLayout.for_branch("br_feat")
-    warehouse = ResolvedDuckDb("w.duckdb")
-
-    sync = run_command.build_sync(tmp_path, "shop_sync", "br_feat", "duckdb", layout=layout)
-    store = REAL_BUILD_SNAPSHOT_STORE(tmp_path, "br_feat", "duckdb", layout=layout)
-    transform = run_command.build_transform(
-        tmp_path, "duckdb", target_schema=layout.analytics, raw_schemas={"shop": "raw_shop"}
-    )
-    reverse_sync = run_command.build_reverse_sync(
-        tmp_path, "br_feat", "duckdb", analytics_schema=layout.analytics
-    )
-    fingerprints = REAL_BUILD_FINGERPRINT_STORE(tmp_path, "stage", "duckdb", warehouse)
-
-    assert vars(sync)["_pipelines_dir"] == tmp_path / ".adops" / "dlt" / "br_feat"
-    assert vars(sync)["_layout"] == layout
-    assert vars(store)["_layout"] == layout
-    assert isinstance(transform, DbtTransform)
-    assert (transform.target_schema, transform.raw_schemas) == (
-        "br_feat__analytics",
-        {"shop": "raw_shop"},
-    )
-    assert vars(reverse_sync)["_analytics_schema"] == "br_feat__analytics"
-    assert isinstance(fingerprints, WarehouseFingerprintStore)
-    assert vars(fingerprints)["_warehouse"] == warehouse
-    assert vars(fingerprints)["_environment"] == "stage"
-    assert run_command.build_project_files(tmp_path) == ProjectTree(tmp_path)
-
-
-def test_step_reverse_syncs_apply_with_the_steps_own_engine():
-    engine = FakeReverseSync()
-    step = load_pipeline(BRANCH_PIPELINE).steps[2]
-    assert isinstance(step, ReverseSyncStep)
-    diff = Diff("customer_id", inserts=(), updates=(), deletes=(), kept=(), delete_missing=False)
-    target = ResolvedConnection("crm.internal", 5440, "crm", "crm_writer", "unused")
-
-    run_command.StepReverseSyncs({"push_stats": engine}).apply(step, target, diff)
-
-    assert engine.applied == [diff]
 
 
 ALL_PIPELINES = ("c_pipe", "a_pipe", "b_pipe")
@@ -1996,7 +1701,7 @@ def test_run_all_takes_one_lock_per_pipeline_under_its_own_name(project, lock):
         pipeline = PIPELINE.replace("name: shop_sync", f"name: {name}")
         (project / "pipelines" / f"{name}.yaml").write_text(pipeline)
     (project / "pipelines" / "shop_sync.yaml").write_text(SHOP_SYNC)
-    # FakeSync knows only customers and orders; the cycle needs only two distinct Pipelines.
+    # The cycle needs only two distinct Pipelines.
     (project / "pipelines" / "events_sync.yaml").write_text(
         SHOP_SYNC.replace("name: shop_sync", "name: events_sync")
     )
@@ -2042,7 +1747,7 @@ def test_a_failing_branch_run_still_releases_the_lock(
         lock.mark("work")
         raise RuntimeError(STAGE_SECRET)
 
-    monkeypatch.setattr(run_command, "build_transform", explode)
+    monkeypatch.setattr(FakeRunHandle, "transform", explode)
 
     assert_clean_failure(invoke(project, "--branch", "feat"))
     assert lock.events == [("enter", "stage"), ("work",), ("exit", "stage")]
@@ -2117,26 +1822,7 @@ def test_an_unreachable_stage_warehouse_fails_a_branch_run_retryably(project, br
     assert result.retryable
 
 
-def test_the_real_warehouse_lock_is_built(tmp_path):
-    held = REAL_BUILD_WAREHOUSE_LOCK(ResolvedDuckDb("stage.duckdb"), tmp_path, "stage")
 
-    with held:
-        assert (tmp_path / "stage.duckdb.lock").is_file()
-
-
-@pytest.mark.parametrize("pipeline", [(), ("shop_sync",)])
-def test_the_real_warehouse_lock_gets_the_pipeline(tmp_path, monkeypatch, pipeline):
-    calls = []
-    monkeypatch.setattr(
-        run_command, "warehouse_lock", lambda *args, **kwargs: calls.append((args, kwargs))
-    )
-    warehouse = ResolvedDuckDb("stage.duckdb")
-
-    REAL_BUILD_WAREHOUSE_LOCK(warehouse, tmp_path, "stage", 5, *pipeline)
-
-    assert calls == [
-        ((warehouse, tmp_path, "stage", 5), {"pipeline": pipeline[0] if pipeline else None})
-    ]
 
 
 def run_log_texts(project: Path, environment: str = "dev") -> list[str]:
@@ -2163,7 +1849,7 @@ def test_a_successful_run_logs_exactly_what_the_cli_printed(project):
 
 @pytest.mark.usefixtures("orchestrator")
 def test_a_failed_step_logs_exactly_what_the_cli_printed(project, sync):
-    sync.sync_error = RuntimeError(f"connection refused for password {SENTINEL}")
+    sync.fail_sync_of["sync_shop"] = RuntimeError(f"connection refused for password {SENTINEL}")
 
     result = invoke(project)
 
@@ -2560,9 +2246,9 @@ def test_branch_records_are_loaded_inside_stages_warehouse_lock(
 
 
 def test_stage_applies_a_covering_record_once(project, branch_project, sync, snapshot_store):
-    sync.column_types = {"orders": ORDERS_BEFORE}
+    sync.source_facts["orders"] = facts_with_types(ORDERS_BEFORE)
     assert invoke(project, "--env", "stage").exit_code == 0
-    sync.column_types = {"orders": ORDERS_AFTER}
+    sync.source_facts["orders"] = facts_with_types(ORDERS_AFTER)
 
     halted = invoke(project, "--env", "stage")
 
@@ -2575,7 +2261,7 @@ def test_stage_applies_a_covering_record_once(project, branch_project, sync, sna
 
     assert applied.exit_code == 0, applied.output
     assert "  Applied accepted-change record r1 in stage" in applied.output.splitlines()
-    assert sync.made_nullable == [("orders", ("customer_id",))]
+    assert sync.nullable == [("sync_shop", "orders", ("customer_id",))]
     assert snapshot_store.applied == {"r1"}
 
     again = invoke(project, "--env", "stage")
@@ -2589,9 +2275,9 @@ def test_a_halted_branch_passes_once_a_covering_record_is_added(
 ):
     edited = BRANCH_PIPELINE.replace("mode: full_refresh", "mode: incremental\n        cursor: x")
     stage_ran(project, fingerprint_store, edited)
-    sync.column_types = {"orders": ORDERS_BEFORE}
+    sync.source_facts["orders"] = facts_with_types(ORDERS_BEFORE)
     assert invoke(project, "--branch", "feat").exit_code == 0
-    sync.column_types = {"orders": ORDERS_AFTER}
+    sync.source_facts["orders"] = facts_with_types(ORDERS_AFTER)
 
     halted = invoke(project, "--branch", "feat")
 
@@ -2628,7 +2314,6 @@ class InMemoryDeployStateStore:
     marker: str | None = None
     seen: dict[str, set[str]] = field(default_factory=dict)
     markers_saved: list[str] = field(default_factory=list)
-    built_for: list[tuple[str, str, ResolvedWarehouse]] = field(default_factory=list)
     load_error: Exception | None = None
     save_error: Exception | None = None
 
@@ -2651,16 +2336,9 @@ class InMemoryDeployStateStore:
 
 
 @pytest.fixture
-def deploy_store(lock, monkeypatch):
+def deploy_store(lock, warehouses):
     store = InMemoryDeployStateStore(lock)
-
-    def build(
-        project_dir: Path, environment: str, kind: str, warehouse: ResolvedWarehouse
-    ) -> InMemoryDeployStateStore:
-        store.built_for.append((environment, kind, warehouse))
-        return store
-
-    monkeypatch.setattr(run_command, "build_deploy_state_store", build)
+    warehouses.pieces.deploy_state = store
     return store
 
 
@@ -2773,7 +2451,8 @@ def test_run_all_without_changed_reruns_every_step_even_when_nothing_changed(
     assert result.exit_code == 0, result.output
     assert step_lines(result)[0].startswith("step sync_shop: passed")
     assert "unchanged" not in result.output
-    assert deploy_store.built_for == [] and deploy_store.markers_saved == []
+    assert ("load deploy state",) not in deploy_store.locks.events
+    assert deploy_store.markers_saved == []
 
 
 def test_run_project_without_changed_reruns_every_step(
@@ -2784,11 +2463,11 @@ def test_run_project_without_changed_reruns_every_step(
     result = run_command.run_project(deploy_project, "shop_sync", "prod")
 
     assert [step.status for step in result.steps] == [StepStatus.PASSED] * 3
-    assert deploy_store.built_for == []
+    assert ("load deploy state",) not in deploy_store.locks.events
 
 
 def test_an_unchanged_prod_deploy_reruns_nothing_and_logs_what_it_printed(
-    deploy_project, fingerprint_store, deploy_store, sync
+    deploy_project, fingerprint_store, deploy_store, sync, warehouses
 ):
     deployed(deploy_project, fingerprint_store, deploy_store, "prod")
 
@@ -2800,10 +2479,10 @@ def test_an_unchanged_prod_deploy_reruns_nothing_and_logs_what_it_printed(
     assert "deferred" not in result.output
     assert sync.sources == []
     assert the_run_log(deploy_project, "prod") == result.output
-    for environment, kind, warehouse in deploy_store.built_for:
-        assert (environment, kind) == ("prod", "postgres")
+    assert warehouses.calls == [("prod", None, Opener.PERSON)] * 2
+    for warehouse in deploy_store.locks.warehouses:
         assert isinstance(warehouse, ResolvedConnection) and warehouse.host == "prod-warehouse"
-    assert len(deploy_store.built_for) == 2
+    assert len(deploy_store.locks.warehouses) == 2
 
 
 def test_a_changed_model_reruns_from_its_transform_and_logs_what_it_printed(
@@ -2887,10 +2566,10 @@ def test_a_failed_deploy_saves_no_marker_so_the_next_one_reruns_in_full(
 ):
     deployed(deploy_project, fingerprint_store, deploy_store, "stage")
     deploy_store.marker = "marker-from-old-settings"
-    sync.sync_error = RuntimeError("boom")
+    sync.fail_sync_of["sync_shop"] = RuntimeError("boom")
 
     failed = invoke_changed(deploy_project, "--env", "stage")
-    sync.sync_error = None
+    sync.fail_sync_of.clear()
     next_deploy = invoke_changed(deploy_project, "--env", "stage")
 
     assert failed.exit_code == 1
@@ -2900,15 +2579,13 @@ def test_a_failed_deploy_saves_no_marker_so_the_next_one_reruns_in_full(
 
 
 def test_a_deploy_failing_at_push_stats_forgets_it_so_the_next_deploy_starts_there(
-    deploy_project, fingerprint_store, deploy_store, monkeypatch
+    deploy_project, fingerprint_store, deploy_store, warehouses
 ):
     deployed(deploy_project, fingerprint_store, deploy_store, "stage")
     deploy_store.seen = {"shop_sync": {"r0"}}
     edit_model(deploy_project)
     current = stage_fingerprints(deploy_project, DEPLOY_PIPELINE)
-    monkeypatch.setattr(
-        run_command, "build_reverse_sync", lambda *_, **__: FakeReverseSync(null_keys=1)
-    )
+    warehouses.pieces.reverse_sync = sentinel_reverse_sync(null_keys=1)
 
     failed = invoke_changed(deploy_project, "--env", "stage")
 
@@ -2920,7 +2597,7 @@ def test_a_deploy_failing_at_push_stats_forgets_it_so_the_next_deploy_starts_the
     assert deploy_store.marker == marker_for("stage") and deploy_store.markers_saved == []
     assert deploy_store.seen == {"shop_sync": {"r0"}}
 
-    monkeypatch.setattr(run_command, "build_reverse_sync", lambda *_, **__: FakeReverseSync())
+    warehouses.pieces.reverse_sync = sentinel_reverse_sync()
     next_deploy = invoke_changed(deploy_project, "--env", "stage")
 
     assert next_deploy.exit_code == 0, next_deploy.output
@@ -3008,8 +2685,10 @@ def test_every_pipeline_passing_saves_the_marker_once(
     assert result.exit_code == 0, result.output
     assert flags == [True, True, True]
     assert deploy_store.markers_saved == [marker_for("prod")]
-    [(environment, _, warehouse)] = deploy_store.built_for
-    assert environment == "prod" and warehouse.host == "prod-warehouse"
+    locks = deploy_store.locks
+    assert locks.events[-3:] == [("enter", "prod"), ("save marker",), ("exit", "prod")]
+    assert locks.warehouses[-1].host == "prod-warehouse"
+    assert (locks.pipelines[-1], locks.timeouts[-1]) == (None, DEFAULT_LOCK_TIMEOUT)
 
 
 def test_a_marker_save_failure_names_only_the_error_type(
@@ -3060,16 +2739,6 @@ def test_an_unreadable_deploy_state_fails_the_first_step_naming_only_the_error_t
     assert sync.sources == [] and deploy_store.markers_saved == []
 
 
-def test_the_deploy_state_store_lives_in_the_environments_warehouse(tmp_path):
-    warehouse = ResolvedDuckDb(path=tmp_path / "prod.duckdb")
-
-    store = REAL_BUILD_DEPLOY_STATE_STORE(tmp_path, "prod", "duckdb", warehouse)
-
-    assert isinstance(store, WarehouseDeployStateStore)
-    assert vars(store)["_environment"] == "prod"
-    assert vars(store)["_warehouse"] == warehouse
-
-
 LOAD_RECORD_PROBLEM = "load records could not be saved (WarehouseUnreachable)"
 
 
@@ -3083,7 +2752,6 @@ def test_a_stage_run_records_its_loads_in_the_stage_warehouse(
     result = invoke(project, "--env", "stage")
 
     assert result.exit_code == 0, result.output
-    assert load_history.built_for == [("stage", "postgres", STAGE_WAREHOUSE)]
     assert load_shapes(load_history) == [
         ("sync_shop", "customers", LOADED, 20),
         ("sync_shop", "orders", LOADED, 2),
@@ -3101,7 +2769,7 @@ def test_a_dev_load_records_nothing(project, branch_project, load_history):
     assert load_history.records == []
 
 
-def test_a_branch_run_never_builds_a_load_history_store(
+def test_a_branch_run_records_no_loads(
     project, branch_project, fingerprint_store, load_history
 ):
     stage_ran(project, fingerprint_store, BRANCH_PIPELINE)
@@ -3110,11 +2778,11 @@ def test_a_branch_run_never_builds_a_load_history_store(
     result = invoke(project, "--branch", "feat")
 
     assert result.exit_code == 0, result.output
-    assert load_history.built_for == [] and load_history.records == []
+    assert load_history.records == []
 
 
 @pytest.mark.usefixtures("sync")
-def test_load_records_are_built_and_written_inside_the_warehouse_lock(
+def test_load_records_are_written_inside_the_warehouse_lock(
     stage_project, lock, marking, load_history
 ):
     load_history.locks = lock
@@ -3124,7 +2792,6 @@ def test_load_records_are_built_and_written_inside_the_warehouse_lock(
     assert result.exit_code == 0, result.output
     assert lock.events == [
         ("enter", "stage"),
-        ("build load history",),
         ("work",),
         ("record loads",),
         ("exit", "stage"),
@@ -3150,7 +2817,7 @@ def test_a_load_history_failure_changes_no_step_and_logs_one_type_only_line(
 def test_a_load_history_failure_leaves_a_failed_run_failed(
     project, branch_project, sync, load_history
 ):
-    sync.sync_error = RuntimeError("down")
+    sync.fail_sync_of["sync_shop"] = RuntimeError("down")
     load_history.error = WarehouseUnreachable()
 
     result = invoke(project, "--env", "stage")
@@ -3186,7 +2853,6 @@ def test_a_stage_run_judges_volumes_against_its_own_load_history(
         call["load_baseline"] is call["load_history"] is load_history for call in pipeline_calls
     )
     assert [call["backfill_table"] for call in pipeline_calls] == [None, None]
-    assert load_history.built_for == [("stage", "postgres", STAGE_WAREHOUSE)] * 2
     assert load_history.baseline_reads == [("customers", [20]), ("orders", [2])]
     assert "  check orders volume_anomaly: pass" in result.output.splitlines()
 
@@ -3201,16 +2867,16 @@ def test_a_dev_run_judges_no_volumes(project, branch_project, load_history, pipe
 
 
 def test_a_rewound_run_names_its_table_as_the_backfill(
-    project, branch_project, sync, orchestrator, load_history, pipeline_calls, monkeypatch
+    project, branch_project, orchestrator, load_history, pipeline_calls
 ):
-    monkeypatch.setattr(run_command, "build_sync", lambda *_, **__: sync)
-    rewind = CursorRewind("orders", datetime(2026, 3, 1, tzinfo=UTC))
+    rewind = SyncRewind("orders", datetime(2026, 3, 1, tzinfo=UTC))
 
     result = run_command.run_in_environment(
         project, "shop_sync", "stage", orchestrator, rewind=rewind
     )
 
     assert all(step.status is StepStatus.PASSED for step in result.steps)
+    assert branch_project.syncs == [("shop_sync", rewind)]
     [options] = pipeline_calls
     assert options["backfill_table"] == "orders"
     assert options["load_baseline"] is load_history
@@ -3218,16 +2884,6 @@ def test_a_rewound_run_names_its_table_as_the_backfill(
         ("customers", False),
         ("orders", True),
     }
-
-
-def test_the_load_history_store_lives_in_the_environments_warehouse(tmp_path):
-    warehouse = ResolvedDuckDb(path=tmp_path / "prod.duckdb")
-
-    store = REAL_BUILD_LOAD_HISTORY_STORE(tmp_path, "prod", "duckdb", warehouse)
-
-    assert isinstance(store, WarehouseLoadHistoryStore)
-    assert vars(store)["_environment"] == "prod"
-    assert vars(store)["_warehouse"] == warehouse
 
 
 SELECT_LOADS = (
@@ -3243,7 +2899,6 @@ def test_a_stage_run_on_duckdb_leaves_its_load_records_in_the_warehouse(
     settings = (project / "adops.yaml").read_text()
     stage = settings.split("environments:\n")[1].replace("  dev:", "  stage:")
     (project / "adops.yaml").write_text(settings + stage)
-    monkeypatch.setattr(run_command, "build_load_history_store", REAL_BUILD_LOAD_HISTORY_STORE)
 
     result = invoke(project, "--env", "stage")
 
@@ -3265,7 +2920,7 @@ def test_a_stage_run_on_postgres_leaves_its_load_records_in_the_warehouse(
         + SETTINGS.split("environments:\n")[1]
     )
     monkeypatch.setenv("ADOPS_TEST_WAREHOUSE_PASSWORD", warehouse.password)
-    monkeypatch.setattr(run_command, "build_load_history_store", REAL_BUILD_LOAD_HISTORY_STORE)
+    open_real_warehouses(monkeypatch, lambda *_: sync)
 
     result = invoke(project, "--env", "stage")
 
@@ -3459,7 +3114,7 @@ def test_an_unreachable_collector_changes_no_output_exit_code_or_run_log(
 ):
     monkeypatch.setattr(run_command, "OTEL_TIMEOUT_SECONDS", 1.0)
     monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
-    sync.sync_error = RuntimeError(f"password {SENTINEL} rejected")
+    sync.fail_sync_of["sync_shop"] = RuntimeError(f"password {SENTINEL} rejected")
     without = invoke(project, "--env", "stage")
     without_log = normalized_run_log(project)
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", f"http://127.0.0.1:{closed_port()}")
@@ -3527,124 +3182,55 @@ def test_no_dotenv_secret_or_header_value_reaches_any_exported_signal(
 # The dbt Lock: Postgres Transforms wait for it with the run's own lock timeout
 
 
-@pytest.mark.parametrize(("kind", "wrapped"), [("duckdb", False), ("postgres", True)])
-def test_build_transform_wraps_dbt_in_the_dbt_lock_only_on_postgres(tmp_path, kind, wrapped):
-    transform = run_command.build_transform(tmp_path, kind, environment="stage", lock_timeout=0)
-
-    if wrapped:
-        assert isinstance(transform, LockedTransform)
-        assert (transform.environment, transform.timeout) == ("stage", 0)
-        transform = transform.transform
-    assert type(transform) is DbtTransform
-    assert transform.project_root == tmp_path
-
-
-@dataclass
-class DbtLocks:
-    """Stands in for build_dbt_lock and writes into the Warehouse lock's event list."""
-
-    locks: FakeLocks
-    error: Exception | None = None
-    calls: list[tuple[ResolvedWarehouse, str]] = field(default_factory=list)
-
-    @contextmanager
-    def build(self, warehouse: ResolvedWarehouse, environment: str) -> Iterator[None]:
-        self.calls.append((warehouse, environment))
-        if self.error is not None:
-            raise self.error
-        self.locks.mark("dbt lock taken")
-        yield
-        self.locks.mark("dbt lock released")
-
-
-@pytest.fixture
-def dbt_locks(locks, monkeypatch) -> DbtLocks:
-    fake = DbtLocks(locks)
-    monkeypatch.setattr(run_command, "build_dbt_lock", fake.build)
-    return fake
-
-
-@dataclass
-class WaitRecordingTransforms:
-    locks: FakeLocks
-    waits: list[dict[str, object]] = field(default_factory=list)
-
-    def build(self, project_dir: Path, kind: str, **wait: object) -> "WaitRecordingTransforms":
-        self.waits.append(wait)
-        return self
-
-    def run(self, step: TransformStep, warehouse: ResolvedWarehouse) -> TransformResult:
-        self.locks.mark("transform")
-        return TransformResult(tests=(), crashed=False, failed_models=())
-
-
-@pytest.fixture
-def transforms(project, locks, monkeypatch) -> WaitRecordingTransforms:
-    (project / "pipelines" / "shop_sync.yaml").write_text(PIPELINE + TRANSFORM_STEP)
-    fake = WaitRecordingTransforms(locks)
-    monkeypatch.setattr(run_command, "build_transform", fake.build)
-    return fake
-
-
-@pytest.mark.usefixtures("sync", "orchestrator")
-def test_a_cli_run_gives_the_transform_the_thirty_minute_wait(project, transforms, dbt_locks):
+@pytest.mark.usefixtures("sync", "orchestrator", "transform")
+def test_a_cli_run_opens_its_warehouse_with_the_thirty_minute_wait(project, lock, warehouses):
     assert invoke(project).exit_code == 0
 
-    assert transforms.waits == [
-        {"environment": "dev", "lock_timeout": 1800, "assistant_run": False}
-    ]
-    assert dbt_locks.calls == []
+    assert lock.timeouts == [DEFAULT_LOCK_TIMEOUT] == [1800]
+    assert warehouses.calls == [("dev", None, Opener.PERSON)]
 
 
-@pytest.mark.usefixtures("sync")
-def test_a_server_run_gives_the_transform_the_thirty_minute_wait(project, transforms, dbt_locks):
+@pytest.mark.usefixtures("sync", "transform")
+def test_a_server_run_opens_its_warehouse_as_a_person_with_the_thirty_minute_wait(
+    project, lock, warehouses
+):
     result = run_command.run_in_environment(project, "shop_sync", "dev", InOrderOrchestrator())
 
     assert result.succeeded
-    assert transforms.waits == [
-        {"environment": "dev", "lock_timeout": 1800, "assistant_run": False}
-    ]
-    assert dbt_locks.calls == []
+    assert lock.timeouts == [1800]
+    assert warehouses.calls == [("dev", None, Opener.PERSON)]
 
 
-@pytest.mark.usefixtures("sync", "orchestrator")
-def test_an_mcp_run_gives_the_transform_no_wait_and_checks_the_dbt_lock_first(
-    project, transforms, dbt_locks, locks
+@pytest.mark.usefixtures("sync", "orchestrator", "transform")
+def test_an_mcp_run_opens_its_warehouse_as_the_assistant_without_waiting(
+    project, lock, warehouses
 ):
     result = mcp_server._guarded_run(project, "shop_sync", "dev", None)
 
     assert result.succeeded
-    assert transforms.waits == [{"environment": "dev", "lock_timeout": 0, "assistant_run": True}]
-    [(warehouse, environment)] = dbt_locks.calls
-    assert isinstance(warehouse, ResolvedConnection) and environment == "dev"
-    assert [event for event in locks.events if event[0] != "build load history"] == [
-        ("enter", "dev"),
-        ("dbt lock taken",),
-        ("dbt lock released",),
-        ("transform",),
-        ("exit", "dev"),
-    ]
+    assert lock.timeouts == [0]
+    assert warehouses.calls == [("dev", None, Opener.ASSISTANT)]
+    assert lock.events == [("enter", "dev"), ("exit", "dev")]
 
 
-@pytest.mark.usefixtures("orchestrator")
-def test_an_mcp_run_answers_busy_before_any_sync_when_the_dbt_lock_is_held(
-    project, sync, transforms, dbt_locks
+@pytest.mark.usefixtures("orchestrator", "transform")
+def test_an_mcp_run_answers_busy_before_any_sync_when_its_opening_is_refused(
+    project, sync, lock
 ):
-    dbt_locks.error = WarehouseLocked("dev", 0)
+    lock.error = WarehouseLocked("dev", 0)
 
     with pytest.raises(ToolError, match="The dev Warehouse is busy with another run"):
         with mcp_server._sanitized_errors():
             mcp_server._guarded_run(project, "shop_sync", "dev", None)
 
     assert sync.sources == []
-    assert transforms.waits == []
 
 
-@pytest.mark.usefixtures("sync", "orchestrator")
-def test_an_unreachable_warehouse_during_the_dbt_lock_check_fails_the_first_step_as_retryable(
-    project, transforms, dbt_locks
+@pytest.mark.usefixtures("sync", "orchestrator", "transform")
+def test_an_unreachable_warehouse_while_opening_a_no_wait_run_fails_the_first_step_as_retryable(
+    project, lock
 ):
-    dbt_locks.error = WarehouseUnreachable()
+    lock.error = WarehouseUnreachable()
 
     result = run_command.run_project(project, "shop_sync", "dev", lock_timeout=0)
 
@@ -3652,254 +3238,97 @@ def test_an_unreachable_warehouse_during_the_dbt_lock_check_fails_the_first_step
     assert "Warehouse is unreachable" in result.steps[0].error
 
 
-@pytest.mark.usefixtures("sync", "orchestrator")
-def test_an_mcp_run_of_a_pipeline_without_a_transform_does_not_check_the_dbt_lock(
-    project, dbt_locks
-):
-    assert mcp_server._guarded_run(project, "shop_sync", "dev", None).succeeded
-
-    assert dbt_locks.calls == []
-
-
-@pytest.mark.usefixtures("sync", "orchestrator")
-def test_a_no_wait_run_on_duckdb_does_not_check_the_dbt_lock(project, transforms, dbt_locks):
-    (project / "adops.yaml").write_text(TWO_KINDS_SETTINGS)
-
-    assert run_command.run_project(project, "shop_sync", "ci", lock_timeout=0).succeeded
-
-    assert dbt_locks.calls == []
-    assert transforms.waits == [{"environment": "ci", "lock_timeout": 0, "assistant_run": False}]
-
-
-@pytest.mark.parametrize(("lock_timeout", "checked"), [(1800, False), (0, True)])
-def test_a_branch_transform_waits_on_the_dbt_lock_in_stage_with_the_runs_timeout(
-    project, branch_project, fingerprint_store, dbt_locks, lock_timeout, checked
+@pytest.mark.parametrize("lock_timeout", [1800, 0])
+def test_a_branch_run_opens_stages_lock_for_its_pipeline_with_the_runs_wait(
+    project, branch_project, fingerprint_store, lock, lock_timeout
 ):
     stage_ran(project, fingerprint_store, BRANCH_PIPELINE)
-    (project / "dbt" / "models" / "customer_stats.sql").write_text("select 2 as customer_id\n")
+    edit_model(project)
 
     run_command.run_project(project, "shop_sync", "dev", "feat", lock_timeout=lock_timeout)
 
-    assert branch_project.transform_waits == [
-        {"environment": "stage", "lock_timeout": lock_timeout, "assistant_run": False}
-    ]
-    assert [environment for _, environment in dbt_locks.calls] == (["stage"] if checked else [])
+    assert branch_project.openings == [("br_feat", "feat", Opener.PERSON)]
+    assert lock.events == [("enter", "stage"), ("exit", "stage")]
+    assert (lock.pipelines, lock.timeouts) == (["shop_sync"], [lock_timeout])
+    assert branch_project.first_changed == [1, 1]
 
 
-@pytest.mark.usefixtures("sync", "orchestrator", "dbt_locks")
-def test_an_assistant_run_builds_its_transform_with_the_assistant_flag(project, transforms):
-    assert run_command.run_project(project, "shop_sync", "dev", assistant_run=True).succeeded
+@pytest.mark.usefixtures("sync", "orchestrator", "transform")
+def test_an_assistants_run_opens_its_warehouse_as_the_assistant(project, warehouses):
+    assert run_command.run_project(project, "shop_sync", "dev", opener=Opener.ASSISTANT).succeeded
 
-    assert transforms.waits == [{"environment": "dev", "lock_timeout": 1800, "assistant_run": True}]
+    assert warehouses.calls == [("dev", None, Opener.ASSISTANT)]
 
 
-@pytest.mark.usefixtures("sync", "dbt_locks")
-def test_a_server_assistant_run_builds_its_transform_with_the_assistant_flag(project, transforms):
+@pytest.mark.usefixtures("sync", "transform")
+def test_a_server_assistants_run_opens_its_warehouse_as_the_assistant(project, lock, warehouses):
     run_command.run_in_environment(
-        project, "shop_sync", "dev", InOrderOrchestrator(), lock_timeout=0, assistant_run=True
+        project, "shop_sync", "dev", InOrderOrchestrator(), lock_timeout=0, opener=Opener.ASSISTANT
     )
 
-    assert transforms.waits == [{"environment": "dev", "lock_timeout": 0, "assistant_run": True}]
+    assert warehouses.calls == [("dev", None, Opener.ASSISTANT)]
+    assert lock.timeouts == [0]
 
 
-@pytest.mark.usefixtures("dbt_locks")
-def test_a_branch_assistant_run_builds_its_transform_with_the_assistant_flag(
+def test_a_branch_assistants_run_opens_stages_warehouse_as_the_assistant(
     project, branch_project, fingerprint_store
 ):
     stage_ran(project, fingerprint_store, BRANCH_PIPELINE)
-    (project / "dbt" / "models" / "customer_stats.sql").write_text("select 2 as customer_id\n")
+    edit_model(project)
 
-    run_command.run_project(project, "shop_sync", "dev", "feat", assistant_run=True)
+    run_command.run_project(project, "shop_sync", "dev", "feat", opener=Opener.ASSISTANT)
 
-    assert branch_project.transform_waits == [
-        {"environment": "stage", "lock_timeout": 1800, "assistant_run": True}
-    ]
+    assert branch_project.openings == [("br_feat", "feat", Opener.ASSISTANT)]
 
 
-def test_an_assistant_transform_on_duckdb_renders_external_access_off(tmp_path):
-    transform = run_command.build_transform(tmp_path, "duckdb", assistant_run=True)
-
-    profile = transform.render_profile("adops", ResolvedDuckDb("wh.duckdb"), tmp_path)
-    target = yaml.safe_load(profile)["adops"]["outputs"]["warehouse"]
-    assert target["config_options"] == {"enable_external_access": False}
-
-
-def test_an_assistant_transform_on_postgres_keeps_its_profile(tmp_path):
-    transform = run_command.build_transform(tmp_path, "postgres", assistant_run=True)
-
-    assert isinstance(transform, LockedTransform)
-    assert transform.transform.render_profile is render_postgres_profile
-
-
-class RealDbtLockTransforms:
-    """Builds the real LockedTransform, pointed at the test Postgres instead of the Project's."""
-
-    def __init__(self, warehouse: ResolvedConnection) -> None:
-        self.warehouse = warehouse
-        self.ran: list[str] = []
-
-    def build(self, project_dir: Path, kind: str, **wait) -> "RealDbtLockTransforms":
-        self.locked = LockedTransform(
-            self, environment=wait["environment"], timeout=wait["lock_timeout"]
-        )
-        return self
-
-    def run(self, step: TransformStep, warehouse: ResolvedWarehouse) -> TransformResult:
-        if warehouse is not self.warehouse:
-            return self.locked.run(step, self.warehouse)
-        self.ran.append(step.name)
-        return TransformResult(tests=(), crashed=False, failed_models=())
-
-
-@pytest.fixture
-def real_dbt_lock(project, postgres_warehouse, monkeypatch) -> RealDbtLockTransforms:
-    (project / "pipelines" / "shop_sync.yaml").write_text(PIPELINE + TRANSFORM_STEP)
-    real = postgres_warehouse.connection
-    fake = RealDbtLockTransforms(real)
-    monkeypatch.setattr(run_command, "build_transform", fake.build)
-    monkeypatch.setattr(
-        run_command,
-        "build_dbt_lock",
-        lambda warehouse, environment: dbt_lock(real, 0, environment=environment),
-    )
-    return fake
-
-
-@pytest.mark.usefixtures("orchestrator")
-def test_a_free_dbt_lock_is_released_by_the_check_so_the_runs_transform_gets_it(
-    project, sync, real_dbt_lock
-):
-    result = run_command.run_project(project, "shop_sync", "dev", lock_timeout=0)
-
-    assert result.succeeded, result.steps
-    assert real_dbt_lock.ran == ["transform_shop"]
-
-
-@pytest.mark.usefixtures("orchestrator")
-def test_a_held_dbt_lock_on_real_postgres_stops_a_no_wait_run_before_any_sync(
-    project, sync, real_dbt_lock
-):
-    with dbt_lock(real_dbt_lock.warehouse, 0, environment="dev"):
-        with pytest.raises(WarehouseLocked):
-            run_command.run_project(project, "shop_sync", "dev", lock_timeout=0)
-
-    assert sync.sources == []
-    assert real_dbt_lock.ran == []
-
-
-def test_the_dbt_lock_check_never_waits(postgres_warehouse):
-    warehouse = postgres_warehouse.connection
-
-    with run_command.build_dbt_lock(warehouse, "dev"):
-        with pytest.raises(WarehouseLocked, match="dev"):
-            with run_command.build_dbt_lock(warehouse, "dev"):
-                pytest.fail("two dbt Lock holders at once")
-
-
-DEV_WAREHOUSE_BLOCK = PostgresConnection(
-    type="postgres",
-    host="localhost",
-    port=5433,
-    database="w",
-    user="w",
-    password_env="ADOPS_TEST_WAREHOUSE_PASSWORD",
-)
-STAGE_WAREHOUSE_BLOCK = PostgresConnection(
-    type="postgres",
-    host="stage-warehouse",
-    port=5434,
-    database="w",
-    user="w",
-    password_env="ADOPS_TEST_STAGE_PASSWORD",
+SWITCH_LINE = (
+    "Warehouse changed for dev: old dlt state kept at .adops/dlt/dev.moved-x; starting fresh"
 )
 
 
-class StepRecordingSync(FakeSync):
-    def __init__(self, events: list[str]) -> None:
-        super().__init__()
-        self.events = events
-
-    def preflight(self, step, source):
-        self.events.append("step")
-        return super().preflight(step, source)
-
-
-@pytest.fixture
-def identity_checks(monkeypatch):
-    events: list[str] = []
-    checks: list[tuple[Path, str]] = []
-
-    def check(state_dir: Path, identity: str, *, tables_absent=None) -> None:
-        events.append("check")
-        checks.append((state_dir, identity))
-
-    monkeypatch.setattr(run_command, "ensure_warehouse_identity", check)
-    monkeypatch.setattr(run_command, "build_sync", lambda *_, **__: StepRecordingSync(events))
-    return events, checks
-
-
-@pytest.mark.usefixtures("orchestrator")
-def test_the_warehouse_identity_is_checked_before_the_first_step(project, identity_checks):
-    events, checks = identity_checks
+@pytest.mark.usefixtures("sync", "orchestrator")
+def test_the_state_folder_line_prints_before_the_first_step(project, warehouses):
+    warehouses.pieces.state_folder_message = SWITCH_LINE
 
     result = invoke(project)
 
     assert result.exit_code == 0, result.output
-    assert events[0] == "check" and events.count("check") == 1 and "step" in events
-    assert checks == [(project / ".adops" / "dlt" / "dev", warehouse_identity(DEV_WAREHOUSE_BLOCK))]
+    lines = result.output.splitlines()
+    assert lines[0] == SWITCH_LINE
+    assert lines[1].startswith("step sync_shop: passed")
+    assert lines.count(SWITCH_LINE) == 1
 
 
-def test_a_server_run_checks_the_warehouse_identity_first(project, identity_checks):
-    events, checks = identity_checks
+@dataclass
+class PrintWatchingOrchestrator:
+    """Records what was printed by the time the Steps start."""
 
-    result = run_command.run_in_environment(project, "shop_sync", "dev", InOrderOrchestrator())
+    capsys: pytest.CaptureFixture[str]
+    printed: list[str] = field(default_factory=list)
 
-    assert result.succeeded, result.steps
-    assert events[0] == "check"
-    assert checks[0][0] == project / ".adops" / "dlt" / "dev"
-
-
-def test_a_branch_folder_is_checked_with_stages_warehouse(project, branch_project, monkeypatch):
-    checks: list[tuple[Path, str, object]] = []
-    monkeypatch.setattr(
-        run_command,
-        "ensure_warehouse_identity",
-        lambda state_dir, identity, *, tables_absent: checks.append(
-            (state_dir, identity, tables_absent)
-        ),
-    )
-
-    result = invoke(project, "--branch", "feat")
-
-    assert result.exit_code == 0, result.output
-    assert checks == [
-        (project / ".adops" / "dlt" / "br_feat", warehouse_identity(STAGE_WAREHOUSE_BLOCK), None)
-    ]
+    def execute(self, plan: RunPlan, sync: Sync) -> RunResult:
+        self.printed.append(self.capsys.readouterr().out)
+        return InOrderOrchestrator().execute(plan, sync)
 
 
-def test_a_branch_run_adopts_an_unstamped_branch_folder(project, branch_project, monkeypatch):
-    def no_probe(*_):
-        raise AssertionError("a Branch run probed the Warehouse")
+@pytest.mark.usefixtures("sync")
+def test_a_server_run_prints_the_state_folder_line_before_its_steps_run(
+    project, warehouses, capsys
+):
+    warehouses.pieces.state_folder_message = SWITCH_LINE
+    watching = PrintWatchingOrchestrator(capsys)
 
-    monkeypatch.setattr(run_command.WarehouseSchemaAdmin, "none_exist", no_probe)
-    state = project / ".adops" / "dlt" / "br_feat"
-    state.mkdir(parents=True)
-    (state / "cursor.json").write_text("branch cursor")
+    assert run_command.run_in_environment(project, "shop_sync", "dev", watching).succeeded
 
-    result = invoke(project, "--branch", "feat")
-
-    assert result.exit_code == 0, result.output
-    assert (state / "cursor.json").read_text() == "branch cursor"
-    assert (state / IDENTITY_FILE).exists()
-    assert list(state.parent.glob("br_feat.moved-*")) == []
+    assert watching.printed == [SWITCH_LINE + "\n"]
 
 
-@pytest.mark.usefixtures("sync", "orchestrator")
-def test_a_warehouse_switch_prints_one_line_with_the_kept_folder_only(project):
+def test_a_warehouse_switch_prints_one_line_with_the_kept_folder_only(project, duckdb_project):
+    duckdb_project("a.duckdb")
     assert invoke(project).exit_code == 0
     state = project / ".adops" / "dlt" / "dev"
     (state / "cursor.json").write_text("old")
-    (project / "adops.yaml").write_text(SETTINGS.replace("port: 5433", "port: 6543"))
+    duckdb_project("b.duckdb")
 
     result = invoke(project)
 
@@ -3909,44 +3338,36 @@ def test_a_warehouse_switch_prints_one_line_with_the_kept_folder_only(project):
     assert switch == [
         f"Warehouse changed for dev: old dlt state kept at .adops/dlt/{moved.name}; starting fresh"
     ]
+    assert result.output.splitlines()[0] == switch[0]
     without_timestamped_folder = switch[0].replace(moved.name, "")
-    for leak in ("localhost", "5433", "6543", "user", SENTINEL, str(project)):
+    for leak in ("a.duckdb", "b.duckdb", "shop.db", SENTINEL, str(project)):
         assert leak not in without_timestamped_folder
     assert (moved / "cursor.json").read_text() == "old"
     assert not (state / "cursor.json").exists()
 
 
-@pytest.mark.usefixtures("sync", "orchestrator")
 def test_an_unreachable_warehouse_during_the_table_probe_fails_the_run_and_keeps_the_folder(
-    project, monkeypatch
+    project, duckdb_project, monkeypatch
 ):
+    duckdb_project("warehouse.duckdb")
+
     def unreachable(*_):
         raise WarehouseUnreachable()
 
-    monkeypatch.setattr(run_command.WarehouseSchemaAdmin, "none_exist", unreachable)
+    monkeypatch.setattr(WarehouseSchemaAdmin, "none_exist", unreachable)
     state = project / ".adops" / "dlt" / "dev"
     state.mkdir(parents=True)
     (state / "cursor.json").write_text("old")
 
-    result = invoke(project)
+    result = run_command.run_project(project, "shop_sync", "dev")
 
-    assert result.exit_code != 0
-    assert "Pipeline shop_sync, Step sync_shop: Warehouse is unreachable" in result.output
+    assert [(step.name, step.status) for step in result.steps] == [
+        ("sync_shop", StepStatus.FAILED)
+    ]
+    assert result.steps[0].error == "Pipeline shop_sync, Step sync_shop: Warehouse is unreachable"
+    assert result.retryable
     assert (state / "cursor.json").read_text() == "old"
     assert not (state / IDENTITY_FILE).exists()
-
-
-def test_a_pipeline_without_a_sync_step_never_reaches_the_warehouse_to_probe(project):
-    transform_only = load_pipeline(
-        "name: build\nsteps:\n  - name: transform_shop\n    type: transform\n    project: dbt\n"
-    )
-    dev = load_project_settings(SETTINGS).environments["dev"]
-
-    unreachable = ResolvedConnection("127.0.0.1", 1, "w", "w", "unused")
-
-    probe = run_command.raw_tables_absent(project, dev, unreachable, transform_only)
-
-    assert probe() is False
 
 
 @pytest.mark.usefixtures("sync", "orchestrator")
@@ -3957,7 +3378,6 @@ def test_an_unchanged_warehouse_prints_no_switch_line(project):
 
     assert result.exit_code == 0, result.output
     assert "Warehouse changed" not in result.output
-    assert list((project / ".adops" / "dlt").glob("dev.moved-*")) == []
 
 
 PIN_CASES = {
@@ -4045,18 +3465,17 @@ def secret_value(name: str) -> str:
 
 @dataclass
 class RunSight:
-    env: list[dict[str, str]] = field(default_factory=list)
+    env: list[Mapping[str, str]]
     environ: list[dict[str, str]] = field(default_factory=list)
     error: Exception | None = None
 
 
 @pytest.fixture
-def sight(monkeypatch):
-    seen = RunSight()
+def sight(monkeypatch, warehouses):
+    seen = RunSight(warehouses.envs)
     real_run_pipeline = run_command.run_pipeline
 
     def watch(*args: object, **kwargs: object) -> RunResult:
-        seen.env.append(dict(args[3]))
         seen.environ.append(dict(os.environ))
         if seen.error is not None:
             raise seen.error
@@ -4086,8 +3505,10 @@ def assert_sees_only(seen: dict[str, str], kept: Sequence[str], hidden: Sequence
 
 
 @pytest.mark.usefixtures("orchestrator")
-def test_a_dev_assistant_run_cannot_see_stage_or_prod_secrets(three_environments, sync, sight):
-    result = run_command.run_project(three_environments, "shop_sync", "dev", assistant_run=True)
+def test_a_dev_assistants_run_cannot_see_stage_or_prod_secrets(three_environments, sync, sight):
+    result = run_command.run_project(
+        three_environments, "shop_sync", "dev", opener=Opener.ASSISTANT
+    )
 
     assert result.succeeded
     assert [source.password for source in sync.sources] == [
@@ -4100,19 +3521,19 @@ def test_a_dev_assistant_run_cannot_see_stage_or_prod_secrets(three_environments
 
 
 @pytest.mark.usefixtures("sync", "orchestrator")
-def test_a_dev_assistant_run_without_dagster_yaml_hides_parent_secrets_too(
+def test_a_dev_assistants_run_without_dagster_yaml_hides_parent_secrets_too(
     three_environments, sight
 ):
     (three_environments / "dagster.yaml").unlink()
 
-    run_command.run_project(three_environments, "shop_sync", "dev", assistant_run=True)
+    run_command.run_project(three_environments, "shop_sync", "dev", opener=Opener.ASSISTANT)
 
     [env], [environ] = sight.env, sight.environ
     assert_sees_only(env, DEV_NAMES, (*STAGE_NAMES, *PROD_NAMES))
     assert_sees_only(environ, DEV_NAMES[1:], (*STAGE_IN_PARENT, *PROD_IN_PARENT))
 
 
-def test_a_branch_assistant_run_keeps_stage_secrets_and_loses_prod_and_dev(
+def test_a_branch_assistants_run_keeps_stage_secrets_and_loses_prod_and_dev(
     project, branch_project, sight
 ):
     (project / "adops.yaml").write_text(mcp_harness.SETTINGS)
@@ -4123,7 +3544,9 @@ def test_a_branch_assistant_run_keeps_stage_secrets_and_loses_prod_and_dev(
     for name in (*DEV_NAMES, *STAGE_IN_PARENT, *PROD_IN_PARENT):
         os.environ[name] = secret_value(name)
     try:
-        result = run_command.run_project(project, "shop_sync", "dev", "feat", assistant_run=True)
+        result = run_command.run_project(
+            project, "shop_sync", "dev", "feat", opener=Opener.ASSISTANT
+        )
     finally:
         for name in (*DEV_NAMES, *STAGE_IN_PARENT, *PROD_IN_PARENT):
             del os.environ[name]
@@ -4136,16 +3559,16 @@ def test_a_branch_assistant_run_keeps_stage_secrets_and_loses_prod_and_dev(
 
 @pytest.mark.parametrize("fails", [False, True])
 @pytest.mark.usefixtures("sync", "orchestrator")
-def test_an_assistant_run_restores_the_parent_environment(three_environments, sight, fails):
+def test_an_assistants_run_restores_the_parent_environment(three_environments, sight, fails):
     if fails:
         sight.error = RuntimeError("step blew up")
     before = dict(os.environ)
 
     if fails:
         with pytest.raises(RuntimeError):
-            run_command.run_project(three_environments, "shop_sync", "dev", assistant_run=True)
+            run_command.run_project(three_environments, "shop_sync", "dev", opener=Opener.ASSISTANT)
     else:
-        run_command.run_project(three_environments, "shop_sync", "dev", assistant_run=True)
+        run_command.run_project(three_environments, "shop_sync", "dev", opener=Opener.ASSISTANT)
 
     assert dict(os.environ) == before
     assert os.environ["ADOPS_MCP_PROD_SHOP_PASSWORD"] == secret_value(
@@ -4174,9 +3597,9 @@ def test_a_cli_run_still_sees_every_environments_secrets(three_environments, sig
 
 
 @pytest.mark.usefixtures("sync")
-def test_a_server_assistant_run_in_environment_filters_its_env(three_environments, sight):
+def test_a_server_assistants_run_in_environment_filters_its_env(three_environments, sight):
     run_command.run_in_environment(
-        three_environments, "shop_sync", "dev", InOrderOrchestrator(), assistant_run=True
+        three_environments, "shop_sync", "dev", InOrderOrchestrator(), opener=Opener.ASSISTANT
     )
 
     [env] = sight.env

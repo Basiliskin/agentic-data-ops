@@ -90,6 +90,6 @@
 - 2026-12-02 | horizon 26 | Upgrade + Warehouse switch in one step: an unstamped .adops/dlt/<env> is adopted under the new Warehouse, so a pending package can still break the first sync — resolved (h32 table check)
 - [open] 2026-12-03 | horizon 29 | e2e flake: test_killed_cli_backfill_fails_alerts_once_and_frees_the_schedule[postgres] failed once at `dagster schedule stop` 2 s after start (passed on rerun); set_schedule hides stderr.
 - 2026-12-04 | horizon 30 | test_the_measured_use_matches_df fails on macOS APFS (disk_usage 69% vs df 67%); passes on Linux CI; h29 Disk Alert code, untouched by h30 — fix or skip on darwin? — resolved
-- 2026-12-04 | horizon 30 | flaky test_a_warehouse_switch_prints_one_line_with_the_kept_folder_only (port "5433" vs timestamp digits) — fix the assertion to match the port in context?
+- 2026-12-04 | horizon 30 | flaky test_a_warehouse_switch_prints_one_line_with_the_kept_folder_only (port "5433" vs timestamp digits) — resolved by decision 2026-12-05 (already fixed in f45af61)
 - 2026-12-04 | horizon 30 | Slow-run trial blocked: add a phase where run_status holds up to ~25 s while running and the Skills say not to end the turn while running, then repeat the trial — user chose REPLAN — resolved
 - 2026-12-04 | horizon 31 | GoatCounter code 'adops' in scripts/build_site.py needed a real GoatCounter account before the Pages deploy — resolved: user created the adops site 2026-12-04

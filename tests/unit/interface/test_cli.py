@@ -8,6 +8,7 @@ from test_mcp_server import steps_with_a_reverse_sync
 from typer.testing import CliRunner
 
 import adops
+from adops.application.environment_warehouse import Opener
 from adops.application.ports import (
     PreviewSample,
     ReverseSyncPreview,
@@ -180,7 +181,9 @@ def test_a_busy_warehouse_stores_the_busy_reply(project, seams, locks):
 
 def test_an_unexpected_error_stores_only_its_type(project, seams, locks):
     secret = secret_values()["ADOPS_MCP_DEV_WAREHOUSE_PASSWORD"]
-    seams.errors["build_sync"] = RuntimeError(f"connect failed with password {secret}")
+    seams.errors["build_environment_warehouse"] = RuntimeError(
+        f"connect failed with password {secret}"
+    )
 
     result = run_child(project, "--pipeline", "shop_sync")
 
@@ -225,7 +228,7 @@ def test_the_child_runs_with_the_assistant_guards(project, monkeypatch):
     assert result.exit_code == 0, result.output
     [options] = calls
     assert options["lock_timeout"] == 0
-    assert options["assistant_run"] is True
+    assert options["opener"] is Opener.ASSISTANT
 
 
 def test_a_reported_write_is_stored_as_refused(project, seams, locks):

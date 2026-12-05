@@ -17,6 +17,9 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from adops.application.ports import ResolvedConnection
 
+# Lets every test directory import the shared fakes, whichever test files are collected.
+sys.path.insert(0, str(Path(__file__).parent / "application"))
+
 HOLD_DUCKDB_FILE = (
     "import sys, duckdb; db = duckdb.connect(sys.argv[1]); print('locked', flush=True);"
     " sys.stdin.read()"

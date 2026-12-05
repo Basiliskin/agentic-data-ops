@@ -1,12 +1,19 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 import duckdb
 import pytest
+from fakes import FakeBranchSchemas
 from typer.testing import CliRunner
 
 from adops.application.drop_branch import BranchState, WarehouseSchemas
-from adops.application.ports import ResolvedConnection, ResolvedWarehouse, WarehouseLocked
+from adops.application.environment_warehouse import Opener
+from adops.application.ports import (
+    ResolvedConnection,
+    ResolvedWarehouse,
+    WarehouseLocked,
+    WarehouseUnreachable,
+)
 from adops.domain.environment import DuckDbConnection, Environment
 from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT
 from adops.infrastructure.warehouse_schemas import LocalBranchState, WarehouseSchemaAdmin
@@ -117,31 +124,20 @@ def test_a_branch_name_without_letters_or_digits_is_a_usage_error(project):
     assert (project / ".adops/dlt/br_feat").is_dir()
 
 
-@dataclass
-class RecordingSchemas:
-    warehouses: list[ResolvedWarehouse] = field(default_factory=list)
-
-    def list_schemas(self, warehouse: ResolvedWarehouse) -> list[str]:
-        self.warehouses.append(warehouse)
-        return ["br_feat__analytics", "analytics"]
-
-    def drop(self, warehouse: ResolvedWarehouse, schema: str) -> None:
-        self.warehouses.append(warehouse)
-
-
 @pytest.mark.usefixtures("locks")
 def test_only_stages_secret_is_needed(tmp_path, monkeypatch):
     (tmp_path / "adops.yaml").write_text(postgres_settings("stage-db", 5432))
     for name in SECRETS:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("STAGE_WAREHOUSE_PASSWORD", SENTINEL)
-    recording = RecordingSchemas()
+    recording = FakeBranchSchemas()
     monkeypatch.setattr(drop_branch_command, "build_warehouse_schemas", lambda *_: recording)
 
     result = invoke(tmp_path)
 
     assert result.exit_code == 0, result.output
-    assert set(recording.warehouses) == {
+    assert recording.dropped == ["br_feat__analytics", "br_feat__raw_shop"]
+    assert set(recording.listed + recording.dropped_from) == {
         ResolvedConnection(
             host="stage-db", port=5432, database="wh", user="adops", password=SENTINEL
         )
@@ -220,7 +216,7 @@ class MarkingSchemas:
 
 
 @pytest.fixture
-def stage_postgres(tmp_path, monkeypatch, locks):
+def stage_postgres(tmp_path, monkeypatch, warehouses, locks):
     (tmp_path / "adops.yaml").write_text(postgres_settings("stage-db", 5432))
     monkeypatch.setenv("STAGE_WAREHOUSE_PASSWORD", SENTINEL)
     marking = MarkingSchemas(locks)
@@ -242,11 +238,33 @@ def test_the_drop_holds_stages_warehouse_lock(tmp_path, stage_postgres, locks):
     assert locks.pipelines == [None]
 
 
-def test_the_cli_drop_waits_the_default_lock_timeout(tmp_path, stage_postgres, locks):
+def test_the_cli_drop_waits_the_default_lock_timeout(tmp_path, stage_postgres, warehouses, locks):
     result = invoke(tmp_path)
 
     assert result.exit_code == 0, result.output
-    assert locks.timeouts == [DEFAULT_LOCK_TIMEOUT]
+    assert warehouses.calls == [("stage", None, Opener.PERSON)]
+    assert locks.timeouts == [DEFAULT_LOCK_TIMEOUT] == [1800]
+
+
+def test_a_caller_may_choose_not_to_wait(tmp_path, stage_postgres, warehouses, locks):
+    dropped = drop_branch_command.drop_project_branch(tmp_path, "feat", lock_timeout=0)
+
+    assert dropped.schemas == ("br_feat__analytics",)
+    assert warehouses.calls == [("stage", None, Opener.PERSON)]
+    assert locks.timeouts == [0]
+    assert locks.events[0] == ("enter", "stage")
+
+
+def test_an_unreachable_repair_opening_is_one_plain_line(tmp_path, stage_postgres, locks):
+    locks.error = WarehouseUnreachable()
+
+    result = invoke(tmp_path)
+
+    assert result.exit_code == 1
+    assert result.output == (
+        "Branch feat: stage's Warehouse is unreachable or locked by another process\n"
+    )
+    assert locks.events == []
 
 
 def test_nothing_to_drop_still_takes_the_lock(tmp_path, stage_postgres, locks):

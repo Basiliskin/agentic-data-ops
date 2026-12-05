@@ -1,23 +1,31 @@
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
+from adops.application.environment_warehouse import Opener, SyncRewind
 from adops.application.ports import (
     LoadRecord,
     ResolvedConnection,
+    ResolvedDuckDb,
     ResolvedWarehouse,
     ReverseSyncRead,
     SyncResult,
     TransformResult,
+    WarehouseBusy,
 )
+from adops.application.run_pipeline import StepFingerprinting
+from adops.domain.branch_environment import SchemaLayout
 from adops.domain.checks import LoadFacts, SourceFacts
 from adops.domain.deploy_rerun import DeployState
 from adops.domain.freshness import AlertedState
-from adops.domain.pipeline import SyncStep, SyncTable
+from adops.domain.pipeline import Pipeline, SyncStep, SyncTable
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.reverse_sync_diff import Diff, Row
 from adops.domain.schema_snapshot import TableShape
 from adops.domain.transform import DbtTestFacts, DbtTestStatus, TransformStep
+from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT
 
 SOURCE_PASSWORD = "s3cr3t-source-sentinel"
 WAREHOUSE_PASSWORD = "s3cr3t-warehouse-sentinel"
@@ -162,18 +170,23 @@ class RecordingSync:
     omit_load_facts: set[str] = field(default_factory=set)
     fail_preflight_of: dict[str, Exception] = field(default_factory=dict)
     fail_sync_of: dict[str, Exception] = field(default_factory=dict)
+    rows_loaded: dict[str, int] | None = None
     calls: list[tuple[str, str]] = field(default_factory=list)
     connections: list[ResolvedWarehouse] = field(default_factory=list)
+    sources: list[ResolvedConnection] = field(default_factory=list)
     nullable: list[tuple[str, str, tuple[str, ...]]] = field(default_factory=list)
     notes: tuple[str, ...] = ()
 
     def preflight(self, step: SyncStep, source: ResolvedConnection) -> Mapping[str, SourceFacts]:
         self.calls.append(("preflight", step.name))
         self.connections.append(source)
+        self.sources.append(source)
         if step.name in self.fail_preflight_of:
             raise self.fail_preflight_of[step.name]
         return {
-            table.name: self.source_facts.get(table.name, facts_with_types(TABLE_TYPES[table.name]))
+            table.name: self.source_facts[table.name]
+            if table.name in self.source_facts
+            else facts_with_types(TABLE_TYPES[table.name])
             for table in step.tables
         }
 
@@ -189,8 +202,9 @@ class RecordingSync:
             for table in step.tables
             if table.name not in self.omit_load_facts
         }
+        rows_loaded = {name: fact.warehouse_rows_after for name, fact in facts.items()}
         return SyncResult(
-            rows_loaded={name: fact.warehouse_rows_after for name, fact in facts.items()},
+            rows_loaded=rows_loaded if self.rows_loaded is None else self.rows_loaded,
             load_facts=facts,
             notes=self.notes,
         )
@@ -505,6 +519,10 @@ class FakeFingerprintStore:
         for step in steps:
             saved.pop(step, None)
 
+    def clear(self) -> None:
+        self.calls.append(("clear",))
+        self.fingerprints.clear()
+
 
 @dataclass
 class FakeDeployStateStore:
@@ -512,8 +530,10 @@ class FakeDeployStateStore:
 
     state: DeployState = field(default_factory=lambda: DeployState(None))
     fail_save: Exception | None = None
+    fail_clear: Exception | None = None
     seen_saves: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
     marker_saves: list[str] = field(default_factory=list)
+    clears: int = 0
 
     def load(self) -> DeployState:
         return self.state
@@ -528,6 +548,12 @@ class FakeDeployStateStore:
     def save_marker(self, marker: str) -> None:
         self.marker_saves.append(marker)
         self.state = DeployState(marker, self.state.seen_record_ids)
+
+    def clear(self) -> None:
+        if self.fail_clear is not None:
+            raise self.fail_clear
+        self.clears += 1
+        self.state = DeployState(None)
 
 
 @dataclass
@@ -574,3 +600,279 @@ class FakeAlertedStateStore:
         self.forgotten.append((pipeline, tuple(tables)))
         for table in tables:
             self.states.get(pipeline, {}).pop(table, None)
+
+
+@dataclass
+class FakeFreshnessStore(FakeAlertedStateStore, FakeLastLoadedReader):
+    """Plays WarehouseFreshnessStore: `build` stands in for its constructor and returns itself."""
+
+    error: Exception | None = None
+    built: list[tuple[str, str]] = field(default_factory=list)
+    loads: list[str] = field(default_factory=list)
+
+    def build(
+        self, project: Path, kind: str, warehouse: ResolvedWarehouse, *, environment: str
+    ) -> "FakeFreshnessStore":
+        self.built.append((kind, environment))
+        return self
+
+    def load(self, pipeline: str) -> Mapping[str, AlertedState]:
+        self.loads.append(pipeline)
+        if self.error is not None:
+            raise self.error
+        return super().load(pipeline)
+
+
+@dataclass
+class FakeConnectionProbe:
+    """A ConnectionProbe that answers from `unreachable` and runs a DuckDB check inside `hold`."""
+
+    unreachable: set[str] = field(default_factory=set)
+    error: Exception | None = None
+    hold: Callable[[], AbstractContextManager[object]] = nullcontext
+    dialed: list[ResolvedConnection] = field(default_factory=list)
+    source_calls: list[ResolvedConnection] = field(default_factory=list)
+    duckdb_calls: list[str] = field(default_factory=list)
+
+    def postgres(self, connection: ResolvedConnection) -> bool:
+        return self._dial(connection)
+
+    def source(self, connection: ResolvedConnection) -> bool:
+        self.source_calls.append(connection)
+        return self._dial(connection)
+
+    def _dial(self, connection: ResolvedConnection) -> bool:
+        if self.error is not None:
+            raise self.error
+        self.dialed.append(connection)
+        return connection.database not in self.unreachable
+
+    def duckdb(self, path: str) -> bool:
+        with self.hold():
+            self.duckdb_calls.append(path)
+            return path not in self.unreachable
+
+    @property
+    def databases(self) -> list[str]:
+        return [connection.database for connection in self.dialed]
+
+
+BRANCH_NEIGHBOUR_SCHEMAS = (
+    "analytics",
+    "raw_shop",
+    "adops",
+    "br_feat__raw_shop",
+    "br_feat__analytics",
+    "br_feat2__analytics",
+)
+
+
+@dataclass
+class FakeBranchSchemas:
+    """Plays both the Warehouse schema admin and the Branch's local state a drop-branch uses."""
+
+    names: tuple[str, ...] = BRANCH_NEIGHBOUR_SCHEMAS
+    error: Exception | None = None
+    listed: list[ResolvedWarehouse] = field(default_factory=list)
+    dropped: list[str] = field(default_factory=list)
+    dropped_from: list[ResolvedWarehouse] = field(default_factory=list)
+    deleted_state: list[str] = field(default_factory=list)
+
+    def list_schemas(self, warehouse: ResolvedWarehouse) -> list[str]:
+        self.listed.append(warehouse)
+        if self.error is not None:
+            raise self.error
+        return list(self.names)
+
+    def drop(self, warehouse: ResolvedWarehouse, schema: str) -> None:
+        self.dropped.append(schema)
+        self.dropped_from.append(warehouse)
+
+    def delete(self, environment: str) -> None:
+        self.deleted_state.append(environment)
+
+
+@dataclass
+class FakeLocks:
+    """Stands in for warehouse_lock; `events` interleaves lock entry/exit with test marks."""
+
+    error: Exception | None = None
+    events: list[tuple[str, ...]] = field(default_factory=list)
+    warehouses: list[ResolvedWarehouse] = field(default_factory=list)
+    timeouts: list[float] = field(default_factory=list)
+    pipelines: list[str | None] = field(default_factory=list)
+
+    @contextmanager
+    def build(
+        self,
+        warehouse: ResolvedWarehouse,
+        project: Path,
+        environment: str,
+        timeout: float = DEFAULT_LOCK_TIMEOUT,
+        pipeline: str | None = None,
+    ) -> Iterator[None]:
+        self.timeouts.append(timeout)
+        self.pipelines.append(pipeline)
+        if self.error is not None:
+            raise self.error
+        self.warehouses.append(warehouse)
+        self.events.append(("enter", environment))
+        try:
+            yield
+        finally:
+            self.events.append(("exit", environment))
+
+    def mark(self, event: str) -> None:
+        self.events.append((event,))
+
+
+@dataclass
+class FakeEnvironmentWarehouse:
+    """The EnvironmentWarehouse port in memory: every opening hands out these same fakes.
+
+    Openings go through `locks`, so a run records its lock_timeout and a set `locks.error`
+    refuses it; a `busy` read raises WarehouseBusy.
+    """
+
+    environment: str = "dev"
+    warehouse: ResolvedWarehouse = field(default_factory=lambda: ResolvedDuckDb("dev.duckdb"))
+    opener: Opener = Opener.PERSON
+    lock_environment: str | None = None
+    layout: SchemaLayout = field(default_factory=SchemaLayout.default)
+    sync: RecordingSync = field(default_factory=RecordingSync)
+    transform: FakeTransform = field(default_factory=FakeTransform)
+    reverse_sync: FakeReverseSync = field(default_factory=FakeReverseSync)
+    fingerprints: FakeFingerprintStore = field(default_factory=FakeFingerprintStore)
+    files: FakeProjectFiles = field(default_factory=FakeProjectFiles)
+    deploy_state: FakeDeployStateStore | None = field(default_factory=FakeDeployStateStore)
+    snapshots: FakeSnapshotStore = field(default_factory=FakeSnapshotStore)
+    load_history: FakeLoadHistory | None = None
+    load_baseline: FakeLoadBaselineReader | None = None
+    alerted_state: FakeAlertedStateStore = field(default_factory=FakeAlertedStateStore)
+    last_loaded: FakeLastLoadedReader = field(default_factory=FakeLastLoadedReader)
+    state_folder_message: str | None = None
+    busy: bool = False
+    locks: FakeLocks = field(default_factory=FakeLocks)
+    sync_calls: list[tuple[str, SyncRewind | None]] = field(default_factory=list)
+    first_changed: list[int | None] = field(default_factory=list)
+
+    @contextmanager
+    def for_run(
+        self, pipeline: Pipeline, lock_timeout: float = DEFAULT_LOCK_TIMEOUT
+    ) -> Iterator["FakeRunHandle"]:
+        with self.locks.build(
+            self.warehouse, Path("."), self._lock_environment, lock_timeout, pipeline.name
+        ):
+            yield FakeRunHandle(self)
+
+    @contextmanager
+    def for_read(self) -> Iterator["FakeReadHandle"]:
+        if self.busy:
+            raise WarehouseBusy()
+        yield FakeReadHandle(self)
+
+    @contextmanager
+    def for_repair(self, wait: float) -> Iterator["FakeRepairHandle"]:
+        with self.locks.build(self.warehouse, Path("."), self._lock_environment, wait):
+            yield FakeRepairHandle(self)
+
+    @property
+    def _lock_environment(self) -> str:
+        """A Branch Environment takes stage's lock."""
+        return self.environment if self.lock_environment is None else self.lock_environment
+
+
+@dataclass(frozen=True)
+class _FakeOpening:
+    _opened: FakeEnvironmentWarehouse
+
+    @property
+    def environment(self) -> str:
+        return self._opened.environment
+
+    @property
+    def warehouse(self) -> ResolvedWarehouse:
+        return self._opened.warehouse
+
+
+@dataclass(frozen=True)
+class FakeRunHandle(_FakeOpening):
+    @property
+    def layout(self) -> SchemaLayout:
+        return self._opened.layout
+
+    @property
+    def fingerprints(self) -> FakeFingerprintStore:
+        return self._opened.fingerprints
+
+    @property
+    def fingerprinting(self) -> StepFingerprinting:
+        return StepFingerprinting(self._opened.fingerprints, self._opened.files)
+
+    @property
+    def deploy_state(self) -> FakeDeployStateStore | None:
+        return self._opened.deploy_state
+
+    @property
+    def snapshots(self) -> FakeSnapshotStore:
+        return self._opened.snapshots
+
+    @property
+    def load_history(self) -> FakeLoadHistory | None:
+        return self._opened.load_history
+
+    @property
+    def load_baseline(self) -> FakeLoadBaselineReader | None:
+        return self._opened.load_baseline
+
+    @property
+    def state_folder_message(self) -> str | None:
+        return self._opened.state_folder_message
+
+    def sync(self, pipeline_file: str, rewind: SyncRewind | None = None) -> RecordingSync:
+        self._opened.sync_calls.append((pipeline_file, rewind))
+        return self._opened.sync
+
+    def transform(self, first_changed: int | None = None) -> FakeTransform:
+        self._opened.first_changed.append(first_changed)
+        return self._opened.transform
+
+    def reverse_sync(self, first_changed: int | None = None) -> FakeReverseSync:
+        self._opened.first_changed.append(first_changed)
+        return self._opened.reverse_sync
+
+
+@dataclass(frozen=True)
+class FakeReadHandle(_FakeOpening):
+    @property
+    def snapshots(self) -> FakeSnapshotStore:
+        return self._opened.snapshots
+
+    @property
+    def alerted_state(self) -> FakeAlertedStateStore:
+        return self._opened.alerted_state
+
+    @property
+    def last_loaded(self) -> FakeLastLoadedReader:
+        return self._opened.last_loaded
+
+    @contextmanager
+    def hold(self) -> Iterator[None]:
+        if self._opened.busy:
+            raise WarehouseBusy()
+        yield
+
+    def sync(self, pipeline_file: str) -> RecordingSync:
+        self._opened.sync_calls.append((pipeline_file, None))
+        return self._opened.sync
+
+
+@dataclass(frozen=True)
+class FakeRepairHandle(_FakeOpening):
+    @property
+    def fingerprints(self) -> FakeFingerprintStore:
+        return self._opened.fingerprints
+
+    @property
+    def deploy_state(self) -> FakeDeployStateStore | None:
+        return self._opened.deploy_state

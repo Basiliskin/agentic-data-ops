@@ -68,3 +68,5 @@
 - 2026-12-04 | horizon 32 | completed | 6 phases, 1 amendment; run --all dependency order, stale load drop, unstamped folder move-aside; h24 Postgres tests found+fixed first-load race and empty full-refresh reads
 - 2026-12-04 | horizon 33 | planned | 6 phases (volume rule, run halt + read port, history store column + read, run wiring, docs/ADR-0021, Postgres Server spike e2e); gate passed (0 blockers, 3 majors healed)
 - 2026-12-05 | horizon 33 | completed | 6 phases; volume_anomaly halts stage/prod Sync tables on spikes/drops vs load history (ADR-0021); Postgres Server e2e proves halt (local 8/8, CI not yet run)
+- 2026-12-05 | horizon 34 | planned | 6 phases (port+locks+records, Step pieces+Branch rules, run commands, accept/drop/rollback, Server+MCP, delete shims+copied fakes); gate passed (0 blockers, 1 major healed)
+- 2026-12-05 | horizon 34 | completed — 6/6 phases (Environment Warehouse port; old build_* shims and copied fakes gone), 1 amendment; unit gate 100%; uncommitted, CI e2e not yet run

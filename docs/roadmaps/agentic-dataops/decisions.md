@@ -256,3 +256,7 @@
 - 2026-12-04 | horizon 33 | In adops backfill only the rewound table skips volume_anomaly and its Load Record is marked is_backfill; other tables are checked and count — user choice
 - 2026-12-04 | horizon 33 | A failed Load Baseline read passes volume_anomaly with a type-only message; never fails or retries the Step
 - 2026-12-04 | horizon 33 | volume_anomaly proof is unit tests plus one Postgres Server e2e case with 5 seeded history rows; if the job passes 20 min, raise its timeout — user choice
+- 2026-12-05 | horizon 34 | WarehouseSnapshotStore keeps read_only, but only the Environment Warehouse read opening sets it; callers never do. Supersedes h14's 'not a new port' — user choice
+- 2026-12-05 | horizon 34 | The Opener (person, Server, Assistant) given once at opening replaces the assistant_run flag; secret filter + dbt External Access off still Assistant-only; the hidden assistant_run command keeps its name
+- 2026-12-05 | horizon 34 | The freshness sensor uses the shared read opening: no DuckDB lock-file creation; WarehouseBusy maps to the same WAREHOUSE_BUSY reply — user choice, the one accepted h34 behaviour change
+- 2026-12-05 | horizon 34 | h34 is done on unit tests (real DuckDB + Postgres module tests, 100% coverage) plus both CI e2e jobs green; no local Server run or AWS trial — user choice

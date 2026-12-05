@@ -5,12 +5,12 @@ from zoneinfo import ZoneInfo
 
 import typer
 
+from adops.application.environment_warehouse import SyncRewind
 from adops.application.run_pipeline import pick_environment
 from adops.domain.checks import SyncMode
 from adops.domain.loader import load_pipeline, load_project_settings
 from adops.domain.pipeline import Pipeline, SyncStep
 from adops.domain.run_log import is_plain_name
-from adops.infrastructure.dlt_sync import CursorRewind
 from adops.interface.run_command import (
     PIPELINES_DIR,
     RUN_ERRORS,
@@ -53,7 +53,7 @@ def backfill(
         _refuse_unless_incremental(load_pipeline(pipeline_text), table)
     except RUN_ERRORS as error:
         fail(*error_lines(error))
-    rewind = CursorRewind(table, _parse_start(start, ZoneInfo(settings.timezone)))
+    rewind = SyncRewind(table, _parse_start(start, ZoneInfo(settings.timezone)))
     run_one(root, pipeline, env, None, False, rewind=rewind)
 
 

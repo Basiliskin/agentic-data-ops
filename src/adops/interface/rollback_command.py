@@ -6,8 +6,8 @@ from typing import Annotated
 
 import typer
 
+from adops.application.environment_warehouse import Opener
 from adops.application.ports import WarehouseLocked, WarehouseUnreachable
-from adops.application.run_pipeline import pick_environment
 from adops.domain.loader import load_project_settings
 from adops.infrastructure.dagster_server import DagsterInstance, unfinished_runs
 from adops.infrastructure.release_folders import (
@@ -17,6 +17,7 @@ from adops.infrastructure.release_folders import (
     previous_release,
     switch_current,
 )
+from adops.interface import run_command
 from adops.interface.release_command import (
     CONFIG_SECTION,
     UPGRADE_PLAYBOOK,
@@ -25,14 +26,10 @@ from adops.interface.release_command import (
 )
 from adops.interface.run_command import (
     RUN_ERRORS,
-    build_deploy_state_store,
-    build_fingerprint_store,
-    build_warehouse_lock,
     error_lines,
     fail,
     project_env,
     read_settings,
-    resolve_environment_warehouse,
 )
 
 NOTHING_CHANGED = "Nothing was changed."
@@ -74,8 +71,14 @@ def server_rollback(
         )
     project = server_dir / CURRENT
     try:
-        settings = pick_environment(load_project_settings(read_settings(project)).environments, env)
-        warehouse = resolve_environment_warehouse(settings, project_env(project))
+        opening = run_command.build_environment_warehouse(
+            project,
+            load_project_settings(read_settings(project)),
+            env,
+            None,
+            Opener.PERSON,
+            env=project_env(project),
+        )
     except RUN_ERRORS as error:
         fail(*error_lines(error), NOTHING_CHANGED)
     unfinished = _unfinished_runs(env)
@@ -84,17 +87,16 @@ def server_rollback(
             f"{unfinished} run(s) of the {env} Environment, or with no recorded Environment, "
             f"are not finished. Wait for them, then roll back again. {NOTHING_CHANGED}"
         )
-    kind = settings.warehouse.type
     with ExitStack() as held:
         try:
-            held.enter_context(build_warehouse_lock(warehouse, project, env, timeout=0))
+            repair = held.enter_context(opening.for_repair(wait=0))
         except WarehouseLocked:
             fail(f"Another run is using the {env} Warehouse; roll back later. {NOTHING_CHANGED}")
         except WarehouseUnreachable:
             fail(f"Could not reach the {env} Warehouse. {NOTHING_CHANGED}")
         try:
-            build_fingerprint_store(project, env, kind, warehouse).clear()
-            build_deploy_state_store(project, env, kind, warehouse).clear()
+            repair.fingerprints.clear()
+            repair.deploy_state.clear()
         except WarehouseUnreachable:
             fail(
                 f"Could not clear the {env} deploy state; current still points at "
