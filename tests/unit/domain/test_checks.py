@@ -301,6 +301,88 @@ def test_without_skip_checks_nothing_is_skipped(table):
     assert CheckStatus.SKIPPED not in {r.status for r in results}
 
 
+MONGO_ORDERS = SyncTable(name="orders", mode="incremental", primary_key="_id", cursor="updated_at")
+MONGO_FACTS = SourceFacts(True, frozenset({"_id", "updated_at"}), row_count=3)
+
+
+def cursor_field_result(table, documents_without_cursor):
+    facts = SourceFacts(
+        True,
+        frozenset({"_id", "updated_at"}),
+        row_count=3,
+        documents_without_cursor=documents_without_cursor,
+    )
+    return {r.check: r for r in evaluate_preflight_checks(table, facts)}.get("cursor_field_present")
+
+
+def test_source_facts_leave_the_missing_cursor_count_unmeasured_by_default():
+    assert MONGO_FACTS.documents_without_cursor is None
+
+
+def test_cursor_field_present_passes_when_every_document_has_the_cursor():
+    assert cursor_field_result(MONGO_ORDERS, 0) == CheckResult(
+        "cursor_field_present",
+        "orders",
+        CheckStatus.PASS,
+        "orders: cursor_field_present passed",
+    )
+
+
+def test_cursor_field_present_fails_naming_the_count_and_the_cursor_field():
+    assert cursor_field_result(MONGO_ORDERS, 1204) == CheckResult(
+        "cursor_field_present",
+        "orders",
+        CheckStatus.FAIL,
+        "orders: cursor_field_present failed — 1,204 documents have no updated_at",
+    )
+
+
+def test_cursor_field_present_is_skipped_with_its_reason_and_not_evaluated():
+    table = SyncTable(
+        name="orders",
+        mode="incremental",
+        primary_key="_id",
+        cursor="updated_at",
+        skip_checks=SkipChecks(checks=["cursor_field_present"], reason="old rows never change"),
+    )
+
+    assert cursor_field_result(table, 1204) == CheckResult(
+        "cursor_field_present",
+        "orders",
+        CheckStatus.SKIPPED,
+        "orders: cursor_field_present skipped — old rows never change",
+    )
+
+
+def test_cursor_field_present_runs_after_the_other_preflight_checks():
+    facts = SourceFacts(True, frozenset({"_id", "updated_at"}), documents_without_cursor=0)
+
+    assert [r.check for r in evaluate_preflight_checks(MONGO_ORDERS, facts)] == [
+        "source_tables_exist",
+        "source_not_empty",
+        "cursor_field_present",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("table", "documents_without_cursor"),
+    [
+        (MONGO_ORDERS, None),
+        (INCREMENTAL, None),
+        (SyncTable(name="orders", mode="full_refresh", primary_key="_id"), 5),
+    ],
+)
+def test_cursor_field_present_yields_no_result_unless_measured_on_an_incremental_table(
+    table, documents_without_cursor
+):
+    assert cursor_field_result(table, documents_without_cursor) is None
+
+
+def test_cursor_field_present_is_not_a_check_of_any_mode():
+    assert all(CheckName.CURSOR_FIELD_PRESENT not in checks for checks in CHECKS_BY_MODE.values())
+    assert CheckName.CURSOR_FIELD_PRESENT not in INCREMENTAL.applicable_checks()
+
+
 NOW = datetime(2031, 3, 1, 12, 0, tzinfo=UTC)
 DECLARED = FULL.model_copy(
     update={

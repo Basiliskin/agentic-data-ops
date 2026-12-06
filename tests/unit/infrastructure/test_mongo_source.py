@@ -1,10 +1,11 @@
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 
+import pendulum
 import pytest
 from bson import Binary, Decimal128, Int64, ObjectId, Regex
-from mongo_fakes import CAPPED, NORMAL, TIME_SERIES, VIEW, FakeMongo
+from mongo_fakes import CAPPED, NORMAL, TIME_SERIES, VIEW, FakeMongo, matches
 from pymongo.errors import (
     AutoReconnect,
     ConnectionFailure,
@@ -15,6 +16,7 @@ from pymongo.errors import (
 from adops.application.ports import ResolvedMongo, SourceUnreachable
 from adops.domain.document_shape import CollectionKind
 from adops.infrastructure.mongo_source import (
+    CursorBound,
     answers_ping,
     mongo_client,
     open_collection,
@@ -24,6 +26,7 @@ from adops.infrastructure.mongo_source import (
 SENTINEL = "S3NTINEL-mongo-source"
 SOURCE = ResolvedMongo(f"mongodb://adops:{SENTINEL}@mongo.example/shop", "shop")
 OID = ObjectId("65f0c0ffee0000000000abcd")
+HEX_TEXT = "65f0c0ffee0000000000abcd"
 UNREACHABLE = [
     ServerSelectionTimeoutError(f"mongo.example:27017 {SENTINEL}"),
     ConnectionFailure(f"connection to mongo.example {SENTINEL} refused"),
@@ -212,3 +215,215 @@ def test_the_int32_boundaries_stay_int32():
     document = read_document({"low": -(2**31), "high": 2**31 - 1, "over": 2**31})
 
     assert document.outline == {"low": "int32", "high": "int32", "over": "int64"}
+
+
+AT = datetime(2026, 3, 1, 12, 30, tzinfo=UTC)
+DATED = [
+    {"_id": 1, "updated_at": AT - timedelta(days=1)},
+    {"_id": 2, "updated_at": AT},
+    {"_id": 3, "updated_at": AT + timedelta(days=1)},
+]
+
+
+def filtered(documents, bound):
+    mongo = FakeMongo()
+    orders = mongo.add("orders", documents)
+    with open_collection(SOURCE, "orders", mongo.factory) as collection:
+        read = list(collection.documents(bound))
+    return [document.values["_id"] for document in read], orders.filters
+
+
+def test_documents_without_a_bound_are_read_with_an_unfiltered_find():
+    ids, filters = filtered(DATED, None)
+
+    assert ids == [1, 2, 3]
+    assert filters == [("find", None)]
+
+
+def test_a_bound_reads_the_saved_cursor_and_everything_after_it():
+    ids, filters = filtered(DATED, CursorBound("updated_at", AT))
+
+    assert ids == [2, 3]
+    assert filters == [
+        ("find_one", {"updated_at": {"$exists": True, "$ne": None}}),
+        ("find", {"updated_at": {"$gte": AT}}),
+    ]
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        "2026-03-01T12:30:00+00:00",
+        "2026-03-01T14:30:00+02:00",
+        "2026-03-01T12:30:00",
+        datetime(2026, 3, 1, 12, 30),
+        datetime(2026, 3, 1, 7, 30, tzinfo=timezone(timedelta(hours=-5))),
+        pendulum.datetime(2026, 3, 1, 12, 30, tz="UTC"),
+    ],
+)
+def test_a_saved_date_cursor_becomes_an_aware_utc_datetime(saved):
+    ids, filters = filtered(DATED, CursorBound("updated_at", saved))
+
+    restored = filters[-1][1]["updated_at"]["$gte"]
+    assert restored == AT
+    assert type(restored) is datetime
+    assert restored.tzinfo is UTC
+    assert ids == [2, 3]
+
+
+def test_a_saved_day_on_a_date_field_starts_at_midnight_utc():
+    _, filters = filtered(DATED, CursorBound("updated_at", date(2026, 3, 1)))
+
+    assert filters[-1] == ("find", {"updated_at": {"$gte": datetime(2026, 3, 1, tzinfo=UTC)}})
+
+
+@pytest.mark.parametrize("saved", ["not a date", 17])
+def test_a_saved_value_that_is_no_date_is_passed_through_on_a_date_field(saved):
+    _, filters = filtered(DATED, CursorBound("updated_at", saved))
+
+    assert filters[-1] == ("find", {"updated_at": {"$gte": saved}})
+
+
+def test_saved_hex_text_becomes_an_object_id_when_the_field_holds_object_ids():
+    later = ObjectId("65f0c0ffee0000000000abce")
+    documents = [{"_id": OID}, {"_id": later}]
+
+    ids, filters = filtered(documents, CursorBound("_id", str(later)))
+
+    restored = filters[-1][1]["_id"]["$gte"]
+    assert isinstance(restored, ObjectId)
+    assert restored == later
+    assert ids == [str(later)]
+
+
+@pytest.mark.parametrize("saved", ["65f0", 42])
+def test_a_saved_value_that_is_no_object_id_is_passed_through_on_an_object_id_field(saved):
+    _, filters = filtered([{"_id": OID}], CursorBound("_id", saved))
+
+    assert filters[-1] == ("find", {"_id": {"$gte": saved}})
+
+
+def test_hex_looking_text_stays_text_when_the_field_holds_text():
+    documents = [{"_id": 1, "code": HEX_TEXT}, {"_id": 2, "code": "f" * 24}]
+
+    ids, filters = filtered(documents, CursorBound("code", HEX_TEXT))
+
+    restored = filters[-1][1]["code"]["$gte"]
+    assert type(restored) is str
+    assert ids == [1, 2]
+
+
+def test_a_field_no_document_holds_leaves_the_saved_value_unconverted():
+    documents = [{"_id": 1, "updated_at": None}, {"_id": 2}]
+
+    ids, filters = filtered(documents, CursorBound("updated_at", "2026-03-01T12:30:00"))
+
+    assert filters[-1] == ("find", {"updated_at": {"$gte": "2026-03-01T12:30:00"}})
+    assert ids == []
+
+
+def test_documents_are_counted_with_the_query_given():
+    mongo = FakeMongo()
+    orders = mongo.add("orders", [{"_id": 1, "n": None}, {"_id": 2}, {"_id": 3, "n": 4}])
+
+    with open_collection(SOURCE, "orders", mongo.factory) as collection:
+        assert collection.count_documents({}) == 3
+        assert collection.count_documents({"n": None}) == 2
+        assert collection.count_documents({"n": 4}) == 1
+
+    assert orders.filters == [
+        ("count_documents", {}),
+        ("count_documents", {"n": None}),
+        ("count_documents", {"n": 4}),
+    ]
+
+
+@pytest.mark.parametrize("error", UNREACHABLE)
+def test_an_unreachable_server_while_counting_names_only_the_table(error):
+    mongo = FakeMongo()
+    mongo.add("orders", []).count_error = error
+
+    with pytest.raises(SourceUnreachable) as raised:
+        with open_collection(SOURCE, "orders", mongo.factory) as collection:
+            collection.count_documents({})
+
+    assert raised.value.table == "orders"
+    assert SENTINEL not in str(raised.value)
+
+
+@pytest.mark.parametrize("error", UNREACHABLE)
+def test_an_unreachable_server_while_sampling_the_cursor_type_names_only_the_table(error):
+    mongo = FakeMongo()
+    mongo.add("orders", DATED).find_one_error = error
+
+    with pytest.raises(SourceUnreachable) as raised:
+        with open_collection(SOURCE, "orders", mongo.factory) as collection:
+            list(collection.documents(CursorBound("updated_at", AT)))
+
+    assert raised.value.table == "orders"
+    assert SENTINEL not in str(raised.value)
+
+
+def cursor_kind_of(documents: list[dict]) -> str | None:
+    mongo = FakeMongo()
+    orders = mongo.add("orders", documents)
+    with open_collection(SOURCE, "orders", mongo.factory) as collection:
+        kind = collection.cursor_kind("updated_at")
+    assert orders.filters == [("find_one", {"updated_at": {"$exists": True, "$ne": None}})]
+    return kind
+
+
+@pytest.mark.parametrize(
+    ("held", "kind"),
+    [
+        (datetime(2026, 3, 1, tzinfo=UTC), "datetime"),
+        (OID, "objectid"),
+        (7, "number"),
+        (Int64(7), "number"),
+        (1.5, "number"),
+        (Decimal128("1.5"), "number"),
+        ("2026-03-01", "other"),
+        (True, "other"),
+    ],
+)
+def test_the_cursor_kind_is_judged_from_one_document_holding_the_field(held, kind):
+    documents = [{"_id": 1}, {"_id": 2, "updated_at": None}, {"_id": 3, "updated_at": held}]
+
+    assert cursor_kind_of(documents) == kind
+
+
+def test_no_cursor_kind_when_no_document_holds_the_field():
+    assert cursor_kind_of([{"_id": 1}, {"_id": 2, "updated_at": None}]) is None
+
+
+@pytest.mark.parametrize("error", UNREACHABLE)
+def test_an_unreachable_server_while_judging_the_cursor_kind_names_only_the_table(error):
+    mongo = FakeMongo()
+    mongo.add("orders", DATED).find_one_error = error
+
+    with pytest.raises(SourceUnreachable) as raised:
+        with open_collection(SOURCE, "orders", mongo.factory) as collection:
+            collection.cursor_kind("updated_at")
+
+    assert raised.value.table == "orders"
+    assert SENTINEL not in str(raised.value)
+
+
+@pytest.mark.parametrize("error", UNREACHABLE)
+def test_an_unreachable_server_during_a_filtered_read_names_only_the_table(error):
+    mongo = FakeMongo()
+    mongo.add("orders", DATED).find_error = error
+
+    with pytest.raises(SourceUnreachable) as raised:
+        with open_collection(SOURCE, "orders", mongo.factory) as collection:
+            list(collection.documents(CursorBound("updated_at", AT)))
+
+    assert raised.value.table == "orders"
+
+
+@pytest.mark.parametrize(
+    "query", [{"$and": []}, {"n": {"$gt": 1}}, {"n": {"$gt3": 1}}, {"$or": [{"n": {"$in": [1]}}]}]
+)
+def test_the_fake_refuses_operators_it_does_not_know(query):
+    with pytest.raises(NotImplementedError):
+        matches({"n": 2}, query)

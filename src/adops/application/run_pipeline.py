@@ -361,7 +361,7 @@ class PlannedStep:
         return self.step.name
 
     def __call__(self, sync: Sync) -> StepOutcome:
-        source_facts = self._guard(lambda: sync.preflight(self.step, self.source))
+        source_facts = self._guard(lambda: sync.preflight(self.step, self.source, self.warehouse))
         checks: list[CheckResult] = []
         for table in self.step.tables:
             checks += evaluate_preflight_checks(table, source_facts.get(table.name, NOT_IN_SOURCE))

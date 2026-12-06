@@ -138,7 +138,9 @@ class RecordingSync:
     fail_preflight_of: dict[str, Exception] = field(default_factory=dict)
     calls: list[tuple[str, str]] = field(default_factory=list)
 
-    def preflight(self, step: SyncStep, source: ResolvedConnection) -> Mapping[str, SourceFacts]:
+    def preflight(
+        self, step: SyncStep, source: ResolvedConnection, warehouse: ResolvedWarehouse
+    ) -> Mapping[str, SourceFacts]:
         self.calls.append(("preflight", step.name))
         if step.name in self.fail_preflight_of:
             raise self.fail_preflight_of[step.name]

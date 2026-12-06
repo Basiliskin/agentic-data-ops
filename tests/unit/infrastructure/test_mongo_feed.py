@@ -9,6 +9,7 @@ from adops.application.ports import CollectionKindRefused, ResolvedMongo
 from adops.domain.document_shape import CollectionKind, DocumentSettings
 from adops.domain.pipeline import SyncStep
 from adops.infrastructure.mongo_feed import MongoFeed, document_settings
+from adops.infrastructure.mongo_source import CursorBound
 
 SOURCE = ResolvedMongo("mongodb://adops:S3NTINEL@mongo.example/shop", "shop")
 OID = ObjectId("65f0c0ffee0000000000abcd")
@@ -56,6 +57,7 @@ def test_preflight_reports_the_main_table_and_keeps_the_documents_for_the_load()
     assert facts.row_count == 1
     assert facts.document.kind is CollectionKind.NORMAL
     assert facts.document.child_tables == ("orders__items",)
+    assert facts.documents_without_cursor is None
     assert table.documents_read == 1
 
 
@@ -289,3 +291,99 @@ def test_decimal_values_are_loaded_as_decimals():
     _, table = fed([{"_id": OID, "price": Decimal128("12.50")}])
 
     assert rows(table)[0]["price"] == Decimal("12.50")
+
+
+AT = datetime(2026, 3, 1, tzinfo=UTC)
+
+
+def incremental(documents: list[dict], after: object = None, info: dict | None = None):
+    mongo = FakeMongo()
+    orders = mongo.add("orders", documents, **({} if info is None else {"info": info}))
+    feed = MongoFeed(mongo.factory)
+    step = orders_step(mode="incremental", cursor="updated_at")
+    bound = None if after is None else CursorBound("updated_at", after)
+    facts = feed.preflight(step, step.tables[0], SOURCE, bound)
+    return facts, feed.take(step, step.tables[0]), orders
+
+
+def test_a_quiet_incremental_batch_is_judged_on_the_whole_collection():
+    documents = [{"_id": n, "updated_at": AT, "amount": n} for n in (1, 2, 3)]
+
+    facts, table, _ = incremental(documents, after=datetime(2026, 4, 1, tzinfo=UTC))
+
+    assert facts.table_exists is True
+    assert facts.row_count == 3
+    assert facts.documents_without_cursor == 0
+    assert facts.columns == {"_id", "updated_at"}
+    assert facts.column_types == {}
+    assert facts.document.documents_read == 0
+    assert table.documents_read == 0
+
+
+def test_an_incremental_batch_loads_only_documents_at_or_past_the_saved_cursor():
+    documents = [
+        {"_id": 1, "updated_at": AT, "amount": 1},
+        {"_id": 2, "updated_at": datetime(2026, 3, 2, tzinfo=UTC), "note": "late"},
+    ]
+
+    facts, table, orders = incremental(documents, after="2026-03-02T00:00:00+00:00")
+
+    assert [document.values["_id"] for document in table.documents] == [2]
+    assert facts.row_count == 2
+    assert facts.columns == {"_id", "updated_at", "note"}
+    assert facts.column_types == {"_id": "bigint", "updated_at": "timestamp", "note": "text"}
+    assert facts.documents_without_cursor == 0
+    assert ("count_documents", {}) in orders.filters
+
+
+def test_documents_with_a_missing_or_null_cursor_are_counted_over_the_whole_collection():
+    documents = [
+        {"_id": 1, "updated_at": AT},
+        {"_id": 2},
+        {"_id": 3, "updated_at": None},
+    ]
+
+    facts, table, orders = incremental(documents, after=AT)
+
+    assert facts.documents_without_cursor == 2
+    assert facts.row_count == 3
+    assert facts.columns == {"_id", "updated_at"}
+    assert table.documents_read == 1
+    assert (
+        "count_documents",
+        {"$or": [{"updated_at": {"$exists": False}}, {"updated_at": None}]},
+    ) in orders.filters
+
+
+def test_a_first_incremental_read_without_a_saved_cursor_reads_everything():
+    documents = [{"_id": 1, "updated_at": AT}, {"_id": 2}]
+
+    facts, table, orders = incremental(documents)
+
+    assert table.documents_read == 2
+    assert facts.row_count == 2
+    assert facts.documents_without_cursor == 1
+    assert ("find", None) in orders.filters
+
+
+def test_a_collection_where_no_document_holds_the_cursor_reports_it_missing():
+    facts, _, _ = incremental([{"_id": 1}, {"_id": 2, "updated_at": None}], after=AT)
+
+    assert facts.documents_without_cursor == 2
+    assert facts.row_count == 2
+    assert facts.columns == frozenset()
+
+
+def test_an_empty_incremental_collection_reports_no_rows_and_no_columns():
+    facts, _, _ = incremental([], after=AT)
+
+    assert (facts.table_exists, facts.row_count, facts.documents_without_cursor) == (True, 0, 0)
+    assert facts.columns == frozenset()
+
+
+@pytest.mark.parametrize(("info", "kind"), [(VIEW, "view"), (TIME_SERIES, "time-series")])
+def test_views_and_time_series_are_still_refused_for_incremental(info, kind):
+    with pytest.raises(CollectionKindRefused) as raised:
+        incremental([{"_id": 1, "updated_at": AT}], after=AT, info=info)
+
+    assert raised.value.reason == f"{kind} collections can only be synced by Full Refresh"

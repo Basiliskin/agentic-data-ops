@@ -18,7 +18,7 @@ from adops.domain.environment import Environment
 from adops.domain.loader import load_project_settings
 from adops.domain.pipeline import SyncStep
 from adops.infrastructure.adops_store import WarehouseSnapshotStore
-from adops.infrastructure.dlt_sync import DltSync
+from adops.infrastructure.dlt_sync import CursorRewind, DltSync
 
 PIPELINE = "shop"
 SOURCE = "shop"
@@ -118,22 +118,25 @@ class ConnectorProject:
     def environment(self) -> Environment:
         return load_project_settings(self.settings_text).environments["dev"]
 
-    def sync(self) -> DltSync:
-        return DltSync(self.directory, PIPELINE, environment="dev", warehouse_kind="duckdb")
+    def sync(self, rewind: CursorRewind | None = None) -> DltSync:
+        return DltSync(
+            self.directory, PIPELINE, environment="dev", warehouse_kind="duckdb", rewind=rewind
+        )
 
     def snapshots(self) -> WarehouseSnapshotStore:
         return WarehouseSnapshotStore(self.directory, "duckdb", environment="dev")
 
-    def run(self, *steps: dict[str, Any]) -> RunResult:
+    def run(self, *steps: dict[str, Any], rewind: CursorRewind | None = None) -> RunResult:
         pipeline_text = yaml.safe_dump({"name": PIPELINE, "steps": list(steps)})
         return run_pipeline(
             pipeline_text,
             self.settings_text,
             "dev",
             self.env,
-            self.sync(),
+            self.sync(rewind),
             self.snapshots(),
             FixedClock(),
+            backfill_table=None if rewind is None else rewind.table,
         )
 
     def planned(self, step: dict[str, Any], source: ResolvedSource) -> PlannedStep:

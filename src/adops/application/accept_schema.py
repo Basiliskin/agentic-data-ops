@@ -101,11 +101,11 @@ def find_schema_changes(
         env, secret_references(environment.warehouse, [source_connection])
     )
     source = resolve_source(source_connection, secrets)
-    facts = sync.preflight(step, source)[owner.name]
+    warehouse = resolve_warehouse(environment.warehouse, secrets)
+    facts = sync.preflight(step, source, warehouse)[owner.name]
     if not facts.table_exists:
         raise _not_in_source(step, table)
 
-    warehouse = resolve_warehouse(environment.warehouse, secrets)
     if isinstance(source, ResolvedMongo):
         scope = SnapshotScope(snapshot_store, warehouse, pipeline.name, step.source)
         shape, previous, changes = _document_table_changes(scope, step, facts, table)

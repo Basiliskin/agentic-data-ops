@@ -1,5 +1,7 @@
 # Next horizon brief — written by horizon 37 planning (2026-12-06)
 
+> Consumed by horizon 38 planning on 2026-12-06. Not a brief for horizon 39.
+
 For horizon 38. A scope hint, not a phase list.
 
 ## Recommended scope

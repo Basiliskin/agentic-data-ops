@@ -224,7 +224,9 @@ class RecordingSync:
     notes: tuple[str, ...] = ()
     child_load_facts: dict[str, ChildLoadFacts] = field(default_factory=dict)
 
-    def preflight(self, step: SyncStep, source: ResolvedConnection) -> Mapping[str, SourceFacts]:
+    def preflight(
+        self, step: SyncStep, source: ResolvedConnection, warehouse: ResolvedWarehouse
+    ) -> Mapping[str, SourceFacts]:
         self.calls.append(("preflight", step.name))
         self.connections.append(source)
         self.sources.append(source)

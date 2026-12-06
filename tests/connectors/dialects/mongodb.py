@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
+from bson import ObjectId
 from pymongo import MongoClient
 from pymongo.database import Database
 
@@ -68,6 +69,28 @@ def insert_orders(connection: ResolvedMongo, *rows: tuple[int, str, int]) -> Non
                 for id_, at, amount in rows
             ]
         )
+
+
+def update_document(connection: ResolvedMongo, id_: Any, fields: dict[str, Any]) -> None:
+    with database(connection) as found:
+        found.orders.update_one({"_id": id_}, {"$set": fields})
+
+
+def set_items(connection: ResolvedMongo, id_: Any, items: list[dict[str, Any]]) -> None:
+    update_document(connection, id_, {"items": items})
+
+
+def unset_cursor(connection: ResolvedMongo, ids: list[Any], cursor: str = "updated_at") -> None:
+    with database(connection) as found:
+        found.orders.update_many({"_id": {"$in": ids}}, {"$unset": {cursor: ""}})
+
+
+def insert_objectid_orders(connection: ResolvedMongo, *created: datetime) -> list[ObjectId]:
+    """Orders keyed by ObjectIds minted at the given times, so a rewind date falls between them."""
+    ids = [ObjectId.from_datetime(at) for at in created]
+    with database(connection) as found:
+        found.orders.insert_many([{"_id": id_, "amount": 1} for id_ in ids])
+    return ids
 
 
 def delete_row(connection: ResolvedMongo, table: str, id_: int) -> None:

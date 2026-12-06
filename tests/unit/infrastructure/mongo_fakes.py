@@ -6,6 +6,38 @@ NORMAL = {"type": "collection", "options": {}}
 CAPPED = {"type": "collection", "options": {"capped": True, "size": 4096}}
 VIEW = {"type": "view", "options": {"viewOn": "orders", "pipeline": []}}
 TIME_SERIES = {"type": "timeseries", "options": {"timeseries": {"timeField": "at"}}}
+_ABSENT = object()
+
+
+def matches(document: Mapping[str, Any], query: Mapping[str, Any]) -> bool:
+    """MongoDB's meaning of the few top-level operators adops sends; any other one raises."""
+    for key, condition in query.items():
+        if key == "$or":
+            if not any(matches(document, branch) for branch in condition):
+                return False
+        elif key.startswith("$"):
+            raise NotImplementedError(key)
+        elif not _field_matches(document.get(key, _ABSENT), condition):
+            return False
+    return True
+
+
+def _field_matches(value: Any, condition: Any) -> bool:
+    if not isinstance(condition, Mapping):
+        if condition is None:
+            return value is _ABSENT or value is None
+        return value == condition
+    return all(_operator_matches(value, op, operand) for op, operand in condition.items())
+
+
+def _operator_matches(value: Any, op: str, operand: Any) -> bool:
+    if op == "$exists":
+        return (value is not _ABSENT) is operand
+    if op == "$ne":
+        return not _field_matches(value, operand)
+    if op == "$gte":
+        return type(value) is type(operand) and value >= operand
+    raise NotImplementedError(op)
 
 
 class FakeCollection:
@@ -14,14 +46,33 @@ class FakeCollection:
         self.info = info
         self.find_calls = 0
         self.find_error: Exception | None = None
+        self.count_error: Exception | None = None
+        self.find_one_error: Exception | None = None
+        self.filters: list[tuple[str, Mapping[str, Any] | None]] = []
 
-    def find(self) -> Iterator[Mapping[str, Any]]:
+    def find(self, filter: Mapping[str, Any] | None = None) -> Iterator[Mapping[str, Any]]:
         self.find_calls += 1
-        documents = list(self.documents)
+        self.filters.append(("find", filter))
+        documents = self._matching(filter or {})
         error = self.find_error
         yield from documents
         if error is not None:
             raise error
+
+    def find_one(self, filter: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        self.filters.append(("find_one", filter))
+        if self.find_one_error is not None:
+            raise self.find_one_error
+        return next(iter(self._matching(filter)), None)
+
+    def count_documents(self, filter: Mapping[str, Any]) -> int:
+        self.filters.append(("count_documents", filter))
+        if self.count_error is not None:
+            raise self.count_error
+        return len(self._matching(filter))
+
+    def _matching(self, query: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+        return [document for document in self.documents if matches(document, query)]
 
 
 class FakeDatabase:

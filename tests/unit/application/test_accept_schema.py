@@ -109,9 +109,9 @@ def test_preflights_only_the_accepted_table():
     preflighted = []
     original = sync.preflight
 
-    def preflight(step, source):
+    def preflight(step, source, warehouse):
         preflighted.append([table.name for table in step.tables])
-        return original(step, source)
+        return original(step, source, warehouse)
 
     sync.preflight = preflight
 

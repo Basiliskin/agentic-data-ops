@@ -134,7 +134,9 @@ class SyncResult:
 class Sync(Protocol):
     """Copies a Step's allowlisted tables from a Source into the Warehouse and measures them."""
 
-    def preflight(self, step: SyncStep, source: ResolvedSource) -> Mapping[str, SourceFacts]: ...
+    def preflight(
+        self, step: SyncStep, source: ResolvedSource, warehouse: ResolvedWarehouse
+    ) -> Mapping[str, SourceFacts]: ...
 
     def sync(
         self, step: SyncStep, source: ResolvedSource, warehouse: ResolvedWarehouse

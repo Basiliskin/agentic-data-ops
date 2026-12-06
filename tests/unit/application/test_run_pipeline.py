@@ -223,8 +223,8 @@ def test_table_missing_from_preflight_report_counts_as_not_in_source():
     sync = RecordingSync()
     original = sync.preflight
 
-    def preflight_without_orders(step, source):
-        return {k: v for k, v in original(step, source).items() if k != "orders"}
+    def preflight_without_orders(step, source, warehouse):
+        return {k: v for k, v in original(step, source, warehouse).items() if k != "orders"}
 
     sync.preflight = preflight_without_orders  # type: ignore[method-assign]
 

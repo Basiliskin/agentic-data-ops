@@ -41,7 +41,9 @@ from adops.domain.pipeline import (
     SyncTable,
 )
 from adops.domain.schema_snapshot import DLT_COLUMN_PREFIX, normalize_column_type
+from adops.infrastructure.mongo_cursor import cursor_bound, cursor_path, rewind_start
 from adops.infrastructure.mongo_feed import FedTable, MongoFeed
+from adops.infrastructure.mongo_source import CursorBound
 
 NAMING = NamingConvention()
 SOURCE_CONNECT_TIMEOUT_SECONDS = 10
@@ -222,10 +224,13 @@ class DltSync:
         self._pipeline = pipeline
         self._source_kind = source_kind
         self._warehouse_kind = warehouse_kind
+        self._settled: dict[str, tuple[str, ...]] = {}
 
-    def preflight(self, step: SyncStep, source: ResolvedSource) -> Mapping[str, SourceFacts]:
+    def preflight(
+        self, step: SyncStep, source: ResolvedSource, warehouse: ResolvedWarehouse
+    ) -> Mapping[str, SourceFacts]:
         if isinstance(source, ResolvedMongo):
-            return self._preflight_documents(step, source)
+            return self._preflight_documents(step, source, warehouse)
         engine = source_engine(self._source_kind or source.kind, source)
         facts: dict[str, SourceFacts] = {}
         try:
@@ -271,31 +276,57 @@ class DltSync:
         )
 
     def _preflight_documents(
-        self, step: SyncStep, source: ResolvedMongo
+        self, step: SyncStep, source: ResolvedMongo, warehouse: ResolvedWarehouse
     ) -> Mapping[str, SourceFacts]:
-        for table in step.tables:
-            if table.mode is not SyncMode.FULL_REFRESH:
-                raise SyncFailedError(
-                    f"Pipeline {self._pipeline}, Step {step.name}, table {table.name}: "
-                    "MongoDB collections can only be synced by Full Refresh for now"
-                )
         return {
             table.name: self._guarded(
-                step, table, "preflight failed", self._documents.preflight, step, table, source
+                step,
+                table,
+                "preflight failed",
+                self._preflight_collection,
+                step,
+                table,
+                source,
+                warehouse,
             )
             for table in step.tables
         }
+
+    def _preflight_collection(
+        self, step: SyncStep, table: SyncTable, source: ResolvedMongo, warehouse: ResolvedWarehouse
+    ) -> SourceFacts:
+        if table.mode is SyncMode.FULL_REFRESH:
+            return self._documents.preflight(step, table, source)
+        rewind = self._rewind_for(table)
+        start = None
+        if rewind is not None:
+            kind = self._documents.cursor_kind(table, source)
+            start = rewind_start(kind, rewind.start, self._where(step, table), table.cursor)
+        # An unfinished load is settled before the cursor is read: an aborted one moves the
+        # cursor back, and its rows are only read again if the read starts from there.
+        pipeline = self._warehouse_pipeline(step, warehouse)
+        self._settled[step.name] = self._settled.get(step.name, ()) + _finish_pending_load(pipeline)
+        after = cursor_bound(pipeline, table)
+        if rewind is not None and after is None:
+            raise SyncFailedError(
+                f"{self._where(step, table)}: it has never been synced Incrementally, "
+                "so run it once before a backfill"
+            )
+        if start is not None:
+            after = CursorBound(cursor_path(table), start)
+        return self._documents.preflight(step, table, source, after, start)
 
     def _sync_documents(self, step: SyncStep, warehouse: ResolvedWarehouse) -> SyncResult:
         pipeline = self._warehouse_pipeline(step, warehouse)
         rows_loaded: dict[str, int] = {}
         load_facts: dict[str, LoadFacts] = {}
         child_load_facts: dict[str, ChildLoadFacts] = {}
-        notes: list[str] = []
+        settled = self._settled.pop(step.name, None)
+        notes = list(settled or ())
         for table in step.tables:
             fed = self._guarded(step, table, "load failed", self._documents.take, step, table)
             rows_loaded[table.name], load_facts[table.name], children, dropped = self._guarded(
-                step, table, "load failed", _load_documents, pipeline, table, fed
+                step, table, "load failed", _load_documents, pipeline, table, fed, settled is None
             )
             child_load_facts.update(children)
             notes += dropped
@@ -318,9 +349,10 @@ class DltSync:
         except Exception:
             reason = failed
         # Driver text can hold host:port, secrets and row values, so none of it is kept.
-        raise SyncFailedError(
-            f"Pipeline {self._pipeline}, Step {step.name}, table {table.name}: {reason}"
-        )
+        raise SyncFailedError(f"{self._where(step, table)}: {reason}")
+
+    def _where(self, step: SyncStep, table: SyncTable) -> str:
+        return f"Pipeline {self._pipeline}, Step {step.name}, table {table.name}"
 
     def _warehouse_pipeline(self, step: SyncStep, warehouse: ResolvedWarehouse) -> dlt.Pipeline:
         pipeline = dlt.pipeline(
@@ -349,7 +381,7 @@ def _load_table(
         source_rows = _source_row_count(engine, table.name)
     dropped = _finish_pending_load(pipeline)
     if rewind is not None:
-        _rewind_cursor(pipeline, engine, table, rewind.start)
+        _save_cursor(pipeline, table, _cursor_start(engine, table, rewind.start))
     before = _measure_warehouse(pipeline, table)
     row_counts = _run(pipeline, _resource(engine, table))
     _remove_loaded_packages(pipeline)
@@ -359,9 +391,11 @@ def _load_table(
 
 
 def _load_documents(
-    pipeline: dlt.Pipeline, table: SyncTable, fed: FedTable
+    pipeline: dlt.Pipeline, table: SyncTable, fed: FedTable, settle: bool
 ) -> tuple[int, LoadFacts, Mapping[str, ChildLoadFacts], tuple[str, ...]]:
-    dropped = _finish_pending_load(pipeline)
+    dropped = _finish_pending_load(pipeline) if settle else ()
+    if fed.rewind_start is not None:
+        _save_cursor(pipeline, table, fed.rewind_start)
     before = _measure_warehouse(pipeline, table)
     row_counts = _run(pipeline, fed.resource(_loaded_types(pipeline)))
     _remove_loaded_packages(pipeline)
@@ -492,17 +526,14 @@ def _existing_tables(pipeline: dlt.Pipeline) -> set[str]:
     return {name for (name,) in rows}
 
 
-def _rewind_cursor(
-    pipeline: dlt.Pipeline, engine: sa.Engine, table: SyncTable, start: datetime
-) -> None:
-    """Sets the table's saved cursor back to `start` for this run only.
+def _save_cursor(pipeline: dlt.Pipeline, table: SyncTable, cursor_start: Any) -> None:
+    """Sets the table's saved cursor back to `cursor_start` for this run only.
 
     dlt ignores a new initial_value once state exists, and end_value mode never saves state,
     so the saved state itself is rewritten. The Warehouse copy is restored first; the rewrite
     then carries a newer state version, so the restore inside pipeline.run keeps it. dlt's max()
     moves the cursor on to the newest loaded value again.
     """
-    cursor_start = _cursor_start(engine, table, start)
     pipeline.sync_destination()
     with pipeline.managed_state() as state:
         for source in state.get("sources", {}).values():
