@@ -3,8 +3,8 @@
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Any, Protocol
+from datetime import UTC, date, datetime
+from typing import Any, Literal, Protocol
 
 from bson import Decimal128, Int64, ObjectId
 from pymongo import MongoClient
@@ -28,6 +28,8 @@ from adops.domain.document_shape import (
 
 SERVER_SELECTION_TIMEOUT_MS = 10_000
 _INT32_MIN, _INT32_MAX = -(2**31), 2**31 - 1
+
+type CursorKind = Literal["datetime", "objectid", "number", "other"]
 
 
 class MongoClientLike(Protocol):
@@ -63,6 +65,14 @@ def answers_ping(source: ResolvedMongo, client_factory: ClientFactory = mongo_cl
 
 
 @dataclass(frozen=True)
+class CursorBound:
+    """Read only documents whose `field` is at or past `value`, the saved cursor."""
+
+    field: str
+    value: Any
+
+
+@dataclass(frozen=True)
 class ReadDocument:
     """One document as type tags (for the shape) and as plain Python values (for loading)."""
 
@@ -92,10 +102,30 @@ class MongoCollection:
             return CollectionKind.CAPPED
         return CollectionKind.NORMAL
 
-    def documents(self) -> Iterator[ReadDocument]:
+    def documents(self, after: CursorBound | None = None) -> Iterator[ReadDocument]:
         with self._reachable():
-            for document in self._database[self._table].find():
+            collection = self._database[self._table]
+            found = collection.find() if after is None else collection.find(self._query(after))
+            for document in found:
                 yield read_document(document)
+
+    def count_documents(self, query: Mapping[str, Any]) -> int:
+        with self._reachable():
+            return int(self._database[self._table].count_documents(query))
+
+    def cursor_kind(self, field: str) -> CursorKind | None:
+        """The kind of value one document holds in `field`; None when no document holds one."""
+        with self._reachable():
+            held = self._held_value(field)
+        return None if held is None else value_kind(held)
+
+    def _query(self, after: CursorBound) -> dict[str, Any]:
+        held = self._held_value(after.field)
+        return {after.field: {"$gte": restored_cursor(after.value, held)}}
+
+    def _held_value(self, field: str) -> Any:
+        sample = self._database[self._table].find_one({field: {"$exists": True, "$ne": None}})
+        return None if sample is None else sample[field]
 
     @contextmanager
     def _reachable(self) -> Iterator[None]:
@@ -114,6 +144,40 @@ def open_collection(
         yield MongoCollection(client[source.database], table)
     finally:
         client.close()
+
+
+def value_kind(value: Any) -> CursorKind:
+    if isinstance(value, datetime):
+        return "datetime"
+    if isinstance(value, ObjectId):
+        return "objectid"
+    if isinstance(value, int | float | Decimal128) and not isinstance(value, bool):
+        return "number"
+    return "other"
+
+
+def restored_cursor(saved: Any, held: Any) -> Any:
+    """The saved cursor as the BSON type the field holds, judged from one stored value."""
+    if isinstance(held, ObjectId) and isinstance(saved, str) and ObjectId.is_valid(saved):
+        return ObjectId(saved)
+    if isinstance(held, datetime):
+        return _utc_datetime(saved)
+    return saved
+
+
+def _utc_datetime(saved: Any) -> Any:
+    if isinstance(saved, str):
+        try:
+            saved = datetime.fromisoformat(saved)
+        except ValueError:
+            return saved
+    if isinstance(saved, datetime):
+        aware = saved if saved.tzinfo is not None else saved.replace(tzinfo=UTC)
+        utc = aware.astimezone(UTC)
+        return datetime(*utc.timetuple()[:6], utc.microsecond, tzinfo=UTC)
+    if isinstance(saved, date):
+        return datetime(saved.year, saved.month, saved.day, tzinfo=UTC)
+    return saved
 
 
 def read_document(document: Mapping[str, Any]) -> ReadDocument:

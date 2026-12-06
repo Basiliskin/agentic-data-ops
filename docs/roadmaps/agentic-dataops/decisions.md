@@ -274,3 +274,10 @@
 - 2026-12-06 | horizon 37 | Mongo type pins (columns:, incl. orders__items.qty) and rename: are in h37; a pin misfit or two fields mapping to one column stop the Sync before writing — user choice
 - 2026-12-06 | horizon 37 | Capped, view and time-series rules are enforced at Sync start (before any document is read); adops validate stays offline; ADR-0017 is amended — user choice
 - 2026-12-06 | horizon 37 | Mongo Child tables are their own schema-snapshot rows (table_name like orders__items) so Breaking Changes and accepted-change records name them like any table
+- 2026-12-06 | horizon 38 | Mongo backfill --from <date> supports date/datetime and ObjectId cursors (ObjectId.from_datetime); a number cursor is refused at that table's pre-check — user choice
+- 2026-12-06 | horizon 38 | cursor_field_present is a built-in Check for mongodb Incremental tables only: counts missing-or-null cursor documents over the whole collection, stops the Sync, skippable only with a reason — user choice
+- 2026-12-06 | horizon 38 | Mongo Incremental reads use $gte on the saved cursor (boundary re-read), dlt incremental dedup is off (primary_key=()), rows stay single by merge on _id — user choice
+- 2026-12-06 | horizon 38 | Sync.preflight receives the resolved Warehouse so a Mongo Incremental pre-check restores a lost saved cursor from the Warehouse — user choice, keeps the h23 promise
+- 2026-12-06 | horizon 38 | An Incremental Mongo table with no saved cursor (first run or switch from Full Refresh) loads with replace and dlt root keys; later runs merge on _id — user choice
+- 2026-12-06 | horizon 38 | A Child table with no rows in an Incremental batch is not a Breaking Change; missing Child tables count as dropped only on Full Refresh — user choice
+- 2026-12-06 | horizon 38 | h38 is done on 100% unit coverage plus real-MongoDB connector cases on a draft PR (nothing merged); e2e matrix untouched; no AWS trial or release — user choice, follows h37

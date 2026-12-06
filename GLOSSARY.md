@@ -67,7 +67,7 @@ Copying selected tables/streams from a Source into the Warehouse (through dlt fo
 _Avoid_: ingestion run, extract, load, import
 
 **Incremental Sync**:
-A Sync that copies only rows changed since the last run, found by a cursor column such as `updated_at`; it does not see deleted rows.
+A Sync that copies only rows changed since the last run, found by a cursor column such as `updated_at`; it does not see deleted rows. For a document collection the cursor is a top-level field that is not renamed: documents at or after the saved cursor are read again and merged on `_id`, and a merged document's Child table rows are replaced.
 _Avoid_: delta load, append sync
 
 **Full Refresh**:
@@ -121,6 +121,10 @@ _Avoid_: circuit breaker, blast-radius limit
 **Check**:
 A fixed rule run before or after a Step that gives the same pass or fail for the same data (for example: the primary key is unique, no rows were lost). A failed Check fails its Step and stops every later Step; a Check can be skipped for one table only with a written reason.
 _Avoid_: test, assertion, validation, data quality rule
+
+**Cursor-field Check**:
+The built-in Check `cursor_field_present` of an Incremental document collection. Before the Sync writes anything, it counts the documents in the whole collection whose cursor field is missing or null, since an Incremental Sync would never load them, and fails when there are any. It can be skipped for the table only with a written reason.
+_Avoid_: missing-cursor test, cursor validation
 
 **Preview**:
 A Reverse Sync run that reports the changes it would make, with a sample, without writing anything. Only the Environments named exactly `stage` and `prod` write; every other Environment, including every Branch Environment, gets a Preview.
@@ -281,7 +285,7 @@ Not to be confused with Drop, which removes a Branch Environment.
 _Avoid_: shrink, data loss (that is the `no_row_loss` Check)
 
 **Backfill Load**:
-The load of the one table an `adops backfill` rewound. It skips the Volume Anomaly Check, and its Load Record is marked `is_backfill`, so it never enters the Load Baseline. Every other table in the same backfill run is checked and counted as usual.
+The load of the one table an `adops backfill` rewound. It skips the Volume Anomaly Check, and its Load Record is marked `is_backfill`, so it never enters the Load Baseline. Every other table in the same backfill run is checked and counted as usual. A document collection can be backfilled only when its cursor holds dates or ObjectIds (an ObjectId is matched by its creation time) and it has been synced Incrementally at least once.
 _Avoid_: backfill run (the whole run is not exempt), reload
 
 ### Repo tooling

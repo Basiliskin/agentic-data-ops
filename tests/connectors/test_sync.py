@@ -54,8 +54,8 @@ def test_incremental_sync_loads_only_rows_added_since_the_last_run(source, proje
 def test_an_unchanged_table_gives_the_same_schema_snapshot_twice(source, project):
     sync_step = SyncStep.model_validate(step("sync_orders", orders_by("updated_at"), CUSTOMERS))
 
-    first = project.sync().preflight(sync_step, source.connection)
-    second = project.sync().preflight(sync_step, source.connection)
+    first = project.sync().preflight(sync_step, source.connection, project.warehouse)
+    second = project.sync().preflight(sync_step, source.connection, project.warehouse)
 
     for table in ("orders", "customers"):
         assert TableShape(first[table].column_types) == TableShape(second[table].column_types)

@@ -117,6 +117,7 @@ MONGODB_SOURCE_TYPE = "mongodb"
 MONGODB_PRIMARY_KEY = "_id"
 DOCUMENT_SETTINGS = ("columns", "rename", "max_depth", "child_keys")
 PIN_TYPE_UNKNOWN = "must be one of: " + ", ".join(sorted(DOCUMENT_TYPES))
+MONGODB_CURSOR_NOT_TOP_LEVEL = "must be a top-level field that is not renamed"
 NOT_A_CHILD_TABLE = "must name a Child table of this table, such as {table}__items"
 
 type Problems = list[tuple[tuple[str | int, ...], str]]
@@ -206,7 +207,7 @@ class SyncTable(BaseModel):
         declared = self.declared_check_names()
         problems = []
         for index, check in enumerate(self.skip_checks.checks):
-            if check in applicable or check in declared:
+            if check in applicable or check in declared or self._skippable_document_check(check):
                 continue
             location = ("skip_checks", "checks", index)
             if check in set(CheckName):
@@ -220,6 +221,9 @@ class SyncTable(BaseModel):
                     )
                 )
         return problems
+
+    def _skippable_document_check(self, check: str) -> bool:
+        return self.mode is SyncMode.INCREMENTAL and check == CheckName.CURSOR_FIELD_PRESENT
 
     def _pins_outside_child_tables(self) -> Problems:
         problems: Problems = []
@@ -287,15 +291,27 @@ class SyncStep(BaseModel):
                             f"must be {MONGODB_PRIMARY_KEY} for a mongodb Source",
                         )
                     )
+                if _nested_or_renamed_cursor(table):
+                    problems.append((("tables", index, "cursor"), MONGODB_CURSOR_NOT_TOP_LEVEL))
                 continue
+            not_mongodb = f"only for mongodb Sources; Source {self.source} is {source_type}"
             problems.extend(
-                (
-                    ("tables", index, setting),
-                    f"only for mongodb Sources; Source {self.source} is {source_type}",
-                )
+                (("tables", index, setting), not_mongodb)
                 for setting in table.document_settings_set()
             )
+            skipped = table.skip_checks.checks if table.skip_checks else []
+            problems.extend(
+                (("tables", index, "skip_checks", "checks", position), not_mongodb)
+                for position, check in enumerate(skipped)
+                if check == CheckName.CURSOR_FIELD_PRESENT
+            )
         return problems
+
+
+def _nested_or_renamed_cursor(table: SyncTable) -> bool:
+    if table.mode is not SyncMode.INCREMENTAL or table.cursor is None:
+        return False
+    return "." in table.cursor or table.cursor in (table.rename or {})
 
 
 STEP_TYPES = ("sync", "transform", "reverse_sync")

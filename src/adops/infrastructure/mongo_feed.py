@@ -9,7 +9,7 @@ import dlt
 from dlt.destinations.sql_client import SqlClientBase
 
 from adops.application.ports import CollectionKindRefused, ResolvedMongo
-from adops.domain.checks import SourceFacts
+from adops.domain.checks import SourceFacts, SyncMode
 from adops.domain.document_rules import collection_kind_refusal
 from adops.domain.document_shape import (
     BIGINT,
@@ -37,8 +37,12 @@ from adops.domain.document_shape import (
     snake_case,
 )
 from adops.domain.pipeline import SyncStep, SyncTable
+from adops.infrastructure.mongo_cursor import cursor_path
 from adops.infrastructure.mongo_source import (
     ClientFactory,
+    CursorBound,
+    CursorKind,
+    MongoCollection,
     ReadDocument,
     mongo_client,
     open_collection,
@@ -56,6 +60,7 @@ DLT_TYPES: Mapping[str, str] = MappingProxyType(
     }
 )
 VARIANT_SUFFIX = TABLE_SEPARATOR + "v_{type}"
+ROOT_KEY = "_dlt_root_id"
 _POSITION_PREFIX = POSITION_COLUMN.format(level="")
 
 
@@ -76,7 +81,18 @@ class MongoFeed:
         self._client_factory = client_factory
         self._read: dict[tuple[str, str], FedTable] = {}
 
-    def preflight(self, step: SyncStep, table: SyncTable, source: ResolvedMongo) -> SourceFacts:
+    def preflight(
+        self,
+        step: SyncStep,
+        table: SyncTable,
+        source: ResolvedMongo,
+        after: CursorBound | None = None,
+        rewind_start: Any = None,
+    ) -> SourceFacts:
+        """Incremental tables are judged on the whole collection; the batch is what gets loaded.
+
+        A backfill reads from `rewind_start`, given as `after`, and its load saves it first.
+        """
         settings = document_settings(table)
         with open_collection(source, table.name, self._client_factory) as collection:
             kind = collection.kind()
@@ -86,24 +102,51 @@ class MongoFeed:
             refusal = collection_kind_refusal(kind, table.mode)
             if refusal is not None:
                 raise CollectionKindRefused(table.name, refusal)
-            documents = tuple(collection.documents())
+            documents = tuple(collection.documents(after))
+            whole = _whole_collection(collection, table)
         tally = DocumentTally(settings)
         for index, document in enumerate(documents, start=1):
             tally.add(document.outline, _label(document, index))
         facts = tally.facts(kind)
-        self._read[(step.name, table.name)] = FedTable(settings, facts, documents)
+        cursor = cursor_path(table) if table.mode is SyncMode.INCREMENTAL else None
+        self._read[(step.name, table.name)] = FedTable(
+            settings, facts, documents, cursor, merge=after is not None, rewind_start=rewind_start
+        )
         main = facts.tables[table.name]
+        if whole is None:
+            return SourceFacts(
+                table_exists=True,
+                columns=frozenset(main.presence),
+                column_types=main.column_types,
+                row_count=main.rows,
+                document=facts,
+            )
+        total, without_cursor = whole
+        held = {"_id", table.cursor} if total > without_cursor else set()
         return SourceFacts(
             table_exists=True,
-            columns=frozenset(main.presence),
+            columns=frozenset(main.presence) | held,
             column_types=main.column_types,
-            row_count=main.rows,
+            row_count=total,
             document=facts,
+            documents_without_cursor=without_cursor,
         )
+
+    def cursor_kind(self, table: SyncTable, source: ResolvedMongo) -> CursorKind | None:
+        with open_collection(source, table.name, self._client_factory) as collection:
+            return collection.cursor_kind(cursor_path(table))
 
     def take(self, step: SyncStep, table: SyncTable) -> "FedTable":
         """The documents preflight read for this table; a second take finds none."""
         return self._read.pop((step.name, table.name))
+
+
+def _whole_collection(collection: MongoCollection, table: SyncTable) -> tuple[int, int] | None:
+    """(documents, documents whose cursor is missing or null), for an Incremental table."""
+    if table.mode is not SyncMode.INCREMENTAL:
+        return None
+    missing = {"$or": [{table.cursor: {"$exists": False}}, {table.cursor: None}]}
+    return collection.count_documents({}), collection.count_documents(missing)
 
 
 def _label(document: ReadDocument, index: int) -> str:
@@ -123,6 +166,9 @@ class FedTable:
     settings: DocumentSettings
     facts: DocumentFacts
     documents: tuple[ReadDocument, ...]
+    cursor: str | None = None
+    merge: bool = False
+    rewind_start: Any = None
     _child_columns: dict[str, tuple[str, ...]] = field(default_factory=dict)
     _variants: dict[str, dict[str, str]] = field(default_factory=dict)
 
@@ -131,10 +177,11 @@ class FedTable:
         return self.facts.documents_read
 
     def resource(self, loaded_types: Mapping[str, Mapping[str, str]]) -> Any:
-        """A replace resource; `loaded_types` are dlt's column types already in the Warehouse.
+        """The load of the documents; `loaded_types` are dlt's column types already loaded.
 
         A column whose type changed since it was loaded goes into its own variant column
-        (`price__v_text`), so the old column is never rewritten.
+        (`price__v_text`), so the old column is never rewritten. An Incremental table replaces
+        until it has a saved cursor, giving its Child tables root keys, and merges on _id after.
         """
         for table, table_facts in self.facts.tables.items():
             loaded = loaded_types.get(table, {})
@@ -145,17 +192,30 @@ class FedTable:
             }
         rows = [self._document_row(document.values) for document in self.documents]
         main = self.settings.table
+        root_key = {} if self.cursor is None or self.merge else {ROOT_KEY: _root_key_hint()}
         return dlt.resource(
             rows,
             name=main,
             table_name=main,
-            write_disposition="replace",
             columns=self._hints(main),
             nested_hints={
-                self._child_columns[child]: {"columns": self._hints(child)}
+                self._child_columns[child]: {"columns": {**self._hints(child), **root_key}}
                 for child in self.facts.child_tables
             },
+            **self._disposition(),
         )
+
+    def _disposition(self) -> dict[str, Any]:
+        if self.cursor is None:
+            return {"write_disposition": "replace"}
+        # The read already starts at the saved cursor, boundary documents included; with dlt's
+        # own boundary dedup on, those would be dropped after their list items were counted.
+        incremental = dlt.sources.incremental(
+            self.cursor, on_cursor_value_missing="include", primary_key=()
+        )
+        if self.merge:
+            return {"write_disposition": "merge", "primary_key": "_id", "incremental": incremental}
+        return {"write_disposition": "replace", "incremental": incremental}
 
     def child_key_columns(self, child: str) -> tuple[str, ...]:
         named = self.settings.child_keys.get(child)
@@ -272,6 +332,12 @@ class FedTable:
     def _variant_suffix(self, table: str, column: str) -> str:
         variant = self._variants.get(table, {}).get(column)
         return "" if variant is None else variant[len(column) :]
+
+
+def _root_key_hint() -> dict[str, Any]:
+    # Nullable: a Child table that a Full Refresh built already has rows, and DuckDB cannot add
+    # a NOT NULL column to it.
+    return {"name": ROOT_KEY, "data_type": "text", "nullable": True, "root_key": True}
 
 
 @dataclass(frozen=True)

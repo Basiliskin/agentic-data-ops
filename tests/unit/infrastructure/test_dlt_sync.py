@@ -431,7 +431,9 @@ def test_incremental_facts_carry_before_and_after_counts_and_cursor(shop):
 def test_empty_source_table_reports_zero_rows_and_no_cursor(shop):
     empty = step({**INCREMENTAL_ORDERS, "name": "empty_orders"})
 
-    assert shop.adapter().preflight(empty, shop.source)["empty_orders"].row_count == 0
+    assert (
+        shop.adapter().preflight(empty, shop.source, shop.warehouse)["empty_orders"].row_count == 0
+    )
     result = shop.sync(empty)
 
     facts = result.load_facts["empty_orders"]
@@ -558,7 +560,10 @@ def test_a_table_never_loaded_reports_no_nulls_and_no_newest_value(shop):
         ],
     }
 
-    assert shop.adapter().preflight(step(empty), shop.source)["empty_orders"].row_count == 0
+    assert (
+        shop.adapter().preflight(step(empty), shop.source, shop.warehouse)["empty_orders"].row_count
+        == 0
+    )
     facts = shop.sync(step(empty)).load_facts["empty_orders"]
 
     assert facts.null_counts == {"updated_at": 0}
@@ -586,7 +591,7 @@ def test_preflight_reports_missing_tables_and_columns_without_loading(shop):
         {**INCREMENTAL_ORDERS, "name": "refunds"},
     )
 
-    facts = shop.adapter().preflight(allowlist, shop.source)
+    facts = shop.adapter().preflight(allowlist, shop.source, shop.warehouse)
 
     assert facts["orders"].table_exists
     assert facts["orders"].columns == {"id", "updated_at", "amount"}
@@ -606,7 +611,7 @@ def test_preflight_counts_source_rows_in_every_mode_without_judging_them(shop):
         {**FULL_REFRESH_CUSTOMERS, "name": "refunds"},
     )
 
-    facts = shop.adapter().preflight(allowlist, shop.source)
+    facts = shop.adapter().preflight(allowlist, shop.source, shop.warehouse)
 
     assert {table: f.row_count for table, f in facts.items()} == {
         "orders": 3,
@@ -678,7 +683,9 @@ def test_preflight_reports_normalized_column_types_compiled_by_the_dialect(shop)
         "seen_at TIMESTAMP, _dlt_id TEXT)"
     )
 
-    facts = shop.adapter().preflight(step({**FULL_REFRESH_CUSTOMERS, "name": "typed"}), shop.source)
+    facts = shop.adapter().preflight(
+        step({**FULL_REFRESH_CUSTOMERS, "name": "typed"}), shop.source, shop.warehouse
+    )
 
     types = facts["typed"].column_types
     assert types == {
@@ -702,8 +709,8 @@ def test_postgres_timestamptz_keeps_its_time_zone_when_compiled():
 def test_preflight_twice_on_an_unchanged_source_gives_equal_shapes(shop):
     allowlist = step(FULL_REFRESH_CUSTOMERS, INCREMENTAL_ORDERS)
 
-    first = shop.adapter().preflight(allowlist, shop.source)
-    second = shop.adapter().preflight(allowlist, shop.source)
+    first = shop.adapter().preflight(allowlist, shop.source, shop.warehouse)
+    second = shop.adapter().preflight(allowlist, shop.source, shop.warehouse)
 
     for table in ("customers", "orders"):
         assert first[table].column_types
@@ -796,7 +803,7 @@ class MongoShop:
 
     def run(self, sync_step: SyncStep, adapter: DltSync | None = None):
         adapter = adapter or self.adapter()
-        facts = adapter.preflight(sync_step, MONGO_SOURCE)
+        facts = adapter.preflight(sync_step, MONGO_SOURCE, self.warehouse)
         return facts, adapter.sync(sync_step, MONGO_SOURCE, self.warehouse)
 
     def column_types(self, table: str) -> dict[str, str]:
@@ -902,7 +909,7 @@ def test_the_collection_is_read_once_and_the_load_writes_what_preflight_measured
 ):
     orders = duckdb_mongo_shop.mongo.add("orders", [first_order()])
     adapter = duckdb_mongo_shop.adapter()
-    adapter.preflight(step(FULL_REFRESH_DOCUMENTS), MONGO_SOURCE)
+    adapter.preflight(step(FULL_REFRESH_DOCUMENTS), MONGO_SOURCE, duckdb_mongo_shop.warehouse)
     orders.documents.append(second_order(total="not a number"))
 
     result = adapter.sync(step(FULL_REFRESH_DOCUMENTS), MONGO_SOURCE, duckdb_mongo_shop.warehouse)
@@ -972,21 +979,6 @@ def test_a_capped_collection_is_refused_through_the_step_before_any_read(duckdb_
     )
     assert orders.find_calls == 0
     assert not Path(duckdb_mongo_shop.warehouse.path).exists()
-
-
-def test_an_incremental_mongodb_table_is_refused_before_connecting(duckdb_mongo_shop):
-    orders = duckdb_mongo_shop.mongo.add("orders", [first_order()])
-    incremental = {**FULL_REFRESH_DOCUMENTS, "mode": "incremental", "cursor": "ordered_at"}
-
-    with pytest.raises(SyncFailedError) as raised:
-        duckdb_mongo_shop.adapter().preflight(step(incremental), MONGO_SOURCE)
-
-    assert str(raised.value) == (
-        "Pipeline shop, Step orders, table orders: "
-        "MongoDB collections can only be synced by Full Refresh for now"
-    )
-    assert orders.find_calls == 0
-    assert duckdb_mongo_shop.mongo.connection_strings == []
 
 
 @pytest.mark.parametrize(
@@ -1065,7 +1057,7 @@ def test_preflight_against_an_unreachable_source_names_the_table(shop):
     adapter = DltSync(shop.project, "shop", environment="dev", warehouse_kind="duckdb")
 
     with pytest.raises(SourceUnreachable) as raised:
-        adapter.preflight(step(INCREMENTAL_ORDERS), unreachable_postgres())
+        adapter.preflight(step(INCREMENTAL_ORDERS), unreachable_postgres(), shop.warehouse)
 
     assert raised.value.table == "orders"
     assert_no_secret(raised.value)
@@ -1106,7 +1098,7 @@ def test_preflight_error_text_is_replaced_by_a_fixed_message(shop, monkeypatch):
     monkeypatch.setattr("adops.infrastructure.dlt_sync._source_facts", leak)
 
     with pytest.raises(SyncFailedError) as raised:
-        shop.adapter().preflight(step(INCREMENTAL_ORDERS), shop.source)
+        shop.adapter().preflight(step(INCREMENTAL_ORDERS), shop.source, shop.warehouse)
 
     assert str(raised.value) == "Pipeline shop, Step orders, table orders: preflight failed"
     assert_no_secret(raised.value)
@@ -1404,7 +1396,9 @@ def test_preflight_against_a_closed_mysql_or_mssql_port_is_source_unreachable(sh
     adapter = DltSync(shop.project, "shop", environment="dev", warehouse_kind="duckdb")
 
     with pytest.raises(SourceUnreachable) as raised:
-        adapter.preflight(step(INCREMENTAL_ORDERS), replace(unreachable_postgres(), kind=kind))
+        adapter.preflight(
+            step(INCREMENTAL_ORDERS), replace(unreachable_postgres(), kind=kind), shop.warehouse
+        )
 
     assert raised.value.table == "orders"
     assert_no_secret(raised.value)
@@ -1429,8 +1423,8 @@ def test_one_sync_picks_each_steps_source_engine_from_its_source_type(shop, monk
     orders = step(INCREMENTAL_ORDERS)
     customers = step(FULL_REFRESH_CUSTOMERS, name="customers")
 
-    adapter.preflight(orders, replace(shop.source, kind="mysql"))
-    adapter.preflight(customers, replace(shop.source, kind="mssql"))
+    adapter.preflight(orders, replace(shop.source, kind="mysql"), shop.warehouse)
+    adapter.preflight(customers, replace(shop.source, kind="mssql"), shop.warehouse)
     orders_result = adapter.sync(orders, replace(shop.source, kind="mysql"), shop.warehouse)
     customers_result = adapter.sync(customers, replace(shop.source, kind="mssql"), shop.warehouse)
 

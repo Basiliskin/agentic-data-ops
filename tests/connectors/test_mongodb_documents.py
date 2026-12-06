@@ -1,4 +1,4 @@
-"""Full Refresh of real MongoDB 8 documents: flattening, Child tables, types, pins and kinds."""
+"""Real MongoDB 8 documents: flattening, Child tables, types, pins, kinds, Incremental, backfill."""
 
 import json
 from datetime import UTC, datetime
@@ -10,9 +10,17 @@ import duckdb
 import pytest
 from bson import Decimal128, ObjectId
 from conftest import SOURCE, ConnectorProject, SourceDatabase
-from dialects.mongodb import database
+from dialects.mongodb import (
+    database,
+    insert_objectid_orders,
+    set_items,
+    unset_cursor,
+    update_document,
+)
 
 from adops.application.ports import RunResult, StepStatus
+from adops.domain.checks import CheckStatus
+from adops.infrastructure.dlt_sync import CursorRewind
 
 pytestmark = pytest.mark.parametrize("source_kind", ["mongodb"], indirect=True)
 
@@ -79,6 +87,20 @@ def tables(project: ConnectorProject) -> set[str]:
             [f"raw_{SOURCE}"],
         ).fetchall()
     return {name for (name,) in found if not name.startswith("_dlt_")}
+
+
+def incremental(project: ConnectorProject, cursor: str = "updated_at", **run: Any) -> RunResult:
+    spec = {"name": "orders", "mode": "incremental", "primary_key": "_id", "cursor": cursor}
+    return project.run({"name": "sync_orders", "source": SOURCE, "tables": [spec]}, **run)
+
+
+def at(day: int) -> datetime:
+    return datetime(2026, 1, day, 10, tzinfo=UTC)
+
+
+def distinct_ids(project: ConnectorProject) -> int:
+    [(count,)] = rows(project, "orders", "count(DISTINCT _id)")
+    return count
 
 
 def order(id_: int, *items: dict[str, Any]) -> dict[str, Any]:
@@ -264,3 +286,89 @@ def test_a_retyped_child_column_halts_naming_the_child_table(source, project):
         "Step sync_orders: Breaking Change in orders__items: qty retyped (bigint -> text)"
     )
     assert rows(project, "orders__items", "qty") == [(2,)]
+
+
+def test_an_incremental_run_loads_documents_at_or_after_the_saved_cursor(source, project):
+    insert(source, "orders", *({"_id": id_, "updated_at": at(id_)} for id_ in (1, 2, 3)))
+    first = passed(incremental(project))
+
+    insert(source, "orders", {"_id": 4, "updated_at": at(4)}, {"_id": 5, "updated_at": at(5)})
+    second = passed(incremental(project))
+
+    assert first.steps[0].rows_loaded == {"orders": 3}
+    assert second.steps[0].rows_loaded == {"orders": 2 + 1}
+    assert project.warehouse_count("orders") == 5
+    assert distinct_ids(project) == 5
+
+
+def test_an_updated_document_with_a_shorter_list_replaces_its_child_rows(source, project):
+    insert(
+        source,
+        "orders",
+        {"_id": 1, "updated_at": at(1), "items": [{"sku": "a"}, {"sku": "b"}, {"sku": "c"}]},
+        {"_id": 2, "updated_at": at(2), "items": [{"sku": "d"}]},
+    )
+    passed(incremental(project))
+
+    set_items(source.connection, 1, [{"sku": "a"}])
+    update_document(source.connection, 1, {"updated_at": at(5)})
+    second = passed(incremental(project))
+
+    assert second.steps[0].rows_loaded == {"orders": 2}
+    [(dlt_id,)] = rows(project, "orders WHERE _id = 1", "_dlt_id")
+    assert rows(project, f"orders__items WHERE _dlt_root_id = '{dlt_id}'", "sku") == [("a",)]
+    assert rows(project, "orders__items", "sku") == [("a",), ("d",)]
+    assert project.warehouse_count("orders") == distinct_ids(project) == 2
+
+
+def test_documents_without_the_cursor_stop_the_sync_before_anything_is_written(source, project):
+    insert(source, "orders", *({"_id": id_, "updated_at": at(id_)} for id_ in (1, 2, 3)))
+    passed(incremental(project))
+
+    unset_cursor(source.connection, [1])
+    update_document(source.connection, 2, {"updated_at": None})
+    insert(source, "orders", {"_id": 4, "updated_at": at(9)})
+    [report] = incremental(project).steps
+
+    assert report.status is StepStatus.CHECK_FAILED
+    assert report.rows_loaded == {}
+    [stop] = [check for check in report.checks if check.status is CheckStatus.FAIL]
+    assert (stop.check, stop.message) == (
+        "cursor_field_present",
+        "orders: cursor_field_present failed — 2 documents have no updated_at",
+    )
+    assert project.warehouse_count("orders") == 3
+
+
+def test_a_backfill_from_a_date_reloads_datetime_cursor_documents_from_there(source, project):
+    insert(
+        source,
+        "orders",
+        *({"_id": id_, "updated_at": at(id_), "amount": 1} for id_ in (1, 2, 3)),
+    )
+    passed(incremental(project))
+
+    with database(source.connection) as found:
+        found.orders.update_many({}, {"$set": {"amount": 2}})
+    rewind = CursorRewind("orders", datetime(2026, 1, 2, tzinfo=UTC))
+    result = passed(incremental(project, rewind=rewind))
+
+    assert result.steps[0].rows_loaded == {"orders": 2}
+    assert rows(project, "orders", "_id", "amount") == [(1, 1), (2, 2), (3, 2)]
+    assert project.warehouse_count("orders") == distinct_ids(project) == 3
+
+
+def test_a_backfill_from_a_date_rereads_objectid_keys_minted_from_there(source, project):
+    ids = insert_objectid_orders(source.connection, *(at(day) for day in (1, 2, 3, 4)))
+    passed(incremental(project, cursor="_id"))
+
+    with database(source.connection) as found:
+        found.orders.update_many({}, {"$set": {"amount": 2}})
+    rewind = CursorRewind("orders", datetime(2026, 1, 3, tzinfo=UTC))
+    result = passed(incremental(project, cursor="_id", rewind=rewind))
+
+    assert result.steps[0].rows_loaded == {"orders": 2}
+    assert sorted(rows(project, "orders", "_id", "amount")) == sorted(
+        (str(id_), 1 if index < 2 else 2) for index, id_ in enumerate(ids)
+    )
+    assert project.warehouse_count("orders") == distinct_ids(project) == 4

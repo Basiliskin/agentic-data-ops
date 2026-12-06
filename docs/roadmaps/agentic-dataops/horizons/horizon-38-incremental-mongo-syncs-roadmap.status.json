@@ -1,0 +1,351 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-38-incremental-mongo-syncs-roadmap.json",
+  "roadmapTask": "Incremental MongoDB Syncs: cursor field, merge on _id with Child tables, cursor Checks and adops backfill for Mongo",
+  "createdAt": "2026-12-06T16:19:14Z",
+  "updatedAt": "2026-12-06T19:23:02Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "cursor-field-check-rules",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-06T16:19:14Z",
+      "baseRef": "ac141173036f7ab96e7359d1fbc19d4f57b9e92a",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/{blockers,decisions,discoveries,next-horizon-brief,state}.md and the horizon-38 roadmap json/md (planning output). Changed: src/adops/domain/checks.py, src/adops/domain/pipeline.py, tests/unit/domain/test_checks.py, tests/unit/domain/test_pipeline.py, tests/unit/domain/test_document_rules.py. Adds CheckName.CURSOR_FIELD_PRESENT + SourceFacts.documents_without_cursor (evaluated in preflight only for INCREMENTAL tables with a measured count, outside CHECKS_BY_MODE); SyncTable accepts skipping it on INCREMENTAL; SyncStep.source_type_problems rejects it for non-mongodb Sources and rejects a nested or renamed mongodb Incremental cursor; paired Incremental/Full Refresh Breaking Change tests. document_rules.py unchanged. Compensation: revert the phase commit (pure code, no persisted effect).",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-06T16:28:10Z",
+      "gateRun": "g1 unit+coverage: pass; g7 ruff: pass; g11 uv sync --locked: pass; g9 identifier guard: pass",
+      "gradeResult": {
+        "phaseId": "cursor-field-check-rules",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "cursor-check-verdicts",
+            "score": 10,
+            "pass": true,
+            "evidence": "full CheckResult pinned for pass/fail/skip; order and CHECKS_BY_MODE absence pinned"
+          },
+          {
+            "dimensionId": "skip-checks-validation-by-source",
+            "score": 8,
+            "pass": true,
+            "evidence": "exact texts for mongodb incr/full and SQL incr; SQL full_refresh combination untested"
+          },
+          {
+            "dimensionId": "top-level-cursor-rule",
+            "score": 10,
+            "pass": true,
+            "evidence": "nested, renamed and every allowed case tested by exact equality"
+          },
+          {
+            "dimensionId": "incremental-child-not-breaking",
+            "score": 10,
+            "pass": true,
+            "evidence": "both pairs, Full Refresh pins exact table and DROPPED kind only"
+          },
+          {
+            "dimensionId": "domain-purity",
+            "score": 10,
+            "pass": true,
+            "evidence": "no import lines added in src/adops/domain; int | None; no pragma"
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "mongo-filtered-reads",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-06T16:29:42Z",
+      "baseRef": "ac141173036f7ab96e7359d1fbc19d4f57b9e92a",
+      "baseDirty": true,
+      "notes": "already dirty at start: phase-1 work (checks.py, pipeline.py, their tests) and roadmap docs | changed: src/adops/infrastructure/mongo_source.py, src/adops/infrastructure/mongo_feed.py, tests/unit/infrastructure/mongo_fakes.py, tests/unit/infrastructure/test_mongo_source.py, tests/unit/infrastructure/test_mongo_feed.py — CursorBound + $gte filtered documents() with BSON type restored from a sampled document (ObjectId / aware UTC datetime), count_documents under _reachable, Incremental preflight reports whole-collection row_count, documents_without_cursor and columns; fake evaluates $gte/$exists/$ne/null/$or and raises on unknown operators | compensation: additive optional parameter, DltSync does not pass it yet; revert the phase diff to undo. Connector/e2e/wheel gates not applicable (no paths touched).",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-06T16:44:51Z",
+      "gateRun": [
+        {
+          "name": "g1-unit-coverage",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g7-ruff",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g9-identifier-guard",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g11-uv-sync-locked",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "bson-grep",
+          "exit": 1,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "mongo-filtered-reads",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "gte-filter-and-type-restore",
+            "score": 10,
+            "pass": true,
+            "evidence": "exact recorded filters asserted incl. $ne-null sample; pendulum/offset/naive all become plain UTC datetime"
+          },
+          {
+            "dimensionId": "whole-collection-facts",
+            "score": 9,
+            "pass": true,
+            "evidence": "quiet batch asserts every field; mixed and all-missing tests omit some SourceFacts fields"
+          },
+          {
+            "dimensionId": "unreachable-still-mapped",
+            "score": 9,
+            "pass": true,
+            "evidence": "failing-fake tests for count_documents, find_one, filtered find; filtered-find test lacks sentinel-absent check"
+          },
+          {
+            "dimensionId": "bson-stays-in-adapter",
+            "score": 10,
+            "pass": true,
+            "evidence": "grep clean; fake raises on $gt3/$and/$gt/nested unknown; $gte requires equal types"
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "mongo-incremental-merge",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-06T16:47:15Z",
+      "baseRef": "ac141173036f7ab96e7359d1fbc19d4f57b9e92a",
+      "baseDirty": true,
+      "notes": "already dirty at start: phase 1-2 work (checks.py, pipeline.py, mongo_feed.py, mongo_source.py, their tests, mongo_fakes.py) and roadmap docs | changed: src/adops/application/{ports,run_pipeline,accept_schema}.py, src/adops/infrastructure/{dlt_sync,mongo_feed}.py, new src/adops/infrastructure/mongo_cursor.py, tests/connectors/test_sync.py, tests/unit/application/{fakes,test_accept_schema,test_run_pipeline}.py, tests/unit/infrastructure/{test_dagster_orchestrator,test_dlt_sync}.py, tests/unit/interface/test_mcp_server.py, new tests/unit/infrastructure/test_dlt_sync_mongo_incremental.py — Sync.preflight takes the Warehouse; Mongo Incremental preflight settles a pending load, reads the saved cursor (sync_destination restore) and reads $gte; the load replaces with a nullable root-key hint on Child tables until a cursor is saved, then merges on _id; dlt incremental has primary_key=() and include for missing cursors; Full Refresh refusal and its test removed; sync skips settling when preflight settled. Unit gate 3981 passed, 100% coverage; new file 27 passed incl. Postgres; connector test_sync mysql/mssql 8 passed locally; connector-mongo left to CI. | compensation known: revert the commit and set Incremental Mongo tables back to full_refresh; next run replaces main and Child tables.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-06T17:14:21Z",
+      "gradeResult": {
+        "phaseId": "mongo-incremental-merge",
+        "dimensionScores": [
+          {
+            "dimensionId": "merge-replaces-child-rows",
+            "score": 10,
+            "pass": true,
+            "evidence": "emptied list + Postgres parameter covered; replace then merge on _id; boundary test passes; primary_key=() on incremental only; root key via nullable nested hint"
+          },
+          {
+            "dimensionId": "cursor-state-lifecycle",
+            "score": 9,
+            "pass": true,
+            "evidence": "sync_destination before state read; settle before cursor; lost-state, killed, replayed, move-aside, double-preflight tests. Held at 9: _settled keyed by step and appended per preflight, a reused adapter could repeat a dropped note"
+          },
+          {
+            "dimensionId": "load-facts-on-merge",
+            "score": 9,
+            "pass": true,
+            "evidence": "all four load verdicts pass on merge on both Warehouses, cursor max forward incl. ObjectId; no test of cursor_not_backwards failing"
+          },
+          {
+            "dimensionId": "port-signature-threaded",
+            "score": 10,
+            "pass": true,
+            "evidence": "required warehouse param everywhere; accept_schema resolves once and reuses for snapshots; no new application imports"
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": "uv run pytest tests/unit --cov (3981 passed, 100%); uv run ruff check; identifier_guard; uv sync --locked; pytest tests/connectors -k \"mysql or mssql\" (pass); connector-mongo not run locally (CI only); e2e not applicable"
+    },
+    {
+      "phaseId": "mongo-backfill",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-06T18:31:31Z",
+      "baseRef": "ac141173036f7ab96e7359d1fbc19d4f57b9e92a",
+      "baseDirty": true,
+      "notes": "Already dirty at start (phases 1-3 uncommitted): docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/next-horizon-brief.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/accept_schema.py,src/adops/application/ports.py,src/adops/application/run_pipeline.py,src/adops/domain/checks.py,src/adops/domain/pipeline.py,src/adops/infrastructure/dlt_sync.py,src/adops/infrastructure/mongo_feed.py,src/adops/infrastructure/mongo_source.py,tests/connectors/test_sync.py,tests/unit/application/fakes.py,tests/unit/application/test_accept_schema.py,tests/unit/application/test_run_pipeline.py,tests/unit/domain/test_checks.py,tests/unit/domain/test_document_rules.py,tests/unit/domain/test_pipeline.py,tests/unit/infrastructure/mongo_fakes.py,tests/unit/infrastructure/test_dagster_orchestrator.py,tests/unit/infrastructure/test_dlt_sync.py,tests/unit/infrastructure/test_mongo_feed.py,tests/unit/infrastructure/test_mongo_source.py,tests/unit/interface/test_mcp_server.py,docs/roadmaps/agentic-dataops/horizons/horizon-38-incremental-mongo-syncs-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-38-incremental-mongo-syncs-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-38-incremental-mongo-syncs-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-38-incremental-mongo-syncs-roadmap.status.last_good.json,src/adops/infrastructure/mongo_cursor.py,tests/unit/infrastructure/test_dlt_sync_mongo_incremental.py || Changed (vs start snapshot): src/adops/infrastructure/{mongo_source,mongo_cursor,mongo_feed,dlt_sync}.py, tests/unit/infrastructure/{test_mongo_source,test_dlt_sync_mongo_incremental}.py. MongoCollection.cursor_kind + value_kind; mongo_cursor.rewind_start; DltSync Mongo preflight samples the kind before settling, refuses never-synced tables after settling, reads from the start; FedTable.rewind_start saved by _load_documents via _save_cursor (SQL _rewind_cursor split into _cursor_start + _save_cursor, message unchanged). Unit gate 4010 passed, 100% cov. || Graded 10/9/10/10. Connector suites (-k mongodb, mysql|mssql) and Docker e2e NOT run locally (no DSNs); left to CI. Compensation: revert the commit; merged data stays correct.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-06T18:48:19Z",
+      "gateRun": [
+        {
+          "name": "unit+coverage",
+          "command": "uv run pytest tests/unit --cov",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "uv-sync-locked",
+          "command": "uv sync --locked",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "mongo-backfill",
+        "overallPass": true,
+        "scores": [
+          {
+            "dimensionId": "rewind-start-by-cursor-kind",
+            "score": 10,
+            "minScore": 8
+          },
+          {
+            "dimensionId": "backfill-reload-and-merge",
+            "score": 9,
+            "minScore": 8
+          },
+          {
+            "dimensionId": "refusals-before-write",
+            "score": 10,
+            "minScore": 8
+          },
+          {
+            "dimensionId": "sql-backfill-unchanged",
+            "score": 10,
+            "minScore": 8
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "mongo-incremental-connector-cases",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-06T18:50:16Z",
+      "baseRef": "ac141173036f7ab96e7359d1fbc19d4f57b9e92a",
+      "baseDirty": true,
+      "notes": "Already dirty at start (phases 1-4 uncommitted): docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/next-horizon-brief.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/accept_schema.py,src/adops/application/ports.py,src/adops/application/run_pipeline.py,src/adops/domain/checks.py,src/adops/domain/pipeline.py,src/adops/infrastructure/dlt_sync.py,src/adops/infrastructure/mongo_feed.py,src/adops/infrastructure/mongo_source.py,tests/connectors/test_sync.py,tests/unit/application/fakes.py,tests/unit/application/test_accept_schema.py,tests/unit/application/test_run_pipeline.py,tests/unit/domain/test_checks.py,tests/unit/domain/test_document_rules.py,tests/unit/domain/test_pipeline.py,tests/unit/infrastructure/mongo_fakes.py,tests/unit/infrastructure/test_dagster_orchestrator.py,tests/unit/infrastructure/test_dlt_sync.py,tests/unit/infrastructure/test_mongo_feed.py,tests/unit/infrastructure/test_mongo_source.py,tests/unit/interface/test_mcp_server.py,docs/roadmaps/agentic-dataops/horizons/horizon-38-incremental-mongo-syncs-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-38-incremental-mongo-syncs-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-38-incremental-mongo-syncs-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-38-incremental-mongo-syncs-roadmap.status.last_good.json,src/adops/infrastructure/mongo_cursor.py,tests/unit/infrastructure/test_dlt_sync_mongo_incremental.py || Changed: tests/connectors/conftest.py (ConnectorProject.sync(rewind=None), run(..., rewind=None) passes backfill_table), tests/connectors/dialects/mongodb.py (update_document, set_items, unset_cursor, insert_objectid_orders), tests/connectors/test_mongodb_documents.py (5 Incremental/backfill cases). Local: -k mongodb 22 passed on mongo:8, -k mysql 11 passed, -k mssql 11 passed. The cursor stop reports StepStatus.CHECK_FAILED, not FAILED (asserted as such). || Graded 10/10/10 by the gate-and-grade helper; unit 4010 passed, 100% cov; CI run 47687994467 on draft PR #4 all 7 jobs green (incl. both e2e). Branch h38-incremental-mongo-syncs, commit b23c122, not merged.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-06T19:19:36Z",
+      "gateRun": [
+        {
+          "name": "connector-mongo",
+          "command": "uv run pytest tests/connectors -k mongodb",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "connector-mysql-mssql",
+          "command": "uv run pytest tests/connectors -k \"mysql or mssql\"",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "unit+coverage",
+          "command": "uv run pytest tests/unit --cov",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ci-draft-pr-4",
+          "command": "gh pr checks 4",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "mongo-incremental-connector-cases",
+        "dimensionScores": [
+          {
+            "dimensionId": "real-mongo-incremental-cases",
+            "score": 10,
+            "pass": true,
+            "evidence": "Both cases assert rows_loaded of each run (2+1 boundary re-read), exact Warehouse counts, count==distinct, and the whole orders__items table plus A rows by _dlt_root_id; tz-aware datetimes."
+          },
+          {
+            "dimensionId": "real-mongo-stop-and-backfill",
+            "score": 10,
+            "pass": true,
+            "evidence": "Stop case covers missing and null cursor, asserts CHECK_FAILED, exact message with count and Warehouse unchanged; both backfills prove the rewind point through per-row values; ObjectIds from_datetime at fixed past days."
+          },
+          {
+            "dimensionId": "shared-suite-unchanged",
+            "score": 10,
+            "pass": true,
+            "evidence": "conftest diff is additive keyword defaults only; mysql/mssql 22 passed locally and in CI; DSN pytest.fail unchanged; new cases 0.5-0.9 s each."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "document-incremental-mongo",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-06T19:20:23Z",
+      "baseRef": "b23c12242c2170a48b7299fad5e4b2b2da794a87",
+      "baseDirty": true,
+      "notes": "already dirty at start: horizon-38 ledger .status.json and .status.last_good.json; changed: docs/adr/0017-mongodb-verified-source-flattened-through-dlt.md, README.md, GLOSSARY.md — ADR-0017 Cursor section rewritten ($gte read once, replace then merge on _id, whole-collection cursor_field_present, restore from Warehouse, limits) plus new Backfill section; README Mongo Incremental example + backfill line; Glossary Incremental Sync/Backfill Load extended, Cursor-field Check added. Cursor-index warning in ADR now stated as deferred (was promised).; graded 9/10/9 (gates: identifier guard, ruff; unit/connector not run, docs only). After grading, README wording fixed per grader note (cursor is any top-level field; date/ObjectId limit is backfill only) and one long line rewrapped; identifier guard re-run green.",
+      "completedAt": "2026-12-06T19:23:02Z",
+      "gradeResult": {
+        "phaseId": "document-incremental-mongo",
+        "dimensionScores": [
+          {
+            "dimensionId": "docs-match-behaviour",
+            "score": 9,
+            "pass": true,
+            "evidence": "All 5 passCriteria met; cursor_field_present in all three files matching CheckName; quoted refusals found in src/adops. 9 not 10: README said Incremental needs a date or ObjectId cursor (narrower than code) and one README line over 100 chars."
+          },
+          {
+            "dimensionId": "limits-stated",
+            "score": 10,
+            "pass": true,
+            "evidence": "Each limit stated with what to do: hard deletes -> Full Refresh; late older-cursor write -> Full Refresh or backfill; ObjectId clock skew/hand-set -> back up further; number cursor -> Full Refresh; never-synced -> run once; views/time-series Full Refresh only. Glossary Cursor-field Check entry with _Avoid_ line."
+          },
+          {
+            "dimensionId": "identifier-guard-clean",
+            "score": 9,
+            "pass": true,
+            "evidence": "identifier_guard.py exits 0; no mongodb:// strings in diff; placeholders and a round date. Not 10: no sample ObjectId from a round date."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": [
+        {
+          "name": "identifier-guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        }
+      ]
+    }
+  ]
+}

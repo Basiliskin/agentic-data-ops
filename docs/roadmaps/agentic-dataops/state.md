@@ -76,3 +76,5 @@
 - 2026-12-06 | horizon 36 | completed | 4 phases, 0 amendments, 0 overrides; five adops-schema stores merged into adops_store.py; pushed 7f19107, CI green
 - 2026-12-06 | horizon 37 | planned | 6 phases (mongodb Source type, document rules, Mongo table settings, run shape checks, Full Refresh reader, connector-mongo CI job); gate passed (2 blockers + 2 majors healed, 2 minors accepted)
 - 2026-12-06 | horizon 37 | completed | 6 phases, 2 amendments, 0 overrides; MongoDB Source (Full Refresh) + connector-mongo CI job; on branch h37-mongodb-source, draft PR #3, CI run 47661307602 green
+- 2026-12-06 | horizon 38 | planned | 6 phases (cursor_field_present Check, cursor-filtered Mongo reads, Incremental merge on _id, Mongo backfill, real-MongoDB connector cases + draft PR, docs); gate passed (0 blockers, 2 majors healed, 8 minors accepted)
+- 2026-12-06 | horizon 38 | completed — 6/6 phases (Incremental Mongo Syncs: cursor_field_present, $gte read + merge on _id, Mongo backfill, connector cases, docs); 0 amendments, 0 overrides

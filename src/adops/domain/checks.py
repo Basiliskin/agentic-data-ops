@@ -35,6 +35,7 @@ class CheckName(StrEnum):
     RESULT_NOT_EMPTY = "result_not_empty"
     VOLUME_ANOMALY = "volume_anomaly"
     ROWS_MATCH_LIST_ITEMS = "rows_match_list_items"
+    CURSOR_FIELD_PRESENT = "cursor_field_present"
 
 
 class SyncMode(StrEnum):
@@ -119,6 +120,7 @@ class SourceFacts:
     column_types: Mapping[str, str] = field(default_factory=dict)
     row_count: int | None = None
     document: DocumentFacts | None = None
+    documents_without_cursor: int | None = None
 
 
 @dataclass(frozen=True)
@@ -155,10 +157,13 @@ class ReverseSyncFacts:
 
 
 def evaluate_preflight_checks(table: SyncTable, source_facts: SourceFacts) -> list[CheckResult]:
+    checks: tuple[CheckName, ...] = PREFLIGHT_CHECKS
+    if table.mode is SyncMode.INCREMENTAL and source_facts.documents_without_cursor is not None:
+        checks += (CheckName.CURSOR_FIELD_PRESENT,)
     return _evaluate(
         table.name,
         table.skip_reason,
-        PREFLIGHT_CHECKS,
+        checks,
         lambda check: _PREFLIGHT_RULES[check](table, source_facts),
     )
 
@@ -262,9 +267,16 @@ def _empty_in_source(table: SyncTable, facts: SourceFacts) -> str | None:
     return None
 
 
+def _cursor_field_missing(table: SyncTable, facts: SourceFacts) -> str | None:
+    if facts.documents_without_cursor:
+        return f"{facts.documents_without_cursor:,} documents have no {table.cursor}"
+    return None
+
+
 _PREFLIGHT_RULES: dict[CheckName, Callable[[SyncTable, SourceFacts], str | None]] = {
     CheckName.SOURCE_TABLES_EXIST: _missing_in_source,
     CheckName.SOURCE_NOT_EMPTY: _empty_in_source,
+    CheckName.CURSOR_FIELD_PRESENT: _cursor_field_missing,
 }
 
 

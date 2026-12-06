@@ -3,10 +3,10 @@ from datetime import timedelta
 import pytest
 
 from adops.domain.branch_environment import canonical_step_json, step_fingerprint
-from adops.domain.checks import CheckName, SyncMode
+from adops.domain.checks import CHECKS_BY_MODE, CheckName, SyncMode
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_pipeline
-from adops.domain.pipeline import FreshnessCheck, Pipeline, SyncTable
+from adops.domain.pipeline import FreshnessCheck, Pipeline, SyncStep, SyncTable
 
 VALID = """
 name: shop_sync
@@ -724,3 +724,82 @@ def test_an_incremental_mongodb_table_still_needs_a_cursor():
             "      - name: orders\n        mode: incremental\n        primary_key: _id\n"
         )
     ) == ("steps[0].tables[0].cursor: required for an incremental table",)
+
+
+def cursor_step(source: str = "docs", **table: object) -> SyncStep:
+    settings = {"name": "orders", "mode": "incremental", "primary_key": "_id"}
+    settings["cursor"] = "updated_at"
+    settings.update(table)
+    return SyncStep(name="sync_docs", source=source, tables=[SyncTable(**settings)])
+
+
+SKIP_CURSOR_FIELD = {"checks": ["primary_key_unique", "cursor_field_present"], "reason": "r"}
+
+
+def test_a_mongodb_incremental_table_may_skip_cursor_field_present():
+    step = cursor_step(skip_checks=SKIP_CURSOR_FIELD)
+
+    assert step.source_type_problems("mongodb") == []
+    assert step.tables[0].skip_reason("cursor_field_present") == "r"
+
+
+def test_skipping_cursor_field_present_on_a_full_refresh_table_is_rejected():
+    text = pipeline_with_tables(
+        "      - {name: t, mode: full_refresh, primary_key: _id,"
+        " skip_checks: {checks: [cursor_field_present], reason: r}}"
+    )
+
+    assert problems_of(text) == (
+        "steps[0].tables[0].skip_checks.checks[0]: does not apply to a full_refresh table",
+    )
+
+
+def test_skipping_cursor_field_present_is_rejected_for_a_sql_source():
+    step = cursor_step(source="shop", primary_key="id", skip_checks=SKIP_CURSOR_FIELD)
+
+    assert step.source_type_problems("postgres") == [
+        (
+            ("tables", 0, "skip_checks", "checks", 1),
+            "only for mongodb Sources; Source shop is postgres",
+        )
+    ]
+
+
+def test_a_sql_incremental_table_without_the_mongodb_check_has_no_source_problems():
+    step = cursor_step(
+        source="shop", primary_key="id", skip_checks={"checks": ["no_row_loss"], "reason": "r"}
+    )
+
+    assert step.source_type_problems("postgres") == []
+
+
+def test_cursor_field_present_stays_out_of_the_incremental_applicable_checks():
+    table = cursor_step(skip_checks=SKIP_CURSOR_FIELD).tables[0]
+
+    assert table.applicable_checks() == CHECKS_BY_MODE[SyncMode.INCREMENTAL]
+    assert CheckName.CURSOR_FIELD_PRESENT not in table.applicable_checks()
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        {"cursor": "meta.updated_at"},
+        {"rename": {"updated_at": "changed"}},
+    ],
+)
+def test_a_mongodb_incremental_cursor_must_be_a_top_level_field_that_is_not_renamed(table):
+    assert cursor_step(**table).source_type_problems("mongodb") == [
+        (("tables", 0, "cursor"), "must be a top-level field that is not renamed")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("source_type", "table"),
+    [
+        ("mongodb", {"rename": {"customer.name": "customer_name"}}),
+        ("mongodb", {"mode": "full_refresh", "cursor": "meta.updated_at"}),
+        ("postgres", {"primary_key": "id", "cursor": "meta.updated_at"}),
+    ],
+)
+def test_a_plain_renamed_elsewhere_full_refresh_or_sql_cursor_is_accepted(source_type, table):
+    assert cursor_step(**table).source_type_problems(source_type) == []

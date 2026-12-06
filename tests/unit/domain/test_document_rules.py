@@ -15,7 +15,7 @@ from adops.domain.document_shape import (
     DocumentTally,
     document_label,
 )
-from adops.domain.schema_snapshot import TableShape
+from adops.domain.schema_snapshot import BreakingChangeKind, TableShape
 
 FULL = SyncMode.FULL_REFRESH
 INCREMENTAL = SyncMode.INCREMENTAL
@@ -134,6 +134,24 @@ def test_a_missing_child_table_on_incremental_is_not_counted():
     )
 
     assert not verdict.halts
+
+
+@pytest.mark.parametrize(
+    ("documents", "table"),
+    [
+        ([{"_id": "objectid", "qty": "int64"}], "orders__items"),
+        ([{"_id": "objectid", "items": [{"sku": "string"}]}] * 10, "orders"),
+    ],
+    ids=["absent-child-table", "missing-column"],
+)
+def test_what_an_incremental_batch_lacks_is_dropped_only_on_full_refresh(documents, table):
+    incremental = judge_document_shape(SNAPSHOT, measure(*documents), INCREMENTAL)
+    full_refresh = judge_document_shape(SNAPSHOT, measure(*documents), FULL)
+
+    assert (incremental.changes, incremental.halts) == ({}, False)
+    assert list(full_refresh.changes) == [table]
+    assert {change.kind for change in full_refresh.changes[table]} == {BreakingChangeKind.DROPPED}
+    assert full_refresh.halts
 
 
 def test_added_columns_and_new_child_tables_are_fine():
