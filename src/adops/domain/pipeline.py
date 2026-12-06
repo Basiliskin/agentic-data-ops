@@ -14,10 +14,12 @@ from pydantic import (
 )
 
 from adops.domain.checks import CHECKS_BY_MODE, CheckName, SkipChecks, SyncMode
+from adops.domain.document_shape import DOCUMENT_TYPES, PIN_TABLE_SEPARATOR, is_child_table
 from adops.domain.errors import RuleViolation
 from adops.domain.names import IDENTIFIER
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.schedule import Schedule
+from adops.domain.schema_snapshot import normalize_column_type
 from adops.domain.transform import TransformStep
 
 
@@ -111,6 +113,19 @@ def _parse_stale_after(text: str) -> timedelta | None:
     return timedelta(**{_STALE_UNITS[unit]: int(amount)})
 
 
+MONGODB_SOURCE_TYPE = "mongodb"
+MONGODB_PRIMARY_KEY = "_id"
+DOCUMENT_SETTINGS = ("columns", "rename", "max_depth", "child_keys")
+PIN_TYPE_UNKNOWN = "must be one of: " + ", ".join(sorted(DOCUMENT_TYPES))
+NOT_A_CHILD_TABLE = "must name a Child table of this table, such as {table}__items"
+
+type Problems = list[tuple[tuple[str | int, ...], str]]
+
+
+def _unset(value: object) -> bool:
+    return value is None
+
+
 class SyncTable(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -123,6 +138,30 @@ class SyncTable(BaseModel):
     # Excluded from model_dump so the Step Fingerprint ignores it: editing only a Stale Limit
     # must not rerun the Step on deploy.
     stale_after: str | None = Field(default=None, exclude=True)
+    # Left out of model_dump while unset, so Steps without them keep their Step Fingerprint.
+    columns: dict[str, str] | None = Field(default=None, exclude_if=_unset)
+    rename: dict[str, Annotated[str, Field(min_length=1)]] | None = Field(
+        default=None, exclude_if=_unset
+    )
+    max_depth: int | None = Field(default=None, ge=0, exclude_if=_unset)
+    child_keys: dict[str, Annotated[list[str], Field(min_length=1)]] | None = Field(
+        default=None, exclude_if=_unset
+    )
+
+    @field_validator("columns")
+    @classmethod
+    def _normalized_pin_types(cls, columns: dict[str, str] | None) -> dict[str, str] | None:
+        if columns is None:
+            return None
+        normalized = {column: normalize_column_type(raw) for column, raw in columns.items()}
+        problems: Problems = [
+            ((column,), PIN_TYPE_UNKNOWN)
+            for column, pinned in normalized.items()
+            if pinned not in DOCUMENT_TYPES
+        ]
+        if problems:
+            raise RuleViolation(problems)
+        return normalized
 
     @field_validator("stale_after")
     @classmethod
@@ -142,6 +181,8 @@ class SyncTable(BaseModel):
             problems.append((("cursor",), "required for an incremental table"))
         problems.extend(self._duplicate_declared_checks())
         problems.extend(self._unknown_skipped_checks())
+        problems.extend(self._pins_outside_child_tables())
+        problems.extend(self._child_keys_outside_child_tables())
         if problems:
             raise RuleViolation(problems)
         return self
@@ -180,6 +221,33 @@ class SyncTable(BaseModel):
                 )
         return problems
 
+    def _pins_outside_child_tables(self) -> Problems:
+        problems: Problems = []
+        for pin in self.columns or {}:
+            if PIN_TABLE_SEPARATOR not in pin:
+                continue
+            table, column = pin.split(PIN_TABLE_SEPARATOR, 1)
+            if not is_child_table(table, self.name):
+                problems.append((("columns", pin), NOT_A_CHILD_TABLE.format(table=self.name)))
+            elif not column or PIN_TABLE_SEPARATOR in column:
+                problems.append((("columns", pin), "must look like <Child table>.<column>"))
+        return problems
+
+    def _child_keys_outside_child_tables(self) -> Problems:
+        problems: Problems = []
+        for table, fields in (self.child_keys or {}).items():
+            if not is_child_table(table, self.name):
+                problems.append((("child_keys", table), NOT_A_CHILD_TABLE.format(table=self.name)))
+            problems.extend(
+                (("child_keys", table, index), "repeats an earlier key field")
+                for index, field in enumerate(fields)
+                if field in fields[:index]
+            )
+        return problems
+
+    def document_settings_set(self) -> tuple[str, ...]:
+        return tuple(name for name in DOCUMENT_SETTINGS if getattr(self, name) is not None)
+
     def applicable_checks(self) -> tuple[CheckName, ...]:
         return CHECKS_BY_MODE[self.mode]
 
@@ -206,6 +274,28 @@ class SyncStep(BaseModel):
     name: str = Field(pattern=IDENTIFIER)
     source: str = Field(min_length=1)
     tables: list[SyncTable] = Field(min_length=1)
+
+    def source_type_problems(self, source_type: str) -> Problems:
+        """Settings that a table may only have on, or must have on, a mongodb Source."""
+        problems: Problems = []
+        for index, table in enumerate(self.tables):
+            if source_type == MONGODB_SOURCE_TYPE:
+                if table.primary_key != MONGODB_PRIMARY_KEY:
+                    problems.append(
+                        (
+                            ("tables", index, "primary_key"),
+                            f"must be {MONGODB_PRIMARY_KEY} for a mongodb Source",
+                        )
+                    )
+                continue
+            problems.extend(
+                (
+                    ("tables", index, setting),
+                    f"only for mongodb Sources; Source {self.source} is {source_type}",
+                )
+                for setting in table.document_settings_set()
+            )
+        return problems
 
 
 STEP_TYPES = ("sync", "transform", "reverse_sync")

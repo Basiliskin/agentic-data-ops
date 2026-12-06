@@ -1,12 +1,20 @@
 from collections.abc import Iterable, Mapping, Sequence
 
-from adops.application.ports import ResolvedConnection, ResolvedDuckDb, ResolvedWarehouse
+from adops.application.ports import (
+    ResolvedConnection,
+    ResolvedDuckDb,
+    ResolvedMongo,
+    ResolvedSource,
+    ResolvedWarehouse,
+)
 from adops.domain.environment import (
     DuckDbConnection,
     Environment,
+    MongoDbConnection,
     PostgresConnection,
     ProjectSettings,
     SourceConnection,
+    SqlConnection,
 )
 from adops.domain.secret_reference import SecretReference
 
@@ -61,7 +69,7 @@ def secret_references(
     connections: list[SourceConnection] = [*sources, *targets]
     if isinstance(warehouse, PostgresConnection):
         connections.insert(0, warehouse)
-    return [connection.password_env for connection in connections]
+    return [connection.secret_reference for connection in connections]
 
 
 def own_environment_env(
@@ -103,9 +111,16 @@ def resolve_warehouse(
     return resolve_connection(connection, secrets)
 
 
-def resolve_connection(
-    connection: SourceConnection, secrets: Mapping[str, str]
-) -> ResolvedConnection:
+def resolve_source(connection: SourceConnection, secrets: Mapping[str, str]) -> ResolvedSource:
+    if isinstance(connection, MongoDbConnection):
+        return ResolvedMongo(
+            connection_string=secrets[connection.connection_string_env.name],
+            database=connection.database,
+        )
+    return resolve_connection(connection, secrets)
+
+
+def resolve_connection(connection: SqlConnection, secrets: Mapping[str, str]) -> ResolvedConnection:
     return ResolvedConnection(
         host=connection.host,
         port=connection.port,

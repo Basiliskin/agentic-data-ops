@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from adops.domain.errors import RuleViolation
 
 if TYPE_CHECKING:
+    from adops.domain.document_shape import DocumentFacts
     from adops.domain.pipeline import SyncTable
     from adops.domain.reverse_sync import ReverseSyncStep
 
@@ -33,6 +34,7 @@ class CheckName(StrEnum):
     MAX_CHANGE = "max_change"
     RESULT_NOT_EMPTY = "result_not_empty"
     VOLUME_ANOMALY = "volume_anomaly"
+    ROWS_MATCH_LIST_ITEMS = "rows_match_list_items"
 
 
 class SyncMode(StrEnum):
@@ -116,6 +118,7 @@ class SourceFacts:
     columns: frozenset[str]
     column_types: Mapping[str, str] = field(default_factory=dict)
     row_count: int | None = None
+    document: DocumentFacts | None = None
 
 
 @dataclass(frozen=True)

@@ -358,7 +358,7 @@ def test_a_source_named_warehouse_keeps_its_keys_in_the_path():
         ),
         (
             f"{{type: {SENTINEL}, host: h}}",
-            "environments.dev.sources.shop: type must be one of: postgres, mysql, mssql",
+            "environments.dev.sources.shop: type must be one of: postgres, mysql, mssql, mongodb",
         ),
     ],
 )
@@ -446,3 +446,52 @@ def test_target_errors_never_echo_the_password_value(monkeypatch):
         "environments.dev.targets.shop.password: literal passwords are not allowed"
     )
     assert_secret_free(error)
+
+
+DOCUMENT_SETTINGS = """
+environments:
+  dev:
+    warehouse: {type: postgres, host: h, port: 5432, database: d, user: u, password_env: WH_PW}
+    sources:
+      docs: {type: mongodb, connection_string_env: DOCS_MONGO, database: d}
+      legacy: {type: mysql, host: h, port: 3306, database: d, user: u, password_env: LEGACY_PW}
+"""
+
+DOCUMENT_PIPELINE = """
+name: shop_sync
+steps:
+  - name: sync_docs
+    source: docs
+    tables:
+      - {name: orders, mode: full_refresh, primary_key: _id,
+         columns: {price: decimal}, max_depth: 1}
+      - {name: carts, mode: full_refresh, primary_key: id}
+  - name: sync_legacy
+    source: legacy
+    tables:
+      - {name: invoices, mode: full_refresh, primary_key: _id}
+      - {name: lines, mode: full_refresh, primary_key: id,
+         columns: {qty: bigint}, rename: {a: b}, child_keys: {lines__x: [y]}}
+"""
+
+
+def test_document_settings_are_only_for_mongodb_sources_whose_tables_key_on_id():
+    environment = load_project_settings(DOCUMENT_SETTINGS).environments["dev"]
+
+    pipeline = load_pipeline(DOCUMENT_PIPELINE)
+
+    error = raised_by(lambda p: ensure_sources_defined(p, environment), pipeline)
+
+    assert error.problems == (
+        "steps[0].tables[1].primary_key: must be _id for a mongodb Source",
+        "steps[1].tables[1].columns: only for mongodb Sources; Source legacy is mysql",
+        "steps[1].tables[1].rename: only for mongodb Sources; Source legacy is mysql",
+        "steps[1].tables[1].child_keys: only for mongodb Sources; Source legacy is mysql",
+    )
+
+
+def test_a_mongodb_pipeline_with_id_keys_passes_the_cross_check():
+    environment = load_project_settings(DOCUMENT_SETTINGS).environments["dev"]
+    pipeline = load_pipeline(DOCUMENT_PIPELINE.split("      - {name: carts")[0])
+
+    assert ensure_sources_defined(pipeline, environment) is None

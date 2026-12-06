@@ -466,6 +466,12 @@ class _TryLockSnapshots:
         with self.try_lock():
             return self.store.load(warehouse, pipeline, source, table)
 
+    def table_names(
+        self, warehouse: ResolvedWarehouse, pipeline: str, source: str
+    ) -> frozenset[str]:
+        with self.try_lock():
+            return self.store.table_names(warehouse, pipeline, source)
+
     def applied_record_ids(self, warehouse: ResolvedWarehouse) -> frozenset[str]:
         with self.try_lock():
             return self.store.applied_record_ids(warehouse)

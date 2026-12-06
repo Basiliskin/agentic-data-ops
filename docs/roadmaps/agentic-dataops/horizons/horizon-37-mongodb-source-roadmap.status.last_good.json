@@ -1,0 +1,384 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.json",
+  "roadmapTask": "Add a MongoDB Source per ADR-0017/0018 (Heavy reads), covered by the Connector Test Suite",
+  "createdAt": "2026-12-06T12:00:28Z",
+  "updatedAt": "2026-12-06T14:04:40Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "mongodb-source-connection",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-06T12:00:28Z",
+      "baseRef": "936a0bb989d145735da06e1f9539b5d3f26c5180",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/horizons/horizon-35-evidence/ci-on-pushed-commit.md,docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.status.last_good.json,docs/roadmaps/agentic-dataops/state.md,docs/roadmaps/agentic-dataops/archive/horizon-35-evidence/,docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.md,docs/roadmaps/agentic-dataops/next-horizon-brief.md || changed: src/adops/application/accept_schema.py,src/adops/application/connection_check.py,src/adops/application/ports.py,src/adops/application/run_pipeline.py,src/adops/application/secrets.py,src/adops/domain/environment.py,src/adops/infrastructure/connection_probe.py,src/adops/infrastructure/dlt_sync.py,tests/unit/application/test_connection_check.py,tests/unit/application/test_run_pipeline.py,tests/unit/application/test_secrets.py,tests/unit/domain/test_environment.py,tests/unit/domain/test_loader.py,tests/unit/infrastructure/test_connection_probe.py,tests/unit/infrastructure/test_dlt_sync.py || Adds MongoDbConnection (connection_string_env + database) to the Source union, ResolvedMongo/ResolvedSource ports with masked repr and secret_values(), resolve_source(), Mongo-aware secret_references/_redact, and fixed-reason refusals in DriverConnectionProbe.source and DltSync until the reader phase. test_loader.py only updates the allowed-types message. || compensation: revert the phase commit; no stored data written. Grader note: DltSync refusal names only step.tables[0].",
+      "unplannedFiles": [
+        "tests/unit/domain/test_loader.py"
+      ],
+      "completedAt": "2026-12-06T12:21:56Z",
+      "gateRun": "uv run pytest tests/unit --cov (3662 passed, 100%); uv run ruff check; uv run pytest tests/connectors -k mysql / -k mssql (11+11); uv sync --locked; grep pymongo|bson src/adops (none)",
+      "gradeResult": {
+        "phaseId": "mongodb-source-connection",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "connection-string-never-shown",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "mongo-source-config-rules",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "secret-reference-coverage",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "safe-refusal-until-reader",
+            "score": 9,
+            "pass": true
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "document-shape-rules",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-06T12:25:44Z",
+      "baseRef": "936a0bb989d145735da06e1f9539b5d3f26c5180",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/horizons/horizon-35-evidence/ci-on-pushed-commit.md,docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.status.last_good.json,docs/roadmaps/agentic-dataops/state.md,src/adops/application/accept_schema.py,src/adops/application/connection_check.py,src/adops/application/ports.py,src/adops/application/run_pipeline.py,src/adops/application/secrets.py,src/adops/domain/environment.py,src/adops/infrastructure/connection_probe.py,src/adops/infrastructure/dlt_sync.py,tests/unit/application/test_connection_check.py,tests/unit/application/test_run_pipeline.py,tests/unit/application/test_secrets.py,tests/unit/domain/test_environment.py,tests/unit/domain/test_loader.py,tests/unit/infrastructure/test_connection_probe.py,tests/unit/infrastructure/test_dlt_sync.py,docs/roadmaps/agentic-dataops/archive/horizon-35-evidence/,docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.status.last_good.json,docs/roadmaps/agentic-dataops/next-horizon-brief.md || changed: src/adops/domain/document_shape.py (new),src/adops/domain/document_rules.py (new),src/adops/domain/checks.py,tests/unit/domain/test_document_shape.py (new),tests/unit/domain/test_document_rules.py (new),tests/unit/domain/test_checks.py,tests/unit/domain/test_pipeline.py || Adds the pure document rules: type-tag vocabulary + Warehouse type map (normalized spellings), dlt-equivalent snake_case, DocumentTally flattening (a__b columns, <table>__<list> Child tables to max_depth with json beyond, _adops_parent_id/_adops_position_<n> Child keys or named child_keys, rename before naming, collisions, pins + misfits, mixed types), document_label, is_child_table, DocumentFacts/ChildLoadFacts, judge_document_shape (retype always, drop only on Full Refresh, partial never, missing Child table on Full Refresh drops all), collection_kind_refusal, evaluate_child_table_checks; CheckName.ROWS_MATCH_LIST_ITEMS (not in CHECKS_BY_MODE) and SourceFacts.document=None. Choices beyond the contract text: null tag maps to no type (null-only field is present but untyped) rather than a map entry; mixed types within one run are a halting problem. Local gates: full unit 3752 passed, coverage 100%; ruff clean. || compensation: revert the phase files (2 new modules, 2 new test files, 3 lines in checks.py, appended tests); no stored data written.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-06T12:43:07Z",
+      "gateRun": "ruff (g2): pass; unit+coverage (g1, g3/g4 purity): pass",
+      "gradeResult": {
+        "phaseId": "document-shape-rules",
+        "dimensionScores": [
+          {
+            "dimensionId": "type-vocabulary-normalizes-stably",
+            "score": 9,
+            "pass": true,
+            "evidence": "Map values asserted normalized; decimal128->numeric etc.; measured-twice round trip has no change; null maps to no type (documented, tested)."
+          },
+          {
+            "dimensionId": "flattening-and-collisions",
+            "score": 9,
+            "pass": true,
+            "evidence": "a__b, Child tables to depth 2, json beyond, max_depth=0, collisions incl. 3-way and Child-key, rename resolves, is_child_table edges, snake_case parity with dlt. Gap: named child key not an item field untested."
+          },
+          {
+            "dimensionId": "document-breaking-change-rules",
+            "score": 9,
+            "pass": true,
+            "evidence": "Exact retype/drop messages; Full Refresh vs Incremental drop; partial never counts; missing Child table; labels; 8 kind cases; CHILD_TABLE_CHECKS exact."
+          },
+          {
+            "dimensionId": "domain-purity-and-sql-path-unchanged",
+            "score": 8,
+            "pass": true,
+            "evidence": "Purity test passes; no type sniffing; CHECKS_BY_MODE asserted unchanged; skip_checks refusal in both modes; SourceFacts.document last with default None. Drawback: imports private checks._evaluate."
+          },
+          {
+            "dimensionId": "no-value-in-messages",
+            "score": 8,
+            "pass": true,
+            "evidence": "Sentinel sweep over both modes through labels and misfit slots, >=6 messages incl. retype, misfit, collision, mixed, Child checks. Drop and kind messages not in the sweep (take no value input)."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "mongo-table-settings",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-06T12:44:52Z",
+      "baseRef": "936a0bb989d145735da06e1f9539b5d3f26c5180",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/horizons/horizon-35-evidence/ci-on-pushed-commit.md docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.status.last_good.json docs/roadmaps/agentic-dataops/state.md src/adops/application/accept_schema.py src/adops/application/connection_check.py src/adops/application/ports.py src/adops/application/run_pipeline.py src/adops/application/secrets.py src/adops/domain/checks.py src/adops/domain/environment.py src/adops/infrastructure/connection_probe.py src/adops/infrastructure/dlt_sync.py tests/unit/application/test_connection_check.py tests/unit/application/test_run_pipeline.py tests/unit/application/test_secrets.py tests/unit/domain/test_checks.py tests/unit/domain/test_environment.py tests/unit/domain/test_loader.py tests/unit/domain/test_pipeline.py tests/unit/infrastructure/test_connection_probe.py tests/unit/infrastructure/test_dlt_sync.py docs/roadmaps/agentic-dataops/archive/horizon-35-evidence/ docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.status.last_good.json docs/roadmaps/agentic-dataops/next-horizon-brief.md src/adops/domain/document_rules.py src/adops/domain/document_shape.py tests/unit/domain/test_document_rules.py tests/unit/domain/test_document_shape.py  | Changed: src/adops/domain/pipeline.py (SyncTable columns/rename/max_depth/child_keys with exclude_if None, pins normalized via normalize_column_type and limited to DOCUMENT_TYPES, dotted pins and child_keys must name a Child table; SyncStep.source_type_problems), src/adops/domain/loader.py (ensure_sources_defined applies source_type_problems: settings refused on non-mongodb Sources, mongodb primary_key must be _id), src/adops/interface/validate_command.py (records may name a Child table of a mongodb Sync table, mongodb Sources read from adops.yaml), tests in tests/unit/domain/test_pipeline.py, test_loader.py, test_branch_environment.py, tests/unit/interface/test_validate_command.py, tests/unit/application/test_run_pipeline.py (one run-path test). Accepted-change records carry no Step, so the Child match is per Pipeline. | compensation: revert this phase's hunks in pipeline.py, loader.py, validate_command.py and their tests (git diff 936a0bb); no stored data written.",
+      "unplannedFiles": [
+        "tests/unit/application/test_run_pipeline.py"
+      ],
+      "completedAt": "2026-12-06T13:00:39Z",
+      "gateRun": [
+        {
+          "name": "unit+coverage (g1)",
+          "command": "ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov --cov-report=term-missing",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff (g2)",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier guard (g6)",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "mongo-table-settings",
+        "dimensionScores": [
+          {
+            "dimensionId": "mongo-table-settings-validation",
+            "score": 9,
+            "pass": true,
+            "evidence": "All criteria met through validate, run and loader tests; accept-schema has no test of its own and the refusal message does not list which keys are document settings."
+          },
+          {
+            "dimensionId": "sql-step-fingerprint-unchanged",
+            "score": 10,
+            "pass": true,
+            "evidence": "Literal canonical_step_json pinned, the earlier ORDERS_SYNC_FINGERPRINT hash still matches, and each of the 4 settings is shown to change the fingerprint."
+          },
+          {
+            "dimensionId": "child-table-records-in-validate",
+            "score": 8,
+            "pass": true,
+            "evidence": "Uses is_child_table; SQL, unsynced, orders_archive__x and orders__ are refused. The Child match is per Pipeline because records carry no Step, and mongodb Sources are joined across Environments (untested edge case)."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "document-run-step",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-06T13:02:55Z",
+      "baseRef": "936a0bb989d145735da06e1f9539b5d3f26c5180",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/horizons/horizon-35-evidence/ci-on-pushed-commit.md docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.status.last_good.json docs/roadmaps/agentic-dataops/state.md src/adops/application/accept_schema.py src/adops/application/connection_check.py src/adops/application/ports.py src/adops/application/run_pipeline.py src/adops/application/secrets.py src/adops/domain/checks.py src/adops/domain/environment.py src/adops/domain/loader.py src/adops/domain/pipeline.py src/adops/infrastructure/connection_probe.py src/adops/infrastructure/dlt_sync.py src/adops/interface/validate_command.py tests/unit/application/test_connection_check.py tests/unit/application/test_run_pipeline.py tests/unit/application/test_secrets.py tests/unit/domain/test_branch_environment.py tests/unit/domain/test_checks.py tests/unit/domain/test_environment.py tests/unit/domain/test_loader.py tests/unit/domain/test_pipeline.py tests/unit/infrastructure/test_connection_probe.py tests/unit/infrastructure/test_dlt_sync.py tests/unit/interface/test_validate_command.py docs/roadmaps/agentic-dataops/archive/horizon-35-evidence/ docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.status.last_good.json docs/roadmaps/agentic-dataops/next-horizon-brief.md src/adops/domain/document_rules.py src/adops/domain/document_shape.py tests/unit/domain/test_document_rules.py tests/unit/domain/test_document_shape.py  || changed: src/adops/application/document_step.py (new), src/adops/application/run_pipeline.py, src/adops/application/ports.py, src/adops/application/accept_schema.py, src/adops/infrastructure/adops_store.py, src/adops/infrastructure/environment_warehouse.py, tests/unit/application/fakes.py, tests/unit/application/test_document_step.py (new), tests/unit/application/test_run_pipeline.py, tests/unit/application/test_accept_schema.py, tests/unit/infrastructure/adops_store/test_adops_store_snapshots.py, tests/unit/infrastructure/test_environment_warehouse.py || document_step.py holds SnapshotScope (loads main + every stored Child snapshot via the new SchemaSnapshotStore.table_names), DocumentTable/DocumentTables (judge via judge_document_shape, shapes_after keeps last types for null-only/incremental-absent columns and forgets accepted drops, Child Checks, unreported children), owning_table/records_for. PlannedStep dispatches on ResolvedMongo: DocumentShapeError for misfits/collisions/mixed types, BreakingChangeError per main/Child table, no NOT NULL relaxing, snapshots saved after the load, Child Checks after load. CollectionKindRefused marker (ports) -> CollectionKindRefusedError (not retried). SyncResult.child_load_facts. _build_plan keeps Child-table records for Mongo Steps only. accept_schema matches Child names for mongodb Sources, judges by the document rules, relaxes_dropped=False. Amendment 1 (table_names + marker). Local gates: unit 3838 passed + 1 pre-existing skip, coverage 100%; ruff clean. In dev, records are ignored by design, so the accept-then-rerun path is tested through accept-schema (test_accept_schema.py). || compensation: revert this phase hunks (git diff 936a0bb) and delete Child-table snapshot rows by table_name from adops._adops_schema_snapshots; known, not needed.",
+      "amendments": [
+        {
+          "at": "2026-12-06T13:05:37Z",
+          "by": "execute",
+          "reason": "The contract says the run loads the stored snapshots of each Child table, but SchemaSnapshotStore can only load a table by a known name (ports.py load(); adops_store.py:238). A Child table missing from every document on Full Refresh (an ADR-0017 drop judged by judge_document_shape) can only be found by listing stored names. The reader also cannot name the Pipeline in CollectionKindRefusedError text, so a ports marker is needed like SourceUnreachable.",
+          "grounding": "ports.py SchemaSnapshotStore has load/applied_record_ids/save only; document_rules.judge_document_shape iterates previous shapes; SourceUnreachable marker pattern at ports.py + run_pipeline._guard",
+          "before": {
+            "filesAffected": [
+              "src/adops/application/document_step.py",
+              "src/adops/application/run_pipeline.py",
+              "src/adops/application/ports.py",
+              "src/adops/application/accept_schema.py",
+              "tests/unit/application/ (test_document_step.py, test_run_pipeline.py, test_accept_schema.py)",
+              "src/adops/application/run_pipeline.py (value hop: _build_plan filters records by exact table name today; already in filesAffected)",
+              "src/adops/application/accept_schema.py (value hop: _only_step_with matches exact table names only; already in filesAffected)"
+            ],
+            "changes": [
+              "Create src/adops/application/document_step.py: from SourceFacts.document, the stored snapshots for the main table and each Child table (SchemaSnapshotStore rows keyed by table_name such as `orders__items`), the table's mode and the accepted-change records, return the Breaking Changes per table via document_rules; after a successful load, save the new main and Child-table snapshots; evaluate the Child-table Checks",
+              "Add `child_load_facts: Mapping[str, ChildLoadFacts]` (default empty) to SyncResult in ports.py so the Sync can report rows written per Child table",
+              "Add a non-retryable CollectionKindRefusedError (a StepError with fixed text, e.g. 'Pipeline <p>, Step <s>, table <t>: capped collections cannot be synced' / '... view collections can only be synced by Full Refresh') for the reader to raise before reading",
+              "In run_pipeline.py add thin hooks only: when PlannedStep.source is a ResolvedMongo, use document_step for the shape comparison instead of TableShape/find_breaking_changes and for Child-table Checks after the load; BreakingChangeError lists Child tables by their own names; _build_plan (around line 1031) keeps records whose table is a Child table of a step table; source_not_empty still becomes EmptySourceTableError and SourceUnreachableError keeps its existing text and retry",
+              "In accept_schema.py let find_schema_changes and _only_step_with recognise Child-table names so `adops accept-schema` writes records like `orders__items: qty retyped (bigint -> text)`",
+              "Unit tests with a fake Sync that returns DocumentFacts: halt before sync() on each Breaking Change kind, Full Refresh vs Incremental missing-field behaviour, Child snapshot saved and compared, a `numeric` pin compared with a `numeric` snapshot reporting no change, accepted Child record lets the run continue, Child Checks pass/fail, collection-kind error text, and no field value in any message; SQL Steps behave exactly as before"
+            ]
+          },
+          "after": {
+            "filesAffected": [
+              "src/adops/application/document_step.py",
+              "src/adops/application/run_pipeline.py",
+              "src/adops/application/ports.py",
+              "src/adops/application/accept_schema.py",
+              "tests/unit/application/ (test_document_step.py, test_run_pipeline.py, test_accept_schema.py)",
+              "src/adops/application/run_pipeline.py (value hop: _build_plan filters records by exact table name today; already in filesAffected)",
+              "src/adops/application/accept_schema.py (value hop: _only_step_with matches exact table names only; already in filesAffected)",
+              "src/adops/infrastructure/adops_store.py",
+              "src/adops/infrastructure/environment_warehouse.py",
+              "tests/unit/application/fakes.py",
+              "tests/unit/infrastructure/adops_store/test_adops_store_snapshots.py"
+            ],
+            "changes": [
+              "Create src/adops/application/document_step.py: from SourceFacts.document, the stored snapshots for the main table and each Child table (SchemaSnapshotStore rows keyed by table_name such as `orders__items`), the table's mode and the accepted-change records, return the Breaking Changes per table via document_rules; after a successful load, save the new main and Child-table snapshots; evaluate the Child-table Checks",
+              "Add `child_load_facts: Mapping[str, ChildLoadFacts]` (default empty) to SyncResult in ports.py so the Sync can report rows written per Child table",
+              "Add a non-retryable CollectionKindRefusedError (a StepError with fixed text, e.g. 'Pipeline <p>, Step <s>, table <t>: capped collections cannot be synced' / '... view collections can only be synced by Full Refresh') for the reader to raise before reading",
+              "In run_pipeline.py add thin hooks only: when PlannedStep.source is a ResolvedMongo, use document_step for the shape comparison instead of TableShape/find_breaking_changes and for Child-table Checks after the load; BreakingChangeError lists Child tables by their own names; _build_plan (around line 1031) keeps records whose table is a Child table of a step table; source_not_empty still becomes EmptySourceTableError and SourceUnreachableError keeps its existing text and retry",
+              "In accept_schema.py let find_schema_changes and _only_step_with recognise Child-table names so `adops accept-schema` writes records like `orders__items: qty retyped (bigint -> text)`",
+              "Unit tests with a fake Sync that returns DocumentFacts: halt before sync() on each Breaking Change kind, Full Refresh vs Incremental missing-field behaviour, Child snapshot saved and compared, a `numeric` pin compared with a `numeric` snapshot reporting no change, accepted Child record lets the run continue, Child Checks pass/fail, collection-kind error text, and no field value in any message; SQL Steps behave exactly as before",
+              "Add SchemaSnapshotStore.table_names(warehouse, pipeline, source) (read-only; WarehouseSnapshotStore, the try-lock wrapper and the fakes implement it) so the run finds every stored Child-table snapshot, including a Child table missing from every document",
+              "Add a CollectionKindRefused(table, reason) marker in ports.py that the reader raises and PlannedStep._guard turns into CollectionKindRefusedError, because the reader does not know the Pipeline name"
+            ]
+          }
+        }
+      ],
+      "unplannedFiles": [
+        "tests/unit/infrastructure/test_environment_warehouse.py"
+      ],
+      "completedAt": "2026-12-06T13:25:44Z",
+      "gateRun": "ruff (g2): pass; unit + coverage + purity (g1, g3, g4, g12): pass",
+      "gradeResult": {
+        "phaseId": "document-run-step",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "halt-before-write-and-child-snapshots",
+            "score": 9,
+            "pass": true,
+            "evidence": "exact Child retype text, sync() not called, saves after load; accepted orders__items record saved; _build_plan keeps Child records; SQL tests unmodified"
+          },
+          {
+            "dimensionId": "refusal-errors-and-child-checks",
+            "score": 9,
+            "pass": true,
+            "evidence": "CollectionKindRefusedError plain StepError, not retried, exact texts; child_load_facts default after notes; Child Check failures in CheckFailedError; unreachable Mongo still retried"
+          },
+          {
+            "dimensionId": "thin-run-pipeline-hooks",
+            "score": 8,
+            "pass": true,
+            "evidence": "logic in document_step.py (100% covered by test_document_step.py); run_pipeline adds ~70 lines of dispatch, no messages or verdicts"
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "mongo-full-refresh-reader",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-06T13:38:01Z",
+      "baseRef": "936a0bb989d145735da06e1f9539b5d3f26c5180",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/horizons/horizon-35-evidence/ci-on-pushed-commit.md docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.status.last_good.json docs/roadmaps/agentic-dataops/state.md src/adops/application/accept_schema.py src/adops/application/connection_check.py src/adops/application/ports.py src/adops/application/run_pipeline.py src/adops/application/secrets.py src/adops/domain/checks.py src/adops/domain/environment.py src/adops/domain/loader.py src/adops/domain/pipeline.py src/adops/infrastructure/adops_store.py src/adops/infrastructure/connection_probe.py src/adops/infrastructure/dlt_sync.py src/adops/infrastructure/environment_warehouse.py src/adops/interface/validate_command.py tests/unit/application/fakes.py tests/unit/application/test_accept_schema.py tests/unit/application/test_connection_check.py tests/unit/application/test_run_pipeline.py tests/unit/application/test_secrets.py tests/unit/domain/test_branch_environment.py tests/unit/domain/test_checks.py tests/unit/domain/test_environment.py tests/unit/domain/test_loader.py tests/unit/domain/test_pipeline.py tests/unit/infrastructure/adops_store/test_adops_store_snapshots.py tests/unit/infrastructure/test_connection_probe.py tests/unit/infrastructure/test_dlt_sync.py tests/unit/infrastructure/test_environment_warehouse.py tests/unit/interface/test_validate_command.py docs/roadmaps/agentic-dataops/archive/horizon-35-evidence/ docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.status.last_good.json docs/roadmaps/agentic-dataops/next-horizon-brief.md src/adops/application/document_step.py src/adops/domain/document_rules.py src/adops/domain/document_shape.py tests/unit/application/test_document_step.py tests/unit/domain/test_document_rules.py tests/unit/domain/test_document_shape.py  || changed: src/adops/infrastructure/mongo_source.py (new), src/adops/infrastructure/mongo_feed.py (new), src/adops/infrastructure/dlt_sync.py, src/adops/infrastructure/connection_probe.py, pyproject.toml, uv.lock, docs/adr/0017-mongodb-verified-source-flattened-through-dlt.md, README.md, tests/unit/infrastructure/mongo_fakes.py (new), tests/unit/infrastructure/test_mongo_source.py (new), tests/unit/infrastructure/test_mongo_feed.py (new), tests/unit/infrastructure/test_dlt_sync.py, tests/unit/infrastructure/test_connection_probe.py, docs/roadmaps/agentic-dataops/discoveries.md || mongo_source.py is the only pymongo/bson module (client seam, ping, listCollections kind, one find(), BSON -> type tags + plain values, ConnectionFailure -> SourceUnreachable). mongo_feed.py reads each collection once in preflight (kind refusal before find), measures DocumentFacts, keeps the documents, and builds a replace dlt resource with nullable column hints + nested_hints, our Child keys, json-kept values, and named variant columns for types that changed since loaded. DltSync delegates Mongo preflight/sync (Incremental refused with a fixed reason; CollectionKindRefused passes _guarded); _load_documents reuses the pending-load/measure helpers and reports child_load_facts. DriverConnectionProbe pings Mongo through the seam. Amendment 2 (horizon total 2): no max_table_nesting/root_key, no count/filter/sort, make_columns_nullable unchanged, mongo_fakes.py added. Local gates: unit 3896 passed + 1 skip, coverage 99.99% on first run (one impossible branch in answers_ping, fixed by splitting the try); ruff clean; connectors mysql 11 + mssql 11 passed; uv sync --locked ok; identifier guard ok. || Stage V: gates green, graded 9/9/8/8/9 by a fresh helper, first pass; grading payload: ledger notes + new modules in full + Mongo hunks, ~400 diff lines; no 10s to re-score.",
+      "amendments": [
+        {
+          "at": "2026-12-06T13:57:47Z",
+          "by": "execute",
+          "reason": "The contract asks for max_table_nesting = max_depth and root_key, but dlt 1.32 counts nested objects toward max_table_nesting while the document rules count only lists, and root_key is a dlt source option used only by merge. The seam's count/filter/sort serve only Incremental (h38).",
+          "grounding": "dlt/common/normalizers/json/relational.py _flatten (dict -> r_lvl - 1) and helpers.is_nested_type (json hint keeps a value whole); dlt/extract/decorators.py root_key is a @dlt.source argument; scratch probe: json nested_hints, a named variant column and replace emptying a Child table all work",
+          "before": {
+            "changes": [
+              "Add 'pymongo>=4,<5' to pyproject.toml dependencies (always installed, no optional extra), run `uv lock`, confirm `uv sync --locked`; leave the Server Dockerfile unchanged",
+              "Create src/adops/infrastructure/mongo_source.py as the only pymongo module: a small document-reader seam (ping, collection kind from listCollections, document count, find with filter and sort, close) with a real MongoClient implementation (serverSelectionTimeoutMS=10000); map ServerSelectionTimeoutError, ConnectionFailure and AutoReconnect to SourceUnreachable(table) so the existing 'Pipeline <p>, Step <s>, table <t>: Source is unreachable' error and its retry apply; convert BSON values to document outlines with string type tags (ObjectId -> objectid plus its hex for labels, Decimal128 -> decimal128, datetime -> date, etc.)",
+              "In connection_probe.DriverConnectionProbe.source replace the first phase's fixed False for a ResolvedMongo with a ping through mongo_source.py's client seam (injected client factory for tests), client closed in finally, every exception mapped to False, so test-connection reports whether the Mongo Source answers and never shows the connection string",
+              "Create src/adops/infrastructure/mongo_feed.py: ask for the collection kind first and raise CollectionKindRefusedError per the domain verdict before reading any document; read every document once, flatten through document_shape (rename, pins, max_depth, Child keys), build DocumentFacts (row count, per-column presence, misfits, collisions) for preflight, and keep the documents for this run so sync() loads exactly what preflight measured",
+              "In mongo_feed.py hand dlt a resource with write_disposition replace, max_table_nesting = max_depth, root_key propagation, our Child key columns injected into list items, and explicit column hints from the flattened types and pins so dlt neither coerces a pinned value nor silently creates a variant column before a change is accepted; after an accepted retype, the new type loads into dlt's variant column (e.g. `price__v_text`) and adops never rewrites the old column",
+              "Report rows written per Child table (from dlt's row counts) and Child key duplicate/null counts measured in the Warehouse as SyncResult.child_load_facts",
+              "In dlt_sync.py add only a thin delegation: when the Source is a ResolvedMongo, preflight/sync/make_columns_nullable go to mongo_feed; remove the temporary refusal from the first phase; an Incremental Mongo table is refused with a fixed-reason SyncFailedError (Incremental Mongo Syncs come in a later Planning Horizon); errors still pass through _guarded so no driver text or value escapes",
+              "Amend ADR-0017: the Packaging paragraph says pymongo is an always-installed dependency (no `adops[mongo]` extra, Server image unchanged), and the Collection kinds paragraph says capped collections (and Incremental on views/time-series) are refused when the Sync starts, before any document is read, because `adops validate` stays offline",
+              "Add `type: mongodb` with `connection_string_env` and `database` to the README Source list using a placeholder connection string",
+              "Unit tests with a fake client and in-memory bson.ObjectId/Decimal128/datetime documents against DuckDB and (with ADOPS_TEST_POSTGRES_DSN) Postgres Warehouses: main and Child tables land with expected types, Child rows replaced on a second Full Refresh, pin misfit and collision halt before any write, kind refusals before any find(), unreachable mapping, accepted retype into a variant column, the ping branch (success, failure, close on error), the fixed-reason refusal of an Incremental Mongo table, and a sentinel credential and sentinel field value never in any message"
+            ],
+            "filesAffected": [
+              "src/adops/infrastructure/mongo_source.py",
+              "src/adops/infrastructure/mongo_feed.py",
+              "src/adops/infrastructure/dlt_sync.py",
+              "src/adops/infrastructure/connection_probe.py",
+              "pyproject.toml",
+              "uv.lock",
+              "docs/adr/0017-mongodb-verified-source-flattened-through-dlt.md",
+              "README.md",
+              "tests/unit/infrastructure/test_mongo_source.py",
+              "tests/unit/infrastructure/test_mongo_feed.py",
+              "tests/unit/infrastructure/test_dlt_sync.py",
+              "tests/unit/infrastructure/test_connection_probe.py",
+              "src/adops/infrastructure/dlt_sync.py (value hop: preflight/sync do not carry DocumentFacts or child_load_facts today; already in filesAffected)"
+            ]
+          },
+          "after": {
+            "changes": [
+              "Add 'pymongo>=4,<5' to pyproject.toml dependencies (always installed, no optional extra), run `uv lock`, confirm `uv sync --locked`; leave the Server Dockerfile unchanged",
+              "Create src/adops/infrastructure/mongo_source.py as the only pymongo module: a small client seam (ping, collection kind from listCollections, one find() over the whole collection, close) with a real MongoClient implementation (serverSelectionTimeoutMS=10000, tz_aware); no document count and no find filter/sort, because a Full Refresh counts the documents it read and filter/sort come with Incremental in h38; map ConnectionFailure (which covers ServerSelectionTimeoutError and AutoReconnect) to SourceUnreachable(table) so the existing 'Pipeline <p>, Step <s>, table <t>: Source is unreachable' error and its retry apply; convert BSON values to document outlines with string type tags (ObjectId -> objectid plus its hex for labels, Decimal128 -> decimal128, datetime -> date, etc.)",
+              "In connection_probe.DriverConnectionProbe.source replace the first phase's fixed False for a ResolvedMongo with a ping through mongo_source.py's client seam (injected client factory for tests), client closed in finally, every exception mapped to False, so test-connection reports whether the Mongo Source answers and never shows the connection string",
+              "Create src/adops/infrastructure/mongo_feed.py: ask for the collection kind first and raise CollectionKindRefusedError per the domain verdict before reading any document; read every document once, flatten through document_shape (rename, pins, max_depth, Child keys), build DocumentFacts (row count, per-column presence, misfits, collisions) for preflight, and keep the documents for this run so sync() loads exactly what preflight measured",
+              "In mongo_feed.py hand dlt a resource with write_disposition replace and explicit nullable column hints (root columns and nested_hints per Child table) from the flattened types and pins; nesting is driven by json hints on every column the document rules keep whole, not by max_table_nesting (dlt counts nested objects toward it, the document rules count only lists, so max_table_nesting = max_depth would split tables differently from what preflight measured); no root_key yet (only a merge needs it; Incremental is h38); our Child key columns are injected into list items; so dlt neither coerces a pinned value nor silently creates a variant column before a change is accepted; after an accepted retype, the new type loads into dlt's variant column (e.g. `price__v_text`) by name and adops never rewrites the old column",
+              "Report rows written per Child table (from dlt's row counts) and Child key duplicate/null counts measured in the Warehouse as SyncResult.child_load_facts",
+              "In dlt_sync.py add only a thin delegation: when the Source is a ResolvedMongo, preflight/sync go to mongo_feed (sync through a small _load_documents that reuses the existing pending-load, measure and package-cleanup helpers, so mongo_feed does not import dlt_sync); make_columns_nullable stays as it is, because it already works per table for any Source and a Mongo run never relaxes NOT NULL; remove the temporary refusal from the first phase; an Incremental Mongo table is refused with a fixed-reason SyncFailedError (Incremental Mongo Syncs come in a later Planning Horizon); errors still pass through _guarded so no driver text or value escapes",
+              "Amend ADR-0017: the Packaging paragraph says pymongo is an always-installed dependency (no `adops[mongo]` extra, Server image unchanged), and the Collection kinds paragraph says capped collections (and Incremental on views/time-series) are refused when the Sync starts, before any document is read, because `adops validate` stays offline",
+              "Add `type: mongodb` with `connection_string_env` and `database` to the README Source list using a placeholder connection string",
+              "Unit tests with a fake client and in-memory bson.ObjectId/Decimal128/datetime documents against DuckDB and (with ADOPS_TEST_POSTGRES_DSN) Postgres Warehouses: main and Child tables land with expected types, Child rows replaced on a second Full Refresh, pin misfit and collision halt before any write, kind refusals before any find(), unreachable mapping, accepted retype into a variant column, the ping branch (success, failure, close on error), the fixed-reason refusal of an Incremental Mongo table, and a sentinel credential and sentinel field value never in any message"
+            ],
+            "filesAffected": [
+              "src/adops/infrastructure/mongo_source.py",
+              "src/adops/infrastructure/mongo_feed.py",
+              "src/adops/infrastructure/dlt_sync.py",
+              "src/adops/infrastructure/connection_probe.py",
+              "pyproject.toml",
+              "uv.lock",
+              "docs/adr/0017-mongodb-verified-source-flattened-through-dlt.md",
+              "README.md",
+              "tests/unit/infrastructure/test_mongo_source.py",
+              "tests/unit/infrastructure/test_mongo_feed.py",
+              "tests/unit/infrastructure/test_dlt_sync.py",
+              "tests/unit/infrastructure/test_connection_probe.py",
+              "src/adops/infrastructure/dlt_sync.py (value hop: preflight/sync do not carry DocumentFacts or child_load_facts today; already in filesAffected)",
+              "tests/unit/infrastructure/mongo_fakes.py"
+            ]
+          }
+        }
+      ],
+      "unplannedFiles": [
+        "docs/roadmaps/agentic-dataops/discoveries.md"
+      ],
+      "failures": [
+        {
+          "at": "2026-12-06T13:57:47Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "gate",
+          "detail": "uv run pytest tests/unit --cov: coverage 99.99% < 100% (mongo_source.py 59->61, impossible finally branch in answers_ping)",
+          "gate": "uv run pytest tests/unit --cov --cov-report=term-missing",
+          "resolvedBy": "gate-fix",
+          "resolution": "answers_ping builds the client in its own try, so close() needs no None check; mongo_source.py back to 100%"
+        }
+      ],
+      "completedAt": "2026-12-06T14:04:40Z",
+      "gateRun": "uv run pytest tests/unit --cov (3896 passed, 1 skipped, 100%); uv run ruff check; uv run python scripts/identifier_guard.py; uv run pytest tests/connectors -k mysql / -k mssql (11+11); uv sync --locked; grep pymongo|bson src/adops (only mongo_source.py)",
+      "gradeResult": {
+        "phaseId": "mongo-full-refresh-reader",
+        "dimensionScores": [
+          {
+            "dimensionId": "read-once-measure-then-load",
+            "score": 9,
+            "pass": true,
+            "evidence": "One find() per run; a document added after preflight is not loaded; capped (through PlannedStep) and Incremental give find_calls 0 and no Warehouse file; a sync without its preflight fails without reading."
+          },
+          {
+            "dimensionId": "refusal-texts-survive-guarded",
+            "score": 9,
+            "pass": true,
+            "evidence": "CollectionKindRefused passes _guarded and gives 'capped collections cannot be synced' through PlannedStep; the 3 unreachable errors give 'Source is unreachable' with no sentinel; OperationFailure gives 'preflight failed' with no credential or field value; Incremental gives a fixed text naming the table."
+          },
+          {
+            "dimensionId": "warehouse-load-shape",
+            "score": 8,
+            "pass": true,
+            "evidence": "Types asserted on DuckDB and Postgres; second Full Refresh removes the item; retype into total__v_text with total unchanged; pin misfit halts with row counts unchanged (DuckDB only); child_load_facts duplicate/null counts measured in the Warehouse. Gap: collision halt not tested through the reader."
+          },
+          {
+            "dimensionId": "pymongo-confined-and-ping",
+            "score": 8,
+            "pass": true,
+            "evidence": "pymongo/bson imported only in mongo_source.py; ping success/failure/factory error with close; callers unchanged; pymongo>=4,<5, Dockerfile unchanged; MCP reply proven through check_connections rather than the MCP tool itself."
+          },
+          {
+            "dimensionId": "docs-match-behaviour",
+            "score": 9,
+            "pass": true,
+            "evidence": "README type: mongodb block with placeholder; ADR-0017 Packaging and Collection kinds amended; identifier guard passes."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "connector-suite-mongodb",
+      "status": "not-started",
+      "attempts": 0,
+      "compensationInvoked": false
+    }
+  ]
+}

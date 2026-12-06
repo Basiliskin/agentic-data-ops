@@ -406,3 +406,29 @@ def test_a_stale_limit_leaves_the_sync_step_fingerprint_unchanged(stale_after):
     assert '"cursor":null' in step_json
     assert '"skip_checks":null' in step_json
     assert step_fingerprint(step_json, {}) == ORDERS_SYNC_FINGERPRINT
+
+
+ORDERS_SYNC_JSON = (
+    '{"name":"sync_shop","source":"shop","tables":[{"checks":[],"cursor":null,'
+    '"mode":"full_refresh","name":"orders","primary_key":"id","skip_checks":null}],'
+    '"type":"sync"}'
+)
+
+
+def test_a_sql_sync_step_json_has_no_document_settings():
+    assert canonical_step_json(orders_sync()) == ORDERS_SYNC_JSON
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"columns": {"price": "numeric"}},
+        {"rename": {"userName": "user_name"}},
+        {"max_depth": 0},
+        {"child_keys": {"orders__items": ["sku"]}},
+    ],
+)
+def test_a_document_setting_changes_the_sync_step_fingerprint(setting):
+    step_json = canonical_step_json(orders_sync(**setting))
+
+    assert step_fingerprint(step_json, {}) != ORDERS_SYNC_FINGERPRINT

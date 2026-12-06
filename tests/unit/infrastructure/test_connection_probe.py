@@ -5,9 +5,17 @@ from pathlib import Path
 
 import duckdb
 import pytest
+from mongo_fakes import FakeMongo
+from pymongo.errors import ServerSelectionTimeoutError
 
-from adops.application.connection_check import ConnectionProbe
-from adops.application.ports import ResolvedConnection, WarehouseBusy, WarehouseUnreachable
+from adops.application.connection_check import ConnectionProbe, check_connections
+from adops.application.ports import (
+    ResolvedConnection,
+    ResolvedMongo,
+    WarehouseBusy,
+    WarehouseUnreachable,
+)
+from adops.domain.environment import Environment
 from adops.infrastructure import connection_probe
 from adops.infrastructure.connection_probe import DriverConnectionProbe
 from adops.infrastructure.dlt_sync import UnknownConnectionKindError
@@ -89,6 +97,63 @@ def test_a_driver_error_of_any_type_is_unreachable_and_the_engine_is_disposed(mo
 
     assert DriverConnectionProbe(Path()).source(connection) is False
     assert engine.disposed == [True]
+
+
+MONGO_SENTINEL = "S3NTINEL-probe"
+MONGO = ResolvedMongo(f"mongodb://adops:{MONGO_SENTINEL}@mongo.example/shop", "shop")
+
+
+def refuse_sql_engine(monkeypatch) -> None:
+    def no_engine(kind, connection):
+        raise AssertionError("a MongoDB Source must not build a SQL engine")
+
+    monkeypatch.setattr(connection_probe, "source_engine", no_engine)
+
+
+def test_a_mongodb_source_that_answers_a_ping_is_reachable(monkeypatch):
+    refuse_sql_engine(monkeypatch)
+    mongo = FakeMongo()
+
+    assert DriverConnectionProbe(Path(), mongo_client_factory=mongo.factory).source(MONGO) is True
+    assert mongo.connection_strings == [MONGO.connection_string]
+    assert mongo.closed == 1
+
+
+def test_a_mongodb_source_whose_ping_fails_is_unreachable_and_the_client_closed(monkeypatch):
+    refuse_sql_engine(monkeypatch)
+    mongo = FakeMongo()
+    mongo.ping_error = ServerSelectionTimeoutError(f"mongo.example:27017 {MONGO_SENTINEL}")
+
+    assert DriverConnectionProbe(Path(), mongo_client_factory=mongo.factory).source(MONGO) is False
+    assert mongo.closed == 1
+
+
+def test_test_connection_reports_an_unreachable_mongodb_source_without_its_string(tmp_path):
+    mongo = FakeMongo()
+    mongo.ping_error = ServerSelectionTimeoutError(f"{MONGO.connection_string} timed out")
+    environment = Environment.model_validate(
+        {
+            "warehouse": {"type": "duckdb", "path": "warehouse.duckdb"},
+            "sources": {
+                "events": {
+                    "type": "mongodb",
+                    "connection_string_env": "EVENTS_MONGO",
+                    "database": "shop",
+                }
+            },
+        }
+    )
+    probe = DriverConnectionProbe(tmp_path, mongo_client_factory=mongo.factory)
+
+    results = check_connections(
+        environment, ["events"], {"EVENTS_MONGO": MONGO.connection_string}, probe
+    )
+
+    assert [(r.name, r.ok, r.message) for r in results] == [
+        ("warehouse", True, None),
+        ("events", False, "Source events is unreachable"),
+    ]
+    assert MONGO_SENTINEL not in repr(results)
 
 
 def test_an_unknown_source_kind_is_refused_before_dialing():

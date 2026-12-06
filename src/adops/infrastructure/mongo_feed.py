@@ -1,0 +1,283 @@
+"""Mongo collections read once per run: measured for preflight, then fed to dlt unchanged."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Any
+
+import dlt
+from dlt.destinations.sql_client import SqlClientBase
+
+from adops.application.ports import CollectionKindRefused, ResolvedMongo
+from adops.domain.checks import SourceFacts
+from adops.domain.document_rules import collection_kind_refusal
+from adops.domain.document_shape import (
+    BIGINT,
+    BOOLEAN,
+    DEFAULT_MAX_DEPTH,
+    DOUBLE_PRECISION,
+    FIELD_PATH_SEPARATOR,
+    JSON,
+    NUMERIC,
+    OBJECTID,
+    PARENT_ID_COLUMN,
+    POSITION_COLUMN,
+    SCALAR_ITEM_COLUMN,
+    TABLE_SEPARATOR,
+    TEXT,
+    TIMESTAMP,
+    ChildLoadFacts,
+    CollectionKind,
+    DocumentFacts,
+    DocumentSettings,
+    DocumentTally,
+    child_table_name,
+    column_name,
+    document_label,
+    snake_case,
+)
+from adops.domain.pipeline import SyncStep, SyncTable
+from adops.infrastructure.mongo_source import (
+    ClientFactory,
+    ReadDocument,
+    mongo_client,
+    open_collection,
+)
+
+DLT_TYPES: Mapping[str, str] = MappingProxyType(
+    {
+        TEXT: "text",
+        BIGINT: "bigint",
+        DOUBLE_PRECISION: "double",
+        NUMERIC: "decimal",
+        BOOLEAN: "bool",
+        TIMESTAMP: "timestamp",
+        JSON: "json",
+    }
+)
+VARIANT_SUFFIX = TABLE_SEPARATOR + "v_{type}"
+_POSITION_PREFIX = POSITION_COLUMN.format(level="")
+
+
+def document_settings(table: SyncTable) -> DocumentSettings:
+    return DocumentSettings(
+        table=table.name,
+        rename=dict(table.rename or {}),
+        pins=dict(table.columns or {}),
+        max_depth=DEFAULT_MAX_DEPTH if table.max_depth is None else table.max_depth,
+        child_keys={child: tuple(keys) for child, keys in (table.child_keys or {}).items()},
+    )
+
+
+class MongoFeed:
+    """Keeps each collection's documents from preflight until the load that writes them."""
+
+    def __init__(self, client_factory: ClientFactory = mongo_client) -> None:
+        self._client_factory = client_factory
+        self._read: dict[tuple[str, str], FedTable] = {}
+
+    def preflight(self, step: SyncStep, table: SyncTable, source: ResolvedMongo) -> SourceFacts:
+        settings = document_settings(table)
+        with open_collection(source, table.name, self._client_factory) as collection:
+            kind = collection.kind()
+            if kind is None:
+                facts = DocumentTally(settings).facts(CollectionKind.NORMAL)
+                return SourceFacts(table_exists=False, columns=frozenset(), document=facts)
+            refusal = collection_kind_refusal(kind, table.mode)
+            if refusal is not None:
+                raise CollectionKindRefused(table.name, refusal)
+            documents = tuple(collection.documents())
+        tally = DocumentTally(settings)
+        for index, document in enumerate(documents, start=1):
+            tally.add(document.outline, _label(document, index))
+        facts = tally.facts(kind)
+        self._read[(step.name, table.name)] = FedTable(settings, facts, documents)
+        main = facts.tables[table.name]
+        return SourceFacts(
+            table_exists=True,
+            columns=frozenset(main.presence),
+            column_types=main.column_types,
+            row_count=main.rows,
+            document=facts,
+        )
+
+    def take(self, step: SyncStep, table: SyncTable) -> "FedTable":
+        """The documents preflight read for this table; a second take finds none."""
+        return self._read.pop((step.name, table.name))
+
+
+def _label(document: ReadDocument, index: int) -> str:
+    id_tag = document.outline.get("_id")
+    id_value = document.values.get("_id")
+    return document_label(
+        id_tag if isinstance(id_tag, str) else "",
+        id_value if id_tag == OBJECTID else None,
+        index,
+    )
+
+
+@dataclass
+class FedTable:
+    """One collection's documents, turned into rows dlt nests exactly as the shape was measured."""
+
+    settings: DocumentSettings
+    facts: DocumentFacts
+    documents: tuple[ReadDocument, ...]
+    _child_columns: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    _variants: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    @property
+    def documents_read(self) -> int:
+        return self.facts.documents_read
+
+    def resource(self, loaded_types: Mapping[str, Mapping[str, str]]) -> Any:
+        """A replace resource; `loaded_types` are dlt's column types already in the Warehouse.
+
+        A column whose type changed since it was loaded goes into its own variant column
+        (`price__v_text`), so the old column is never rewritten.
+        """
+        for table, table_facts in self.facts.tables.items():
+            loaded = loaded_types.get(table, {})
+            self._variants[table] = {
+                column: column + VARIANT_SUFFIX.format(type=DLT_TYPES[kind])
+                for column, kind in table_facts.column_types.items()
+                if column in loaded and loaded[column] != DLT_TYPES[kind]
+            }
+        rows = [self._document_row(document.values) for document in self.documents]
+        main = self.settings.table
+        return dlt.resource(
+            rows,
+            name=main,
+            table_name=main,
+            write_disposition="replace",
+            columns=self._hints(main),
+            nested_hints={
+                self._child_columns[child]: {"columns": self._hints(child)}
+                for child in self.facts.child_tables
+            },
+        )
+
+    def child_key_columns(self, child: str) -> tuple[str, ...]:
+        named = self.settings.child_keys.get(child)
+        if named is not None:
+            return tuple(PARENT_ID_COLUMN if key == "_id" else snake_case(key) for key in named)
+        positions = sorted(
+            column
+            for column in self.facts.tables[child].presence
+            if column.startswith(_POSITION_PREFIX)
+        )
+        return (PARENT_ID_COLUMN, *positions)
+
+    def child_load_facts(
+        self, client: SqlClientBase[Any], row_counts: Mapping[str, int]
+    ) -> dict[str, ChildLoadFacts]:
+        """Rows written per Child table, and its key duplicates and empty keys as loaded."""
+        return {
+            child: self._child_facts(client, child, row_counts.get(child, 0))
+            for child in self.facts.child_tables
+        }
+
+    def _child_facts(self, client: SqlClientBase[Any], child: str, written: int) -> ChildLoadFacts:
+        table = client.make_qualified_table_name(child)
+        keys = self.child_key_columns(child)
+        loaded = self.facts.tables[child].presence
+        if not all(key in loaded for key in keys):
+            (rows,) = client.execute_sql(f"SELECT count(*) FROM {table}")[0]
+            return ChildLoadFacts(rows_written=written, duplicate_keys=0, null_keys=rows)
+        escaped = [client.escape_column_name(key) for key in keys]
+        any_null = " OR ".join(f"{column} IS NULL" for column in escaped)
+        rows, null_keys = client.execute_sql(
+            f"SELECT count(*), count(CASE WHEN {any_null} THEN 1 END) FROM {table}"
+        )[0]
+        (distinct,) = client.execute_sql(
+            f"SELECT count(*) FROM (SELECT DISTINCT {', '.join(escaped)} FROM {table} "
+            f"WHERE NOT ({any_null})) AS keys"
+        )[0]
+        return ChildLoadFacts(
+            rows_written=written, duplicate_keys=rows - null_keys - distinct, null_keys=null_keys
+        )
+
+    def _hints(self, table: str) -> dict[str, dict[str, Any]]:
+        variants = self._variants.get(table, {})
+        hints = {}
+        for column, kind in self.facts.tables[table].column_types.items():
+            name = variants.get(column, column)
+            hints[name] = {"name": name, "data_type": DLT_TYPES[kind], "nullable": True}
+        return hints
+
+    def _document_row(self, values: Mapping[str, Any]) -> dict[str, Any]:
+        root = _Place(self.settings.table, (), 0, values.get("_id"), ())
+        return self._row(root, values, (), ())
+
+    def _row(
+        self,
+        place: "_Place",
+        values: Mapping[str, Any],
+        column_prefix: tuple[str, ...],
+        field_prefix: tuple[str, ...],
+        opaque: bool = False,
+    ) -> dict[str, Any]:
+        row: dict[str, Any] = {}
+        for name, value in values.items():
+            field_path = (*field_prefix, name)
+            key = self.settings.rename.get(FIELD_PATH_SEPARATOR.join(field_path), name)
+            segments = (*column_prefix, key)
+            column = column_name(segments)
+            key += self._variant_suffix(place.table, column)
+            leaf = (
+                opaque
+                or not isinstance(value, (dict, list))
+                or self.settings.pin_for(place.table, column) is not None
+                or place.level >= self.settings.max_depth
+            )
+            if leaf:
+                row[key] = value
+            elif isinstance(value, dict):
+                row[key] = self._row(place, value, segments, field_path)
+            else:
+                row[key] = self._items(place, column, field_path, value)
+        return row
+
+    def _items(
+        self, parent: "_Place", column: str, field_path: tuple[str, ...], items: list[Any]
+    ) -> list[dict[str, Any]]:
+        child_columns = (*parent.child_columns, column)
+        child = child_table_name(self.settings.table, child_columns)
+        self._child_columns[child] = child_columns
+        rows = []
+        for position, item in enumerate(items):
+            place = _Place(
+                child,
+                child_columns,
+                parent.level + 1,
+                parent.parent_id,
+                (*parent.positions, position),
+            )
+            keys = self._keys(place)
+            if isinstance(item, dict):
+                rows.append({**keys, **self._row(place, item, (), field_path)})
+            else:
+                wrapped = {SCALAR_ITEM_COLUMN: item}
+                opaque = isinstance(item, list)
+                rows.append({**keys, **self._row(place, wrapped, (), field_path, opaque)})
+        return rows
+
+    def _keys(self, place: "_Place") -> dict[str, Any]:
+        keys: dict[str, Any] = {PARENT_ID_COLUMN: place.parent_id}
+        if place.table not in self.settings.child_keys:
+            for level, position in enumerate(place.positions, start=1):
+                keys[POSITION_COLUMN.format(level=level)] = position
+        return keys
+
+    def _variant_suffix(self, table: str, column: str) -> str:
+        variant = self._variants.get(table, {}).get(column)
+        return "" if variant is None else variant[len(column) :]
+
+
+@dataclass(frozen=True)
+class _Place:
+    table: str
+    child_columns: tuple[str, ...]
+    level: int
+    parent_id: Any
+    positions: tuple[int, ...]

@@ -3,10 +3,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
+from urllib.parse import unquote, urlsplit
 
 from adops.domain.accepted_change_record import AcceptedChangeRecord
 from adops.domain.checks import CheckResult, LoadFacts, SourceFacts
 from adops.domain.deploy_rerun import DeployState
+from adops.domain.document_shape import ChildLoadFacts
 from adops.domain.freshness import AlertedState
 from adops.domain.pipeline import SyncStep, SyncTable
 from adops.domain.reverse_sync import ReverseSyncStep
@@ -46,6 +48,35 @@ class ResolvedDuckDb:
 type ResolvedWarehouse = ResolvedConnection | ResolvedDuckDb
 
 
+@dataclass(frozen=True)
+class ResolvedMongo:
+    """A MongoDB Source with its connection string resolved; the string never prints."""
+
+    connection_string: str = field(repr=False)
+    database: str
+    kind: str = "mongodb"
+
+    def __repr__(self) -> str:
+        return (
+            f"ResolvedMongo(connection_string={MASK!r}, database={self.database!r}, "
+            f"kind={self.kind!r})"
+        )
+
+    def secret_values(self) -> tuple[str, ...]:
+        """The connection string and the password inside it, raw and percent-decoded.
+
+        A driver error may quote only `user:password@host`, which no URL pattern catches.
+        """
+        password = urlsplit(self.connection_string).password
+        values = {self.connection_string}
+        if password:
+            values |= {password, unquote(password)}
+        return tuple(sorted(values, key=len, reverse=True))
+
+
+type ResolvedSource = ResolvedConnection | ResolvedMongo
+
+
 class SourceUnreachable(Exception):
     """A Sync could not connect to the Source; it names the table and holds no driver text."""
 
@@ -82,23 +113,31 @@ class WriteFailed(Exception):
     """A Reverse Sync write was rolled back and left the Target unchanged; no driver text."""
 
 
+class CollectionKindRefused(Exception):
+    """A Sync will not read this MongoDB collection at all; `reason` holds no Source text."""
+
+    def __init__(self, table: str, reason: str) -> None:
+        super().__init__(table, reason)
+        self.table = table
+        self.reason = reason
+
+
 @dataclass(frozen=True)
 class SyncResult:
     rows_loaded: Mapping[str, int]
     load_facts: Mapping[str, LoadFacts]
     notes: tuple[str, ...] = ()
+    child_load_facts: Mapping[str, ChildLoadFacts] = field(default_factory=dict)
 
 
 @runtime_checkable
 class Sync(Protocol):
     """Copies a Step's allowlisted tables from a Source into the Warehouse and measures them."""
 
-    def preflight(
-        self, step: SyncStep, source: ResolvedConnection
-    ) -> Mapping[str, SourceFacts]: ...
+    def preflight(self, step: SyncStep, source: ResolvedSource) -> Mapping[str, SourceFacts]: ...
 
     def sync(
-        self, step: SyncStep, source: ResolvedConnection, warehouse: ResolvedWarehouse
+        self, step: SyncStep, source: ResolvedSource, warehouse: ResolvedWarehouse
     ) -> SyncResult: ...
 
     def make_columns_nullable(
@@ -164,6 +203,10 @@ class SchemaSnapshotStore(Protocol):
     def load(
         self, warehouse: ResolvedWarehouse, pipeline: str, source: str, table: str
     ) -> TableShape | None: ...
+
+    def table_names(
+        self, warehouse: ResolvedWarehouse, pipeline: str, source: str
+    ) -> frozenset[str]: ...
 
     def applied_record_ids(self, warehouse: ResolvedWarehouse) -> frozenset[str]: ...
 

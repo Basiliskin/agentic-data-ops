@@ -25,11 +25,21 @@ def load_project_settings(text: str) -> ProjectSettings:
 
 
 def ensure_sources_defined(pipeline: Pipeline, environment: Environment) -> None:
-    problems = [
-        f"{format_path(('steps', index, 'source'))}: no Source with this name in the Environment"
-        for index, step in enumerate(pipeline.steps)
-        if isinstance(step, SyncStep) and step.source not in environment.sources
-    ]
+    problems = []
+    for index, step in enumerate(pipeline.steps):
+        if not isinstance(step, SyncStep):
+            continue
+        source = environment.sources.get(step.source)
+        if source is None:
+            problems.append(
+                f"{format_path(('steps', index, 'source'))}: "
+                "no Source with this name in the Environment"
+            )
+            continue
+        problems.extend(
+            f"{format_path(('steps', index, *location))}: {problem}"
+            for location, problem in step.source_type_problems(source.type)
+        )
     if problems:
         raise PipelineValidationError(problems)
 

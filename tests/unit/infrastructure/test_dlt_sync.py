@@ -4,24 +4,36 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
 import duckdb
 import pytest
 import sqlalchemy as sa
+from bson import Decimal128, ObjectId
 from dlt.common.destination.exceptions import SchemaUpdateTerminalError
 from dlt.pipeline.exceptions import PipelineStepFailed
+from mongo_fakes import CAPPED, FakeMongo
+from pymongo.errors import (
+    AutoReconnect,
+    ConnectionFailure,
+    OperationFailure,
+    ServerSelectionTimeoutError,
+)
 
 from adops.application.ports import (
     ResolvedConnection,
     ResolvedDuckDb,
+    ResolvedMongo,
     SourceUnreachable,
     StepStatus,
     Sync,
     WarehouseUnreachable,
 )
 from adops.application.run_pipeline import (
+    CollectionKindRefusedError,
+    DocumentShapeError,
     PlannedStep,
     SourceUnreachableError,
     StepError,
@@ -31,6 +43,7 @@ from adops.application.run_pipeline import (
 )
 from adops.domain.branch_environment import SchemaLayout
 from adops.domain.checks import CheckName, CheckStatus
+from adops.domain.document_shape import ChildLoadFacts
 from adops.domain.environment import DuckDbConnection
 from adops.domain.pipeline import SyncStep
 from adops.domain.schema_snapshot import (
@@ -55,6 +68,7 @@ from adops.infrastructure.dlt_sync import (
     source_engine,
     warehouse_destination,
 )
+from adops.infrastructure.mongo_feed import MongoFeed
 
 SENTINEL_PASSWORD = "s3cr3t-dlt-sentinel"
 SENTINEL_CURSOR = 918273645
@@ -734,6 +748,317 @@ def assert_project_holds_no_secret(project: Path) -> None:
     files = [path for path in project.rglob("*") if path.is_file()]
     assert not [path for path in files if path.name in {"secrets.toml", "config.toml"}]
     assert not [path for path in files if SENTINEL_PASSWORD.encode() in path.read_bytes()]
+
+
+MONGO_SENTINEL = "S3NTINEL-dlt-mongo"
+FIELD_SENTINEL = "field-value-sentinel-7731"
+MONGO_SOURCE = ResolvedMongo(f"mongodb://adops:{MONGO_SENTINEL}@mongo.example/shop", "shop")
+FULL_REFRESH_DOCUMENTS = {"name": "orders", "mode": "full_refresh", "primary_key": "_id"}
+FIRST_ID = ObjectId("65f0c0ffee0000000000000a")
+SECOND_ID = ObjectId("65f0c0ffee0000000000000b")
+ORDERED_AT = datetime(2026, 3, 1, 12, 30, tzinfo=UTC)
+
+
+def first_order(**fields: object) -> dict[str, object]:
+    return {
+        "_id": FIRST_ID,
+        "total": Decimal128("12.50"),
+        "ordered_at": ORDERED_AT,
+        "qty": 3,
+        "ratio": 0.25,
+        "items": [{"sku": "a", "n": 1}, {"sku": "b", "n": 2}],
+        **fields,
+    }
+
+
+def second_order(**fields: object) -> dict[str, object]:
+    return {"_id": SECOND_ID, "total": Decimal128("1"), "qty": 1, "items": [{"sku": "c"}], **fields}
+
+
+@dataclass
+class MongoShop:
+    """A fake MongoDB Source and a real DuckDB or Postgres Warehouse."""
+
+    project: Path
+    kind: str
+    warehouse: ResolvedDuckDb | ResolvedConnection
+    rows: Callable[[str], list[tuple]]
+    mongo: FakeMongo
+
+    def adapter(self) -> DltSync:
+        return DltSync(
+            self.project,
+            "shop",
+            environment="dev",
+            warehouse_kind=self.kind,
+            documents=MongoFeed(self.mongo.factory),
+        )
+
+    def run(self, sync_step: SyncStep, adapter: DltSync | None = None):
+        adapter = adapter or self.adapter()
+        facts = adapter.preflight(sync_step, MONGO_SOURCE)
+        return facts, adapter.sync(sync_step, MONGO_SOURCE, self.warehouse)
+
+    def column_types(self, table: str) -> dict[str, str]:
+        found = self.rows(
+            "SELECT column_name, data_type FROM information_schema.columns "
+            f"WHERE table_schema = 'raw_shop' AND table_name = '{table}'"
+        )
+        return {
+            name: normalize_column_type(kind) for name, kind in found if not name.startswith("_dlt")
+        }
+
+
+def duckdb_rows(path: Path) -> Callable[[str], list[tuple]]:
+    def rows(sql: str) -> list[tuple]:
+        with duckdb.connect(str(path)) as connection:
+            return connection.execute(sql).fetchall()
+
+    return rows
+
+
+@pytest.fixture
+def duckdb_mongo_shop(tmp_path: Path) -> MongoShop:
+    path = tmp_path / "warehouse.duckdb"
+    return MongoShop(tmp_path, "duckdb", ResolvedDuckDb(str(path)), duckdb_rows(path), FakeMongo())
+
+
+@pytest.fixture(params=["duckdb", "postgres"])
+def mongo_shop(request, tmp_path: Path) -> MongoShop:
+    if request.param == "duckdb":
+        return request.getfixturevalue("duckdb_mongo_shop")
+    postgres = request.getfixturevalue("postgres_warehouse")
+    return MongoShop(tmp_path, "postgres", postgres.connection, postgres.rows, FakeMongo())
+
+
+WAREHOUSE_TYPES = {
+    "duckdb": {"text": "varchar", "numeric": "numeric(38, 9)", "timestamp": "timestamptz"},
+    "postgres": {"text": "varchar", "numeric": "numeric", "timestamp": "timestamptz"},
+}
+
+
+def test_a_full_refresh_loads_the_main_table_and_its_child_table(mongo_shop):
+    mongo_shop.mongo.add("orders", [first_order(), second_order()])
+
+    facts, result = mongo_shop.run(step(FULL_REFRESH_DOCUMENTS))
+
+    types = WAREHOUSE_TYPES[mongo_shop.kind]
+    double = "double" if mongo_shop.kind == "duckdb" else "double precision"
+    assert facts["orders"].document.child_tables == ("orders__items",)
+    assert mongo_shop.column_types("orders") == {
+        "_id": types["text"],
+        "total": types["numeric"],
+        "ordered_at": types["timestamp"],
+        "qty": "bigint",
+        "ratio": double,
+    }
+    assert mongo_shop.column_types("orders__items") == {
+        "_adops_parent_id": types["text"],
+        "_adops_position_1": "bigint",
+        "sku": types["text"],
+        "n": "bigint",
+    }
+    assert mongo_shop.rows(
+        "SELECT _adops_parent_id, _adops_position_1, sku FROM raw_shop.orders__items ORDER BY 1, 2"
+    ) == [(str(FIRST_ID), 0, "a"), (str(FIRST_ID), 1, "b"), (str(SECOND_ID), 0, "c")]
+    assert mongo_shop.rows("SELECT total, ordered_at FROM raw_shop.orders ORDER BY _id") == [
+        (Decimal("12.5"), ORDERED_AT),
+        (Decimal("1"), None),
+    ]
+    assert result.rows_loaded == {"orders": 2}
+    assert result.load_facts["orders"].source_rows == 2
+    assert result.load_facts["orders"].warehouse_rows_after == 2
+    assert result.child_load_facts == {"orders__items": ChildLoadFacts(3, 0, 0)}
+
+
+def test_a_second_full_refresh_replaces_the_child_rows(mongo_shop):
+    mongo_shop.mongo.add("orders", [first_order(), second_order()])
+    mongo_shop.run(step(FULL_REFRESH_DOCUMENTS))
+    mongo_shop.mongo.add(
+        "orders", [first_order(items=[{"sku": "b", "n": 2}]), second_order(items=[])]
+    )
+
+    _, result = mongo_shop.run(step(FULL_REFRESH_DOCUMENTS))
+
+    assert mongo_shop.rows("SELECT _adops_parent_id, sku FROM raw_shop.orders__items") == [
+        (str(FIRST_ID), "b")
+    ]
+    assert result.child_load_facts == {"orders__items": ChildLoadFacts(1, 0, 0)}
+
+
+def test_a_child_table_with_no_items_left_is_emptied(duckdb_mongo_shop):
+    duckdb_mongo_shop.mongo.add("orders", [first_order()])
+    duckdb_mongo_shop.run(step(FULL_REFRESH_DOCUMENTS))
+    duckdb_mongo_shop.mongo.add("orders", [first_order(items=[])])
+
+    _, result = duckdb_mongo_shop.run(step(FULL_REFRESH_DOCUMENTS))
+
+    assert duckdb_mongo_shop.rows("SELECT count(*) FROM raw_shop.orders__items") == [(0,)]
+    assert result.child_load_facts == {}
+
+
+def test_the_collection_is_read_once_and_the_load_writes_what_preflight_measured(
+    duckdb_mongo_shop,
+):
+    orders = duckdb_mongo_shop.mongo.add("orders", [first_order()])
+    adapter = duckdb_mongo_shop.adapter()
+    adapter.preflight(step(FULL_REFRESH_DOCUMENTS), MONGO_SOURCE)
+    orders.documents.append(second_order(total="not a number"))
+
+    result = adapter.sync(step(FULL_REFRESH_DOCUMENTS), MONGO_SOURCE, duckdb_mongo_shop.warehouse)
+
+    assert orders.find_calls == 1
+    assert result.rows_loaded == {"orders": 1}
+    assert duckdb_mongo_shop.rows("SELECT _id FROM raw_shop.orders") == [(str(FIRST_ID),)]
+
+
+def test_a_sync_without_its_preflight_fails_without_reading(duckdb_mongo_shop):
+    orders = duckdb_mongo_shop.mongo.add("orders", [first_order()])
+
+    with pytest.raises(SyncFailedError) as raised:
+        duckdb_mongo_shop.adapter().sync(
+            step(FULL_REFRESH_DOCUMENTS), MONGO_SOURCE, duckdb_mongo_shop.warehouse
+        )
+
+    assert str(raised.value) == "Pipeline shop, Step orders, table orders: load failed"
+    assert orders.find_calls == 0
+
+
+def test_an_accepted_retype_loads_into_a_variant_column(mongo_shop):
+    mongo_shop.mongo.add("orders", [first_order()])
+    mongo_shop.run(step(FULL_REFRESH_DOCUMENTS))
+    mongo_shop.mongo.add("orders", [first_order(total="12.50")])
+
+    mongo_shop.run(step(FULL_REFRESH_DOCUMENTS))
+    mongo_shop.run(step(FULL_REFRESH_DOCUMENTS))
+
+    types = mongo_shop.column_types("orders")
+    assert types["total"] == WAREHOUSE_TYPES[mongo_shop.kind]["numeric"]
+    assert types["total__v_text"] == WAREHOUSE_TYPES[mongo_shop.kind]["text"]
+    assert mongo_shop.rows("SELECT total, total__v_text FROM raw_shop.orders") == [(None, "12.50")]
+
+
+def test_child_key_counts_are_measured_in_the_warehouse(duckdb_mongo_shop):
+    duckdb_mongo_shop.mongo.add(
+        "orders",
+        [first_order(items=[{"sku": "a"}, {"sku": "a"}, {"n": 1}]), second_order(lines=[{"n": 1}])],
+    )
+    keyed = {
+        **FULL_REFRESH_DOCUMENTS,
+        "child_keys": {"orders__items": ["_id", "sku"], "orders__lines": ["sku"]},
+    }
+
+    _, result = duckdb_mongo_shop.run(step(keyed))
+
+    assert result.child_load_facts == {
+        "orders__items": ChildLoadFacts(rows_written=4, duplicate_keys=1, null_keys=1),
+        "orders__lines": ChildLoadFacts(rows_written=1, duplicate_keys=0, null_keys=1),
+    }
+
+
+def mongo_step(planned_step: SyncStep, shop: MongoShop) -> PlannedStep:
+    store = WarehouseSnapshotStore(shop.project, shop.kind, environment="dev")
+    return PlannedStep(planned_step, MONGO_SOURCE, shop.warehouse, "shop", store, FixedNow())
+
+
+def test_a_capped_collection_is_refused_through_the_step_before_any_read(duckdb_mongo_shop):
+    orders = duckdb_mongo_shop.mongo.add("orders", [first_order()], CAPPED)
+
+    with pytest.raises(CollectionKindRefusedError) as raised:
+        mongo_step(step(FULL_REFRESH_DOCUMENTS), duckdb_mongo_shop)(duckdb_mongo_shop.adapter())
+
+    assert str(raised.value) == (
+        "Pipeline shop, Step orders, table orders: capped collections cannot be synced"
+    )
+    assert orders.find_calls == 0
+    assert not Path(duckdb_mongo_shop.warehouse.path).exists()
+
+
+def test_an_incremental_mongodb_table_is_refused_before_connecting(duckdb_mongo_shop):
+    orders = duckdb_mongo_shop.mongo.add("orders", [first_order()])
+    incremental = {**FULL_REFRESH_DOCUMENTS, "mode": "incremental", "cursor": "ordered_at"}
+
+    with pytest.raises(SyncFailedError) as raised:
+        duckdb_mongo_shop.adapter().preflight(step(incremental), MONGO_SOURCE)
+
+    assert str(raised.value) == (
+        "Pipeline shop, Step orders, table orders: "
+        "MongoDB collections can only be synced by Full Refresh for now"
+    )
+    assert orders.find_calls == 0
+    assert duckdb_mongo_shop.mongo.connection_strings == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ServerSelectionTimeoutError(f"mongo.example:27017 {MONGO_SENTINEL}"),
+        ConnectionFailure(f"mongo.example {MONGO_SENTINEL}"),
+        AutoReconnect(f"mongo.example {MONGO_SENTINEL}"),
+    ],
+)
+def test_an_unreachable_mongodb_source_fails_the_step_as_source_unreachable(
+    duckdb_mongo_shop, error
+):
+    duckdb_mongo_shop.mongo.add("orders", [first_order()]).find_error = error
+
+    with pytest.raises(SourceUnreachableError) as raised:
+        mongo_step(step(FULL_REFRESH_DOCUMENTS), duckdb_mongo_shop)(duckdb_mongo_shop.adapter())
+
+    assert str(raised.value) == "Pipeline shop, Step orders, table orders: Source is unreachable"
+    assert MONGO_SENTINEL not in str(raised.value)
+
+
+def test_a_driver_error_holding_secrets_and_values_becomes_a_fixed_reason(duckdb_mongo_shop):
+    duckdb_mongo_shop.mongo.add("orders", [first_order()]).find_error = OperationFailure(
+        f"mongodb://adops:{MONGO_SENTINEL}@mongo.example failed on {{total: '{FIELD_SENTINEL}'}}"
+    )
+
+    with pytest.raises(SyncFailedError) as raised:
+        mongo_step(step(FULL_REFRESH_DOCUMENTS), duckdb_mongo_shop)(duckdb_mongo_shop.adapter())
+
+    text = str(raised.value)
+    assert text == "Pipeline shop, Step orders, table orders: preflight failed"
+    assert MONGO_SENTINEL not in text and FIELD_SENTINEL not in text
+    assert raised.value.__context__ is None
+
+
+def test_a_pin_misfit_stops_the_step_before_the_warehouse_changes(duckdb_mongo_shop):
+    pinned = {**FULL_REFRESH_DOCUMENTS, "columns": {"total": "decimal"}}
+    duckdb_mongo_shop.mongo.add("orders", [first_order()])
+    first = run_step(mongo_step(step(pinned), duckdb_mongo_shop), duckdb_mongo_shop.adapter())
+    assert first.status is StepStatus.PASSED
+    duckdb_mongo_shop.mongo.add(
+        "orders", [first_order(), second_order(total="abc", note=FIELD_SENTINEL)]
+    )
+
+    with pytest.raises(DocumentShapeError) as raised:
+        mongo_step(step(pinned), duckdb_mongo_shop)(duckdb_mongo_shop.adapter())
+
+    assert str(raised.value) == (
+        f"Step orders: orders.total is pinned numeric but _id {SECOND_ID} has a string there"
+    )
+    assert FIELD_SENTINEL not in str(raised.value)
+    assert duckdb_mongo_shop.rows("SELECT count(*) FROM raw_shop.orders") == [(1,)]
+    assert duckdb_mongo_shop.rows("SELECT count(*) FROM raw_shop.orders__items") == [(2,)]
+
+
+def test_a_mongodb_step_runs_end_to_end_with_child_checks(duckdb_mongo_shop):
+    duckdb_mongo_shop.mongo.add("orders", [first_order(), second_order()])
+
+    outcome = run_step(
+        mongo_step(step(FULL_REFRESH_DOCUMENTS), duckdb_mongo_shop), duckdb_mongo_shop.adapter()
+    )
+
+    assert outcome.status is StepStatus.PASSED
+    assert outcome.rows_loaded == {"orders": 2}
+    child_checks = {(c.check, c.status) for c in outcome.checks if c.table == "orders__items"}
+    assert child_checks == {
+        (CheckName.KEY_UNIQUE, CheckStatus.PASS),
+        (CheckName.KEY_NOT_NULL, CheckStatus.PASS),
+        (CheckName.SOURCE_NOT_EMPTY, CheckStatus.PASS),
+        (CheckName.ROWS_MATCH_LIST_ITEMS, CheckStatus.PASS),
+    }
 
 
 def test_preflight_against_an_unreachable_source_names_the_table(shop):

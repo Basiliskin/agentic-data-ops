@@ -60,8 +60,8 @@ as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yo
 **Good fit:** a small team or startup whose app runs on Postgres and wants an analytics warehouse,
 dbt models and synced-back results, with tests and environments, without running a data platform.
 
-**Not a fit yet:** you need many SaaS connectors (Sources are Postgres, MySQL/MariaDB and SQL
-Server today), a Snowflake, BigQuery or Redshift warehouse, or a managed cloud service.
+**Not a fit yet:** you need many SaaS connectors (Sources are Postgres, MySQL/MariaDB, SQL Server
+and MongoDB today), a Snowflake, BigQuery or Redshift warehouse, or a managed cloud service.
 
 ## What you need
 
@@ -247,8 +247,8 @@ or a Branch run cannot rebuild that Source. To start from a working example with
 run `adops init --demo my-project` and replace the `shop` Source, its tables and the models with
 your own.
 
-A Source can be Postgres (`type: postgres`), MySQL or MariaDB (`type: mysql`) or SQL Server
-(`type: mssql`), each set the same way:
+A Source can be Postgres (`type: postgres`), MySQL or MariaDB (`type: mysql`), SQL Server
+(`type: mssql`) or MongoDB (`type: mongodb`). The SQL Sources are set the same way:
 
 ```yaml
     sources:
@@ -267,6 +267,22 @@ A Source can be Postgres (`type: postgres`), MySQL or MariaDB (`type: mysql`) or
         user: adops
         password_env: BILLING_PASSWORD
 ```
+
+A MongoDB Source takes the whole connection string from one variable, plus the database name:
+
+```yaml
+    sources:
+      events:
+        type: mongodb
+        connection_string_env: EVENTS_MONGO   # in .env: EVENTS_MONGO=mongodb://user:pass@mongo.example/
+        database: events
+```
+
+Each collection listed under a Step's `tables:` (with `primary_key: _id`) is flattened into a
+main table, with nested fields as columns (`customer__name`) and lists as Child tables
+(`orders__items`). MongoDB collections sync by Full Refresh only for now. A capped collection is
+refused when the Sync starts, before any document is read; views and time-series collections are
+read by Full Refresh like any other.
 
 Passwords never go in `adops.yaml`. Each `*_env` setting names a variable in `.env`, so your files
 can be committed safely.
@@ -310,7 +326,7 @@ update the Server with [Upgrade a Server](https://github.com/Basiliskin/agentic-
 - **Sync** uses [dlt](https://dlthub.com) for Verified Sources (full refresh, incremental by
   cursor); **Transform** is plain [dbt](https://www.getdbt.com); **Reverse Sync** writes a keyed
   Diff to an existing Postgres table, protected by a max-change guard.
-- **Sources**: Postgres, MySQL/MariaDB or SQL Server.
+- **Sources**: Postgres, MySQL/MariaDB, SQL Server or MongoDB (Full Refresh).
 - **Warehouse**: Postgres, or DuckDB for a no-setup file.
 - **Environments**: dev, stage and prod are fully separate. **Branch Environments** build a pull
   request into `br_<branch>__*` schemas in stage's warehouse, rebuild only changed Steps and read

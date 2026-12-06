@@ -253,6 +253,20 @@ class WarehouseSnapshotStore:
             return None
         return TableShape(json.loads(rows[0][0]))
 
+    def table_names(
+        self, warehouse: ResolvedWarehouse, pipeline: str, source: str
+    ) -> frozenset[str]:
+        with self._client(warehouse, SNAPSHOT_TABLE) as found:
+            if found is None:
+                return frozenset()
+            client, tables = found
+            rows = client.execute_sql(
+                f"SELECT table_name FROM {tables.snapshots} WHERE pipeline = %s AND source = %s",
+                pipeline,
+                source,
+            )
+        return frozenset(row[0] for row in rows or ())
+
     def applied_record_ids(self, warehouse: ResolvedWarehouse) -> frozenset[str]:
         with self._client(warehouse, APPLIED_RECORDS_TABLE) as found:
             if found is None:

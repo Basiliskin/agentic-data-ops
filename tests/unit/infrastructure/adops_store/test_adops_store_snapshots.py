@@ -108,6 +108,18 @@ def test_keys_differing_in_one_part_are_kept_apart(warehouse):
     assert {key: store.load(warehouse.connection, *key) for key in shapes} == shapes
 
 
+def test_table_names_lists_the_saved_tables_of_one_pipeline_and_source(warehouse):
+    store = warehouse.store()
+    assert store.table_names(warehouse.connection, "shop", "shop") == frozenset()
+
+    store.save(warehouse.connection, "shop", "shop", "orders", ORDERS)
+    store.save(warehouse.connection, "shop", "shop", "orders__items", ORDERS)
+    store.save(warehouse.connection, "other", "shop", "refunds", ORDERS)
+    store.save(warehouse.connection, "shop", "crm", "contacts", ORDERS)
+
+    assert store.table_names(warehouse.connection, "shop", "shop") == {"orders", "orders__items"}
+
+
 def test_quotes_in_keys_are_stored_as_values(warehouse):
     store = warehouse.store()
 
@@ -466,6 +478,7 @@ def test_read_only_load_of_a_missing_duckdb_file_finds_nothing_and_creates_no_fi
 
     assert store.load(warehouse.connection, "shop", "shop", "orders") is None
     assert store.applied_record_ids(warehouse.connection) == frozenset()
+    assert store.table_names(warehouse.connection, "shop", "shop") == frozenset()
     assert not warehouse.path.exists()
     assert not (warehouse.project / ".adops").exists()
 
