@@ -280,9 +280,26 @@ A MongoDB Source takes the whole connection string from one variable, plus the d
 
 Each collection listed under a Step's `tables:` (with `primary_key: _id`) is flattened into a
 main table, with nested fields as columns (`customer__name`) and lists as Child tables
-(`orders__items`). MongoDB collections sync by Full Refresh only for now. A capped collection is
-refused when the Sync starts, before any document is read; views and time-series collections are
-read by Full Refresh like any other.
+(`orders__items`). A collection syncs by Full Refresh or Incrementally by a top-level cursor
+field, such as a date:
+
+```yaml
+        tables:
+          - name: orders
+            mode: incremental
+            primary_key: _id
+            cursor: updated_at
+```
+
+Each run reads the documents whose `updated_at` is at or after the last one loaded and merges
+them on `_id`, replacing a changed document's Child table rows. The `cursor_field_present` Check
+stops the Sync when any document in the collection has no `updated_at` or a null one. Deleted
+documents are not seen; run a Full Refresh to catch them. To reload from a date, run
+`adops backfill <pipeline> <table> --from <date> --env <env>` (for example
+`adops backfill events orders --from 2026-01-01 --env dev`); it works for date and ObjectId
+cursors only, and needs one Incremental run first. A capped collection is refused when the Sync
+starts, before any document is read; views and time-series collections are read by Full Refresh
+only.
 
 Passwords never go in `adops.yaml`. Each `*_env` setting names a variable in `.env`, so your files
 can be committed safely.
@@ -326,7 +343,7 @@ update the Server with [Upgrade a Server](https://github.com/Basiliskin/agentic-
 - **Sync** uses [dlt](https://dlthub.com) for Verified Sources (full refresh, incremental by
   cursor); **Transform** is plain [dbt](https://www.getdbt.com); **Reverse Sync** writes a keyed
   Diff to an existing Postgres table, protected by a max-change guard.
-- **Sources**: Postgres, MySQL/MariaDB, SQL Server or MongoDB (Full Refresh).
+- **Sources**: Postgres, MySQL/MariaDB, SQL Server or MongoDB (Full Refresh or Incremental).
 - **Warehouse**: Postgres, or DuckDB for a no-setup file.
 - **Environments**: dev, stage and prod are fully separate. **Branch Environments** build a pull
   request into `br_<branch>__*` schemas in stage's warehouse, rebuild only changed Steps and read
