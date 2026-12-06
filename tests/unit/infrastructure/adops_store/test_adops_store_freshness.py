@@ -1,7 +1,5 @@
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
-import duckdb
 import pytest
 
 from adops.application.ports import (
@@ -9,20 +7,24 @@ from adops.application.ports import (
     AlertedStateStore,
     LastLoadedReader,
     LoadRecord,
-    ResolvedConnection,
     ResolvedDuckDb,
     WarehouseUnreachable,
 )
 from adops.domain.freshness import AlertedState
-from adops.infrastructure.freshness_state_store import (
+from adops.infrastructure.adops_store import (
     FRESHNESS_STATE_TABLE,
     WarehouseFreshnessStore,
+    WarehouseLoadHistoryStore,
 )
-from adops.infrastructure.load_history_store import WarehouseLoadHistoryStore
+from adops_store.conftest import (
+    ADOPS_SCHEMA_EXISTS,
+    UNREACHABLE,
+    DuckDbWarehouse,
+    Warehouses,
+    assert_holds_no_driver_text,
+)
 
-SENTINEL_PASSWORD = "s3cr3t-freshness-sentinel"
 T0 = datetime(2026, 11, 29, 8, 0, tzinfo=UTC)
-ADOPS_SCHEMA_EXISTS = "SELECT count(*) FROM information_schema.schemata WHERE schema_name = 'adops'"
 
 
 def at(hours: float) -> datetime:
@@ -43,46 +45,23 @@ def record(
     )
 
 
-class DuckDbWarehouse:
-    def __init__(self, project: Path, name: str = "warehouse.duckdb") -> None:
-        self.path = project / name
-        self.connection = ResolvedDuckDb(str(self.path))
-
-    def rows(self, query: str) -> list[tuple]:
-        with duckdb.connect(str(self.path)) as connection:
-            return connection.execute(query).fetchall()
-
-    def execute(self, *statements: str) -> None:
-        with duckdb.connect(str(self.path)) as connection:
-            for statement in statements:
-                connection.execute(statement)
-
-
-class Warehouses:
-    def __init__(self, kind: str, project: Path, warehouse) -> None:
-        self.kind = kind
-        self.project = project
-        self.warehouse = warehouse
-
-    def store(self) -> WarehouseFreshnessStore:
-        return WarehouseFreshnessStore(
-            self.project, self.kind, self.warehouse.connection, environment="stage"
-        )
-
+class FreshnessWarehouses(Warehouses):
     def record(self, *records: LoadRecord) -> None:
         WarehouseLoadHistoryStore(
-            self.project, self.kind, self.warehouse.connection, environment="stage"
+            self.project, self.kind, self.connection, environment="stage"
         ).record(records)
 
-    def rows(self, query: str) -> list[tuple]:
-        return self.warehouse.rows(query)
+
+@pytest.fixture
+def facade() -> type:
+    return WarehouseFreshnessStore
 
 
-@pytest.fixture(params=["duckdb", "postgres"])
-def warehouses(request, tmp_path: Path) -> Warehouses:
-    if request.param == "duckdb":
-        return Warehouses("duckdb", tmp_path, DuckDbWarehouse(tmp_path))
-    return Warehouses("postgres", tmp_path, request.getfixturevalue("postgres_warehouse"))
+@pytest.fixture
+def warehouses(warehouses: Warehouses) -> FreshnessWarehouses:
+    return FreshnessWarehouses(
+        warehouses.kind, warehouses.project, warehouses.warehouse, warehouses.facade
+    )
 
 
 def test_store_implements_both_freshness_ports(tmp_path):
@@ -187,18 +166,6 @@ def test_a_schema_without_the_state_table_has_no_state(warehouses):
     warehouses.record(record("orders", at(1)))
 
     assert warehouses.store().load("shop") == {}
-
-
-UNREACHABLE = ResolvedConnection(
-    host="127.0.0.1", port=1, database="warehouse", user="adops", password=SENTINEL_PASSWORD
-)
-
-
-def assert_holds_no_driver_text(error: Exception) -> None:
-    assert error.__cause__ is None and error.__context__ is None
-    for text in (str(error), repr(error)):
-        for leak in (SENTINEL_PASSWORD, "127.0.0.1", "port 1", "OperationalError", ".duckdb"):
-            assert leak not in text
 
 
 @pytest.mark.parametrize(

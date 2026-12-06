@@ -40,12 +40,12 @@ from adops.application.alerts import (
 from adops.application.ports import LOADED, StepStatus
 from adops.application.run_pipeline import current_fingerprints
 from adops.domain.loader import load_pipeline
+from adops.infrastructure.adops_store import FINGERPRINT_TABLE, LOAD_HISTORY_TABLE
 from adops.infrastructure.dagster_server import DEAD_RUN_FAILURE, PIPELINE_TAG, RELEASE_TAG
 from adops.infrastructure.dlt_sync import DEFAULT_LAYOUT
-from adops.infrastructure.load_history_store import LOAD_HISTORY_TABLE
+from adops.infrastructure.project_tree import ProjectTree
 from adops.infrastructure.release_folders import KEEP_NEWEST
 from adops.infrastructure.run_liveness import LIVENESS_HELD, LIVENESS_TAG
-from adops.infrastructure.step_fingerprint_store import FINGERPRINT_TABLE, ProjectTree
 from adops.infrastructure.warehouse_lock import pipeline_lock_key
 
 pytestmark = pytest.mark.e2e

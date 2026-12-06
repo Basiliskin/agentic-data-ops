@@ -16,16 +16,21 @@ from adops.application.ports import (
     ResolvedDuckDb,
     WarehouseUnreachable,
 )
-from adops.infrastructure.dlt_sync import warehouse_destination
-from adops.infrastructure.load_history_store import (
+from adops.infrastructure.adops_store import (
     ADDED_COLUMNS,
     LOAD_HISTORY_COLUMNS,
     LOAD_HISTORY_TABLE,
     WarehouseLoadHistoryStore,
 )
+from adops.infrastructure.dlt_sync import warehouse_destination
 from adops.infrastructure.warehouse_schemas import create_adops_tables, scratch_client
+from adops_store.conftest import (
+    UNREACHABLE,
+    DuckDbWarehouse,
+    Warehouses,
+    assert_holds_no_driver_text,
+)
 
-SENTINEL_PASSWORD = "s3cr3t-load-history-sentinel"
 STARTED = datetime(2026, 11, 29, 8, 0, tzinfo=UTC)
 FINISHED = STARTED + timedelta(seconds=42)
 SELECT_ALL = (
@@ -52,32 +57,7 @@ OLD_LOAD_HISTORY = (
 )
 
 
-class DuckDbWarehouse:
-    def __init__(self, project: Path) -> None:
-        self.path = project / "warehouse.duckdb"
-        self.connection = ResolvedDuckDb(str(self.path))
-
-    def rows(self, query: str) -> list[tuple]:
-        with duckdb.connect(str(self.path)) as connection:
-            return connection.execute(query).fetchall()
-
-    def execute(self, *statements: str) -> None:
-        with duckdb.connect(str(self.path)) as connection:
-            for statement in statements:
-                connection.execute(statement)
-
-
-class Warehouses:
-    def __init__(self, kind: str, project: Path, warehouse) -> None:
-        self.kind = kind
-        self.project = project
-        self.warehouse = warehouse
-
-    def store(self) -> WarehouseLoadHistoryStore:
-        return WarehouseLoadHistoryStore(
-            self.project, self.kind, self.warehouse.connection, environment="stage"
-        )
-
+class LoadHistoryWarehouses(Warehouses):
     def records(self) -> list[LoadRecord]:
         return [_as_record(row) for row in self.warehouse.rows(SELECT_ALL)]
 
@@ -122,11 +102,16 @@ def _utc(moment: datetime | None) -> datetime | None:
     return None if moment is None else moment.astimezone(UTC)
 
 
-@pytest.fixture(params=["duckdb", "postgres"])
-def warehouses(request, tmp_path: Path) -> Warehouses:
-    if request.param == "duckdb":
-        return Warehouses("duckdb", tmp_path, DuckDbWarehouse(tmp_path))
-    return Warehouses("postgres", tmp_path, request.getfixturevalue("postgres_warehouse"))
+@pytest.fixture
+def facade() -> type:
+    return WarehouseLoadHistoryStore
+
+
+@pytest.fixture
+def warehouses(warehouses: Warehouses) -> LoadHistoryWarehouses:
+    return LoadHistoryWarehouses(
+        warehouses.kind, warehouses.project, warehouses.warehouse, warehouses.facade
+    )
 
 
 def test_store_implements_the_load_history_port(tmp_path):
@@ -311,18 +296,6 @@ def test_rows_from_before_the_migration_count_as_non_backfill_loads(warehouses):
     assert warehouses.store().recent_loaded_rows("shop", "customers", "customers", 10) == [8, 7]
 
 
-UNREACHABLE = ResolvedConnection(
-    host="127.0.0.1", port=1, database="warehouse", user="adops", password=SENTINEL_PASSWORD
-)
-
-
-def assert_holds_no_driver_text(error: Exception) -> None:
-    assert error.__cause__ is None and error.__context__ is None
-    for text in (str(error), repr(error)):
-        for leak in (SENTINEL_PASSWORD, "127.0.0.1", "port 1", "OperationalError", ".duckdb"):
-            assert leak not in text
-
-
 def test_an_unreachable_postgres_raises_warehouse_unreachable_without_driver_text(tmp_path):
     store = WarehouseLoadHistoryStore(tmp_path, "postgres", UNREACHABLE, environment="stage")
 
@@ -443,7 +416,9 @@ def _record_on_an_old_table(
 
 
 def test_two_processes_migrating_one_old_table_at_once_both_succeed(tmp_path, postgres_warehouse):
-    warehouses = Warehouses("postgres", tmp_path, postgres_warehouse)
+    warehouses = LoadHistoryWarehouses(
+        "postgres", tmp_path, postgres_warehouse, WarehouseLoadHistoryStore
+    )
     spawn = multiprocessing.get_context("spawn")
     start = spawn.Barrier(3)
     results = spawn.Queue()

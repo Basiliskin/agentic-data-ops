@@ -15,10 +15,9 @@ from typer.testing import CliRunner
 
 from adops.application.environment_warehouse import Opener
 from adops.application.ports import ResolvedDuckDb, WarehouseLocked, WarehouseUnreachable
-from adops.infrastructure.deploy_state_store import WarehouseDeployStateStore
+from adops.infrastructure.adops_store import WarehouseDeployStateStore, WarehouseFingerprintStore
 from adops.infrastructure.release_folders import prepare_release, switch_current
 from adops.infrastructure.run_liveness import ENVIRONMENT_TAG
-from adops.infrastructure.step_fingerprint_store import WarehouseFingerprintStore
 from adops.infrastructure.warehouse_lock import warehouse_lock
 from adops.interface import cli, rollback_command, run_command
 from adops.interface.release_command import CONFIG_SECTION, UPGRADE_PLAYBOOK

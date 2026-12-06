@@ -18,8 +18,8 @@ from adops.application.run_pipeline import PlannedStep, run_pipeline
 from adops.domain.environment import Environment
 from adops.domain.loader import load_project_settings
 from adops.domain.pipeline import SyncStep
+from adops.infrastructure.adops_store import WarehouseSnapshotStore
 from adops.infrastructure.dlt_sync import DltSync, source_engine
-from adops.infrastructure.schema_snapshot_store import WarehouseSnapshotStore
 
 PIPELINE = "shop"
 SOURCE = "shop"

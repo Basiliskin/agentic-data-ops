@@ -19,30 +19,21 @@ from adops.application.ports import (
 )
 from adops.domain.freshness import AlertedState
 from adops.domain.schema_snapshot import TableShape
-from adops.infrastructure import (
-    deploy_state_store,
-    freshness_state_store,
-    load_history_store,
-    schema_snapshot_store,
-    step_fingerprint_store,
-    warehouse_schemas,
-)
-from adops.infrastructure.deploy_state_store import DEPLOY_STATE_TABLE, WarehouseDeployStateStore
-from adops.infrastructure.dlt_sync import warehouse_destination
-from adops.infrastructure.freshness_state_store import (
-    FRESHNESS_STATE_TABLE,
-    WarehouseFreshnessStore,
-)
-from adops.infrastructure.load_history_store import LOAD_HISTORY_TABLE, WarehouseLoadHistoryStore
-from adops.infrastructure.schema_snapshot_store import (
+from adops.infrastructure import adops_store, warehouse_schemas
+from adops.infrastructure.adops_store import (
     APPLIED_RECORDS_TABLE,
+    DEPLOY_STATE_TABLE,
+    FINGERPRINT_TABLE,
+    FRESHNESS_STATE_TABLE,
+    LOAD_HISTORY_TABLE,
     SNAPSHOT_TABLE,
+    WarehouseDeployStateStore,
+    WarehouseFingerprintStore,
+    WarehouseFreshnessStore,
+    WarehouseLoadHistoryStore,
     WarehouseSnapshotStore,
 )
-from adops.infrastructure.step_fingerprint_store import (
-    FINGERPRINT_TABLE,
-    WarehouseFingerprintStore,
-)
+from adops.infrastructure.dlt_sync import warehouse_destination
 from adops.infrastructure.warehouse_lock import PIPELINE_LOCK_NAMESPACE
 from adops.infrastructure.warehouse_schemas import (
     ADOPS_DDL_LOCK_KEY,
@@ -394,15 +385,15 @@ def _write_freshness_state(project: Path, kind: str, warehouse: ResolvedWarehous
 
 
 STORE_WRITES = {
-    "step_fingerprint": (_write_fingerprint, step_fingerprint_store, [FINGERPRINT_TABLE]),
-    "load_history": (_write_load_history, load_history_store, [LOAD_HISTORY_TABLE]),
-    "deploy_state": (_write_deploy_state, deploy_state_store, [DEPLOY_STATE_TABLE]),
+    "step_fingerprint": (_write_fingerprint, adops_store, [FINGERPRINT_TABLE]),
+    "load_history": (_write_load_history, adops_store, [LOAD_HISTORY_TABLE]),
+    "deploy_state": (_write_deploy_state, adops_store, [DEPLOY_STATE_TABLE]),
     "schema_snapshot": (
         _write_schema_snapshot,
-        schema_snapshot_store,
+        adops_store,
         [SNAPSHOT_TABLE, APPLIED_RECORDS_TABLE],
     ),
-    "freshness_state": (_write_freshness_state, freshness_state_store, [FRESHNESS_STATE_TABLE]),
+    "freshness_state": (_write_freshness_state, adops_store, [FRESHNESS_STATE_TABLE]),
 }
 ROUNDS = 5
 

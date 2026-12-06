@@ -11,7 +11,7 @@ from adops.domain.branch_environment import FINGERPRINT_ENVIRONMENTS, STAGE
 from adops.domain.environment import ProjectSettings
 from adops.infrastructure import environment_warehouse
 from adops.infrastructure.environment_warehouse import ProjectEnvironmentWarehouse
-from adops.infrastructure.step_fingerprint_store import ProjectTree
+from adops.infrastructure.project_tree import ProjectTree
 from adops.interface import run_command
 
 __all__ = ["OpenedWarehouses"]

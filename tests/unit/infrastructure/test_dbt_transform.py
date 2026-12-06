@@ -37,6 +37,7 @@ from adops.domain.transform import (
     TransformStep,
     evaluate_dbt_tests,
 )
+from adops.infrastructure.adops_store import WarehouseSnapshotStore
 from adops.infrastructure.connection_probe import DriverConnectionProbe
 from adops.infrastructure.dagster_orchestrator import DagsterOrchestrator
 from adops.infrastructure.dbt_transform import (
@@ -49,7 +50,6 @@ from adops.infrastructure.dbt_transform import (
     render_postgres_profile,
 )
 from adops.infrastructure.dlt_sync import DltSync, UnknownConnectionKindError
-from adops.infrastructure.schema_snapshot_store import WarehouseSnapshotStore
 from adops.infrastructure.warehouse_lock import dbt_lock
 
 PASSWORD = "s3cr3t-dbt-warehouse-sentinel"

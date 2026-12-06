@@ -56,8 +56,8 @@ from adops.infrastructure.clock import SystemClock
 from adops.infrastructure.dagster_orchestrator import DagsterOrchestrator, JobCompileError
 from adops.infrastructure.environment_warehouse import ProjectEnvironmentWarehouse
 from adops.infrastructure.otel_export import OtlpRunTelemetry
+from adops.infrastructure.project_tree import ProjectTree
 from adops.infrastructure.run_log_store import write_run_log
-from adops.infrastructure.step_fingerprint_store import ProjectTree
 from adops.infrastructure.warehouse_lock import (
     DEFAULT_LOCK_TIMEOUT,
 )

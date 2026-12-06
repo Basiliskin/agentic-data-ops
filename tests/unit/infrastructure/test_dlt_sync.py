@@ -40,6 +40,7 @@ from adops.domain.schema_snapshot import (
 )
 from adops.domain.warehouse_identity import warehouse_identity
 from adops.infrastructure import dlt_sync
+from adops.infrastructure.adops_store import WarehouseSnapshotStore
 from adops.infrastructure.dlt_state_folder import ensure_warehouse_identity
 from adops.infrastructure.dlt_sync import (
     SCHEMA_RACE_ATTEMPTS,
@@ -54,7 +55,6 @@ from adops.infrastructure.dlt_sync import (
     source_engine,
     warehouse_destination,
 )
-from adops.infrastructure.schema_snapshot_store import WarehouseSnapshotStore
 
 SENTINEL_PASSWORD = "s3cr3t-dlt-sentinel"
 SENTINEL_CURSOR = 918273645

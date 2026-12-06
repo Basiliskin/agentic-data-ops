@@ -264,3 +264,7 @@
 - 2026-12-05 | horizon 35 | Result-line formatting and printing stay in interface; the run use case gets line formatters and a notice callback injected — user scope answer at Step 0
 - 2026-12-05 | horizon 35 | Shared project-file readers (read_settings, project_env, read_project_files, pipeline_files…) stay in run_command.py; no compatibility shims when a seam moves — YAGNI, h34 precedent
 - 2026-12-05 | horizon 35 | h35 is done on unit tests at 100% plus the local Docker e2e 'test_server and duckdb' after each middle phase and both CI e2e jobs green; no AWS trial or release — user choice
+- 2026-12-06 | horizon 36 | The five adops-schema stores become one module adops_store.py: shared core + one facade per role, keeping today's class names; tables, Protocols and fakes unchanged — user choice
+- 2026-12-06 | horizon 36 | Facades, not one class: the Store Protocols clash on load/save/forget/clear; h2/h13/h18/h21 table decisions stand, h34/h35 "stores stay separate" scoping superseded — user choice
+- 2026-12-06 | horizon 36 | h36 is done on unit tests at 100%, local Docker e2e 'test_server and duckdb' after each phase and both CI e2e jobs green; no AWS trial or release — user choice
+- 2026-12-06 | horizon 36 | The five adops-schema store modules are one module, adops_store.py, with one facade per Store Protocol; tables and decisions h2/h13/h18/h21 unchanged

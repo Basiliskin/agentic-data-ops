@@ -23,11 +23,11 @@ from adops.domain.freshness import AlertedState
 from adops.domain.loader import load_pipeline
 from adops.domain.schema_snapshot import TableShape
 from adops.infrastructure import environment_warehouse as module
+from adops.infrastructure.adops_store import ReadOnlySnapshotStoreError
 from adops.infrastructure.dbt_transform import PROFILE, DbtTransform, LockedTransform
 from adops.infrastructure.dlt_state_folder import IDENTITY_FILE
 from adops.infrastructure.dlt_sync import CursorRewind, DltSync
 from adops.infrastructure.environment_warehouse import ProjectEnvironmentWarehouse
-from adops.infrastructure.schema_snapshot_store import ReadOnlySnapshotStoreError
 from adops.infrastructure.warehouse_lock import (
     DEFAULT_LOCK_TIMEOUT,
     dbt_lock,
@@ -338,6 +338,49 @@ def test_a_branch_run_shares_stages_lock_reads_stages_fingerprints_and_keeps_its
     assert postgres_warehouse.rows(
         "SELECT pipeline, table_name FROM br_feature__adops._adops_schema_snapshots"
     ) == [("shop_sync", "customers")]
+
+
+def schemas_holding(warehouse: PostgresWarehouse, table: str) -> list[str]:
+    return [
+        schema
+        for (schema,) in warehouse.rows(
+            "SELECT table_schema FROM information_schema.tables WHERE table_name = %s "
+            "ORDER BY table_schema",
+            table,
+        )
+    ]
+
+
+def test_branch_snapshots_land_in_the_branch_adops_schema_only(
+    postgres_opening, postgres_warehouse
+):
+    with postgres_opening("dev", branch="feature").for_run(sync_only(), 0) as run:
+        run.snapshots.save(run.warehouse, "shop_sync", "shop", "customers", SHAPE)
+
+    assert schemas_holding(postgres_warehouse, "_adops_schema_snapshots") == ["br_feature__adops"]
+    assert schemas_holding(postgres_warehouse, "_adops_applied_records") == ["br_feature__adops"]
+
+
+def test_branch_fingerprints_are_read_from_stages_adops_schema(
+    postgres_opening, postgres_warehouse
+):
+    with postgres_opening("stage").for_run(sync_only()) as run:
+        run.fingerprints.save("shop_sync", "sync_shop", "abc")
+
+    with postgres_opening("dev", branch="feature").for_run(sync_only(), 0) as run:
+        assert run.fingerprints.load("shop_sync") == {"sync_shop": "abc"}
+
+    assert schemas_holding(postgres_warehouse, "_adops_step_fingerprints") == ["adops"]
+
+
+def test_branch_freshness_records_go_to_the_adops_schema(postgres_opening, postgres_warehouse):
+    state = AlertedState("shop_sync", "customers", FIRST_SEEN)
+    with postgres_opening("dev", branch="feature").for_read() as read:
+        read.alerted_state.save(state)
+        assert read.alerted_state.load("shop_sync") == {"customers": state}
+        assert read.last_loaded.last_loaded("shop_sync", ["customers"]) == {}
+
+    assert schemas_holding(postgres_warehouse, "_adops_freshness_state") == ["adops"]
 
 
 def test_a_branch_repair_takes_stages_whole_warehouse_and_has_no_deploy_state(postgres_opening):

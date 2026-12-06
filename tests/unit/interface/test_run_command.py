@@ -58,13 +58,13 @@ from adops.domain.pipeline import Pipeline
 from adops.domain.reverse_sync_diff import Row
 from adops.domain.schema_snapshot import TableShape
 from adops.domain.transform import DbtTestFacts, DbtTestStatus
+from adops.infrastructure.adops_store import LOAD_HISTORY_TABLE
 from adops.infrastructure.clock import SystemClock
 from adops.infrastructure.dagster_orchestrator import DagsterOrchestrator, JobCompileError
 from adops.infrastructure.dlt_state_folder import IDENTITY_FILE
 from adops.infrastructure.dlt_sync import CursorRewind, DltSync, _resource, source_engine
-from adops.infrastructure.load_history_store import LOAD_HISTORY_TABLE
 from adops.infrastructure.otel_export import OtlpRunTelemetry
-from adops.infrastructure.step_fingerprint_store import ProjectTree
+from adops.infrastructure.project_tree import ProjectTree
 from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT
 from adops.infrastructure.warehouse_schemas import WarehouseSchemaAdmin
 from adops.interface import cli, mcp_server, run_command

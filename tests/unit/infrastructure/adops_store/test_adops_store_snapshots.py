@@ -16,11 +16,11 @@ from adops.application.ports import (
 )
 from adops.domain.branch_environment import SchemaLayout
 from adops.domain.schema_snapshot import TableShape
-from adops.infrastructure.dlt_sync import warehouse_destination
-from adops.infrastructure.schema_snapshot_store import (
+from adops.infrastructure.adops_store import (
     ReadOnlySnapshotStoreError,
     WarehouseSnapshotStore,
 )
+from adops.infrastructure.dlt_sync import warehouse_destination
 
 ORDERS = TableShape({"id": "integer", "amount": "numeric(10, 2)"})
 ORDERS_RETYPED = TableShape({"id": "bigint", "amount": "numeric(12, 2)", "note": "text"})
@@ -219,9 +219,7 @@ def test_save_and_load_release_the_duckdb_file(warehouse):
 
 def test_a_save_failing_inside_its_transaction_releases_the_duckdb_file(warehouse, monkeypatch):
     warehouse.store().save(warehouse.connection, "shop", "shop", "orders", ORDERS)
-    monkeypatch.setattr(
-        "adops.infrastructure.schema_snapshot_store.json.dumps", lambda *_, **__: object()
-    )
+    monkeypatch.setattr("adops.infrastructure.adops_store.json.dumps", lambda *_, **__: object())
 
     with pytest.raises(DatabaseException):
         warehouse.store().save(warehouse.connection, "shop", "shop", "orders", ORDERS)
@@ -269,9 +267,7 @@ def built_destinations(monkeypatch) -> list[dict]:
         built.append(dict(destination.config_params))
         return destination
 
-    monkeypatch.setattr(
-        "adops.infrastructure.schema_snapshot_store.warehouse_destination", recording
-    )
+    monkeypatch.setattr("adops.infrastructure.adops_store.warehouse_destination", recording)
     return built
 
 
@@ -426,9 +422,7 @@ def test_rollback_when_an_applied_id_is_saved_again_keeps_the_previous_snapshot(
 def test_rollback_when_the_snapshot_insert_fails_saves_no_applied_ids(engine, monkeypatch):
     store = engine.store()
     store.save(engine.connection, "shop", "shop", "orders", ORDERS)
-    monkeypatch.setattr(
-        "adops.infrastructure.schema_snapshot_store.json.dumps", lambda *_, **__: object()
-    )
+    monkeypatch.setattr("adops.infrastructure.adops_store.json.dumps", lambda *_, **__: object())
 
     with pytest.raises(DatabaseException):
         store.save(

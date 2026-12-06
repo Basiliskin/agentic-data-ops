@@ -51,15 +51,18 @@ from adops.domain.reverse_sync_diff import Diff
 from adops.domain.schema_snapshot import TableShape
 from adops.domain.transform import TransformStep
 from adops.domain.warehouse_identity import warehouse_identity
+from adops.infrastructure.adops_store import (
+    WarehouseDeployStateStore,
+    WarehouseFingerprintStore,
+    WarehouseFreshnessStore,
+    WarehouseLoadHistoryStore,
+    WarehouseSnapshotStore,
+)
 from adops.infrastructure.dbt_transform import DbtTransform, LockedTransform
-from adops.infrastructure.deploy_state_store import WarehouseDeployStateStore
 from adops.infrastructure.dlt_state_folder import ensure_warehouse_identity
 from adops.infrastructure.dlt_sync import CursorRewind, DltSync, duckdb_file, local_state_dir
-from adops.infrastructure.freshness_state_store import WarehouseFreshnessStore
-from adops.infrastructure.load_history_store import WarehouseLoadHistoryStore
 from adops.infrastructure.postgres_reverse_sync import PostgresReverseSync
-from adops.infrastructure.schema_snapshot_store import WarehouseSnapshotStore
-from adops.infrastructure.step_fingerprint_store import ProjectTree, WarehouseFingerprintStore
+from adops.infrastructure.project_tree import ProjectTree
 from adops.infrastructure.warehouse_lock import (
     DEFAULT_LOCK_TIMEOUT,
     dbt_lock,

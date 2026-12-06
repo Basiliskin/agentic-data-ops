@@ -1,76 +1,24 @@
-from pathlib import Path
-
 import duckdb
 import pytest
 
-from adops.application.ports import (
-    ProjectFiles,
-    ResolvedConnection,
-    ResolvedDuckDb,
-    ResolvedWarehouse,
-    StepFingerprintStore,
-    WarehouseUnreachable,
-)
-from adops.domain.branch_environment import (
-    canonical_step_json,
-    first_changed_step,
-    step_fingerprint,
-)
-from adops.domain.transform import TransformStep
-from adops.infrastructure.step_fingerprint_store import (
-    ProjectTree,
-    WarehouseFingerprintStore,
-    read_project_tree,
+from adops.application.ports import ResolvedDuckDb, StepFingerprintStore, WarehouseUnreachable
+from adops.domain.branch_environment import first_changed_step
+from adops.infrastructure.adops_store import FINGERPRINT_TABLE, WarehouseFingerprintStore
+from adops_store.conftest import (
+    ADOPS_SCHEMA_EXISTS,
+    UNREACHABLE,
+    DuckDbWarehouse,
+    assert_holds_no_driver_text,
+    failing_statement,
+    table_exists,
 )
 
-SENTINEL_PASSWORD = "s3cr3t-fingerprint-sentinel"
-TABLE_EXISTS = (
-    "SELECT count(*) FROM information_schema.tables "
-    "WHERE table_schema = 'adops' AND table_name = '_adops_step_fingerprints'"
-)
-ADOPS_SCHEMA_EXISTS = "SELECT count(*) FROM information_schema.schemata WHERE schema_name = 'adops'"
+TABLE_EXISTS = table_exists(FINGERPRINT_TABLE)
 
 
-class DuckDbWarehouse:
-    def __init__(self, project: Path) -> None:
-        self.project = project
-        self.path = project / "warehouse.duckdb"
-        self.connection = ResolvedDuckDb(str(self.path))
-
-    def rows(self, query: str, *parameters: object) -> list[tuple]:
-        with duckdb.connect(str(self.path)) as connection:
-            return connection.execute(query.replace("%s", "?"), list(parameters)).fetchall()
-
-    def execute(self, *statements: str) -> None:
-        with duckdb.connect(str(self.path)) as connection:
-            for statement in statements:
-                connection.execute(statement)
-
-
-class Warehouses:
-    def __init__(self, kind: str, project: Path, warehouse) -> None:
-        self.kind = kind
-        self.project = project
-        self.warehouse = warehouse
-
-    @property
-    def connection(self) -> ResolvedWarehouse:
-        return self.warehouse.connection
-
-    def store(self, environment: str = "stage") -> WarehouseFingerprintStore:
-        return WarehouseFingerprintStore(
-            self.project, self.kind, self.connection, environment=environment
-        )
-
-    def rows(self, query: str, *parameters: object) -> list[tuple]:
-        return self.warehouse.rows(query, *parameters)
-
-
-@pytest.fixture(params=["duckdb", "postgres"])
-def warehouses(request, tmp_path: Path) -> Warehouses:
-    if request.param == "duckdb":
-        return Warehouses("duckdb", tmp_path, DuckDbWarehouse(tmp_path))
-    return Warehouses("postgres", tmp_path, request.getfixturevalue("postgres_warehouse"))
+@pytest.fixture
+def facade() -> type:
+    return WarehouseFingerprintStore
 
 
 def test_store_implements_the_fingerprint_store_port(tmp_path):
@@ -283,18 +231,6 @@ def test_clear_leaves_another_environments_warehouse_untouched(tmp_path):
     assert stage_store.load("shop") == {"sync_shop": "fp-1"}
 
 
-UNREACHABLE = ResolvedConnection(
-    host="127.0.0.1", port=1, database="warehouse", user="adops", password=SENTINEL_PASSWORD
-)
-
-
-def assert_holds_no_driver_text(error: Exception) -> None:
-    assert error.__cause__ is None and error.__context__ is None
-    for text in (str(error), repr(error)):
-        for leak in (SENTINEL_PASSWORD, "127.0.0.1", "port 1", "OperationalError", ".duckdb"):
-            assert leak not in text
-
-
 def call_store(store: WarehouseFingerprintStore, call: str) -> None:
     if call == "save":
         store.save("shop", "load", "fp")
@@ -322,10 +258,7 @@ def test_a_failing_statement_raises_warehouse_unreachable_without_driver_text(
     warehouse = DuckDbWarehouse(tmp_path)
     store = WarehouseFingerprintStore(tmp_path, "duckdb", warehouse.connection, environment="stage")
 
-    def failing_statement(*_):
-        raise RuntimeError(f"OperationalError at postgresql://adops:{SENTINEL_PASSWORD}@db/wh")
-
-    monkeypatch.setattr("adops.infrastructure.step_fingerprint_store._save", failing_statement)
+    monkeypatch.setattr("adops.infrastructure.adops_store._save_fingerprint", failing_statement)
 
     with pytest.raises(WarehouseUnreachable) as raised:
         store.save("shop", "load", "fp")
@@ -359,69 +292,3 @@ def test_save_and_load_release_the_duckdb_file(tmp_path):
 
     with duckdb.connect(str(warehouse.path)) as db:
         db.execute("CREATE TABLE lock_probe (id INTEGER)")
-
-
-def write(root: Path, relative: str, content: bytes = b"x") -> None:
-    path = root / relative
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(content)
-
-
-def test_project_tree_skips_what_dbt_and_adops_generate(tmp_path):
-    for relative in [
-        "transform/models/a.sql",
-        "transform/dbt_project.yml",
-        "transform/models/target_customers.sql",
-        "transform/models/logs_daily.sql",
-        "transform/target/manifest.json",
-        "transform/logs/dbt.log",
-        "transform/dbt_packages/x/y.sql",
-        "transform/dbt_packages/x/target/run.sql",
-        "transform/.adops/s",
-        "transform/macros/__pycache__/m.cpython-313.pyc",
-    ]:
-        write(tmp_path, relative)
-
-    assert list(read_project_tree(tmp_path, "transform")) == [
-        "dbt_project.yml",
-        "models/a.sql",
-        "models/logs_daily.sql",
-        "models/target_customers.sql",
-    ]
-
-
-def test_project_tree_keys_are_relative_posix_paths_with_their_bytes(tmp_path):
-    write(tmp_path, "transform/models/staging/b.sql", b"select 2")
-    write(tmp_path, "transform/models/a.sql", b"select 1")
-
-    tree = read_project_tree(tmp_path, "transform")
-
-    assert tree == {"models/a.sql": b"select 1", "models/staging/b.sql": b"select 2"}
-    assert all(not key.startswith("/") and "\\" not in key for key in tree)
-    assert list(tree) == sorted(tree)
-
-
-def test_a_missing_project_folder_reads_as_empty(tmp_path):
-    assert read_project_tree(tmp_path, "missing") == {}
-
-
-def test_a_dbt_run_does_not_change_a_transform_fingerprint(tmp_path):
-    write(tmp_path, "transform/models/a.sql", b"select 1")
-    step = TransformStep.model_validate(
-        {"type": "transform", "name": "transform", "project": "transform"}
-    )
-    files = ProjectTree(tmp_path)
-
-    before = step_fingerprint(canonical_step_json(step), files.read_tree("transform"))
-    write(tmp_path, "transform/target/manifest.json", b"{}")
-    write(tmp_path, "transform/logs/dbt.log", b"ran")
-    after = step_fingerprint(canonical_step_json(step), files.read_tree("transform"))
-    write(tmp_path, "transform/models/a.sql", b"select 2")
-    edited = step_fingerprint(canonical_step_json(step), files.read_tree("transform"))
-
-    assert before == after
-    assert edited != before
-
-
-def test_project_tree_implements_the_project_files_port(tmp_path):
-    assert isinstance(ProjectTree(tmp_path), ProjectFiles)

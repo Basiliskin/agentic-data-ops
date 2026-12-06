@@ -19,7 +19,7 @@ from adops.application.ports import (
 from adops.domain.checks import SourceFacts
 from adops.domain.schema_snapshot import TableShape
 from adops.infrastructure import environment_warehouse
-from adops.infrastructure.schema_snapshot_store import WarehouseSnapshotStore
+from adops.infrastructure.adops_store import WarehouseSnapshotStore
 from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT, warehouse_lock
 from adops.interface import accept_schema_command, cli, run_command
 from adops.interface.accept_schema_command import RecordExists

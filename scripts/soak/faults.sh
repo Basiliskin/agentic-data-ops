@@ -504,7 +504,7 @@ from pathlib import Path
 
 from adops.application.run_pipeline import current_fingerprints
 from adops.domain.loader import load_pipeline
-from adops.infrastructure.step_fingerprint_store import ProjectTree
+from adops.infrastructure.project_tree import ProjectTree
 
 root, name = Path(sys.argv[1]), sys.argv[2]
 pipeline = load_pipeline((root / "pipelines" / f"{name}.yaml").read_text())

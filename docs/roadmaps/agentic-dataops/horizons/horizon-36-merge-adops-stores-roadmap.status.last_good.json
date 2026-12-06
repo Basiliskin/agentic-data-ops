@@ -1,0 +1,173 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.json",
+  "roadmapTask": "Merge the five adops-schema stores into one (refactor candidate 4 from the Environment Warehouse design)",
+  "createdAt": "2026-12-06T05:52:16Z",
+  "updatedAt": "2026-12-06T07:11:50Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "move-project-tree",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-06T05:52:16Z",
+      "baseRef": "ce4f81adbf0be3029852c94574c096be54937d5c",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/{decisions,discoveries,state}.md and the horizon-36 roadmap .json/.md (planning output). Changed: src/adops/infrastructure/project_tree.py (new), src/adops/infrastructure/step_fingerprint_store.py, src/adops/interface/run_command.py, src/adops/infrastructure/environment_warehouse.py, tests/unit/infrastructure/test_project_tree.py (new), tests/unit/infrastructure/test_step_fingerprint_store.py, tests/unit/interface/test_run_command.py, tests/unit/interface/conftest.py, tests/e2e/test_server.py, scripts/soak/faults.sh. ProjectTree/read_project_tree/_is_generated/GENERATED_* cut-and-pasted into project_tree.py; 5 tests moved (23+5); six importers rewired, no re-export. While implementing, ruff I001 flagged import order in 3 rewired files; fixed with ruff --fix before Stage V.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-06T06:10:35Z",
+      "gateRun": "unit+coverage: pass; ruff: pass; identifier-guard: pass; e2e test_server and duckdb: pass (4 passed)",
+      "gradeResult": {
+        "phaseId": "move-project-tree",
+        "dimensionScores": [
+          {
+            "dimensionId": "project-tree-moved-verbatim",
+            "score": 10,
+            "pass": true,
+            "evidence": "Pure cut-and-paste; only import lines differ; project_tree.py imports stdlib only; no re-export; GENERATED_* values exact; ProjectFiles isinstance check exits 0."
+          },
+          {
+            "dimensionId": "every-importer-switched",
+            "score": 10,
+            "pass": true,
+            "evidence": "Old-path grep empty over src tests scripts; all six files use the new import; the faults.sh heredoc import resolves when run alone; bash -n ok; e2e 4 passed."
+          },
+          {
+            "dimensionId": "project-tree-test-parity",
+            "score": 10,
+            "pass": true,
+            "evidence": "23+5 tests; sorted names equal the pre-move list; moved tests byte-identical; project_tree.py at 100% on its own tests."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "adops-store-core-fingerprints-deploy-state",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-06T06:14:19Z",
+      "baseRef": "ce4f81adbf0be3029852c94574c096be54937d5c",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md scripts/soak/faults.sh src/adops/infrastructure/environment_warehouse.py src/adops/infrastructure/step_fingerprint_store.py src/adops/interface/run_command.py tests/e2e/test_server.py tests/unit/infrastructure/test_step_fingerprint_store.py tests/unit/interface/conftest.py tests/unit/interface/test_run_command.py docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.status.last_good.json src/adops/infrastructure/project_tree.py tests/unit/infrastructure/test_project_tree.py  | Changed this phase: src/adops/infrastructure/adops_store.py (new), step_fingerprint_store.py + deploy_state_store.py (deleted), environment_warehouse.py (import only), tests/unit/infrastructure/adops_store/{__init__,conftest,test_adops_store_fingerprints,test_adops_store_deploy_state}.py (new), test_step_fingerprint_store.py + test_deploy_state_store.py (deleted), test_warehouse_schemas.py, tests/unit/interface/test_rollback_command.py, tests/e2e/test_server.py (imports). Change: one module with a shared base class _AdopsTable (fresh scratch_client per call, DEFAULT_LAYOUT.adops, one except Exception -> bare WarehouseUnreachable), one _table_exists(client, table), one _clear(client, table), _created_table one-table create; facades keep names/ctors. Tests 23+22 moved verbatim by name; warehouses fixture shared via a per-file facade fixture. __init__.py added because a bare conftest.py in the subfolder shadowed tests/unit/conftest.py (from conftest import PostgresWarehouse broke in 4 files); tests import from adops_store.conftest. Note: rubric grep \"step_fingerprint_store|deploy_state_store\" over tests still hits one moved test NAME (test_store_implements_the_deploy_state_store_port), kept for name parity. Pre-verify run: unit 3636 passed 100%, ruff clean, e2e test_server and duckdb 4 passed.",
+      "unplannedFiles": [
+        "tests/unit/infrastructure/adops_store/__init__.py"
+      ],
+      "completedAt": "2026-12-06T06:37:25Z",
+      "gateRun": "unit+coverage: pass; ruff: pass; identifier-guard: pass; e2e test_server and duckdb: pass (implementer run, 4 passed; not rerun by verifier)",
+      "gradeResult": {
+        "phaseId": "adops-store-core-fingerprints-deploy-state",
+        "dimensionScores": [
+          {
+            "dimensionId": "unreachable-contract-kept",
+            "score": 10,
+            "pass": true,
+            "evidence": "One except Exception in _AdopsTable._in_warehouse, bare raise outside; all 8 methods driven on both engines (unreachable Postgres + locked DuckDB) with no-driver-text asserts; patched helpers exist."
+          },
+          {
+            "dimensionId": "connection-and-schema-choice",
+            "score": 8,
+            "pass": true,
+            "evidence": "scratch_client only in the core with pipeline name, DEFAULT_LAYOUT.adops, environment; ctor stores only; Branch wiring unchanged. No test pins scratch_client args."
+          },
+          {
+            "dimensionId": "writes-and-transactions",
+            "score": 8,
+            "pass": true,
+            "evidence": "One-table creates; STORE_WRITES on adops_store passes; upsert and save_marker transaction kept. Moved cross-store test clears both stores; no clear-one-leaves-other test."
+          },
+          {
+            "dimensionId": "core-shared-and-old-modules-gone",
+            "score": 8,
+            "pass": true,
+            "evidence": "One _table_exists(client, table), shared _clear/_created_table, thin facades, old modules gone. Old-name grep still hits one moved test name kept for parity."
+          },
+          {
+            "dimensionId": "fingerprint-deploy-test-parity",
+            "score": 9,
+            "pass": true,
+            "evidence": "23+22, sorted names identical; helpers defined once in conftest; Postgres cases error without DSN. Unplanned __init__.py changes conftest import resolution."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "adops-store-load-history-freshness",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-06T06:45:59Z",
+      "baseRef": "ce4f81adbf0be3029852c94574c096be54937d5c",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md scripts/soak/faults.sh src/adops/infrastructure/deploy_state_store.py src/adops/infrastructure/environment_warehouse.py src/adops/infrastructure/step_fingerprint_store.py src/adops/interface/run_command.py tests/e2e/test_server.py tests/unit/infrastructure/test_deploy_state_store.py tests/unit/infrastructure/test_step_fingerprint_store.py tests/unit/infrastructure/test_warehouse_schemas.py tests/unit/interface/conftest.py tests/unit/interface/test_rollback_command.py tests/unit/interface/test_run_command.py docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.status.last_good.json src/adops/infrastructure/adops_store.py src/adops/infrastructure/project_tree.py tests/unit/infrastructure/adops_store/ tests/unit/infrastructure/test_project_tree.py  | Changed this phase: src/adops/infrastructure/adops_store.py (WarehouseLoadHistoryStore + WarehouseFreshnessStore facades on _AdopsTable; LOAD_HISTORY_TABLE, ADDED_COLUMNS, FRESHNESS_STATE_TABLE moved in; load-history insert columns renamed LOAD_HISTORY_INSERT_COLUMNS), load_history_store.py + freshness_state_store.py (deleted), environment_warehouse.py (import only), tests/unit/infrastructure/adops_store/test_adops_store_load_history.py + test_adops_store_freshness.py (new; 17+13 tests moved by name, per-file Warehouses subclass adds records/columns/create_old_table/migrate and record; fixture override wraps the shared warehouses fixture), test_load_history_store.py + test_freshness_state_store.py (deleted), test_warehouse_schemas.py (imports + STORE_WRITES -> adops_store), tests/unit/interface/test_run_command.py, tests/e2e/test_server.py, scripts/soak/check_invariants.py (LOAD_HISTORY_TABLE import). test_environment_warehouse.py needed no change (no direct references). Pre-verify: unit 3636 passed 100%, ruff clean + format clean, e2e test_server and duckdb 4 passed. | Graded 9/9/8/10/10 by fresh helper; gates green (unit 3636 passed 100%, ruff, identifier guard, e2e 4/4).",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-06T07:08:51Z",
+      "gradeResult": {
+        "phaseId": "adops-store-load-history-freshness",
+        "scores": [
+          {
+            "dimensionId": "load-history-upgrade-and-filters",
+            "score": 9,
+            "minScore": 8,
+            "evidence": "ADDED_COLUMNS passed to create_adops_tables; inserts in one transaction; recent_loaded_rows via table_columns, never creates; filters kept; one except Exception. Race tests Postgres only."
+          },
+          {
+            "dimensionId": "freshness-reads-and-time",
+            "score": 9,
+            "minScore": 8,
+            "evidence": "last_loaded uses core _table_exists, no create; UTC conversion kept; forget returns early; STORE_WRITES points at adops_store; 13 tests on both engines."
+          },
+          {
+            "dimensionId": "server-seam-and-fakes-unchanged",
+            "score": 8,
+            "minScore": 8,
+            "evidence": "fakes.py and application/ untouched; test_server patch unchanged and passing; module-level WarehouseFreshnessStore call shape kept; _load_records returns history, history for stage/prod. No test asserts identity."
+          },
+          {
+            "dimensionId": "load-history-constant-consumers",
+            "score": 10,
+            "minScore": 8,
+            "evidence": "grep empty; one LOAD_HISTORY_TABLE definition; soak checker loaded via importlib and resolved (beyond the 9)."
+          },
+          {
+            "dimensionId": "load-history-freshness-test-parity",
+            "score": 10,
+            "minScore": 8,
+            "evidence": "17/13 tests, sorted names identical to HEAD; no redefined helpers; both spawn+Barrier race tests on real Postgres kept (beyond the 9)."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": [
+        {
+          "name": "unit",
+          "pass": true
+        },
+        {
+          "name": "ruff",
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "pass": true
+        },
+        {
+          "name": "e2e test_server and duckdb",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "phaseId": "adops-store-snapshots",
+      "status": "in-progress",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-06T07:11:50Z",
+      "baseRef": "ce4f81adbf0be3029852c94574c096be54937d5c",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md scripts/soak/check_invariants.py scripts/soak/faults.sh src/adops/infrastructure/deploy_state_store.py src/adops/infrastructure/environment_warehouse.py src/adops/infrastructure/freshness_state_store.py src/adops/infrastructure/load_history_store.py src/adops/infrastructure/step_fingerprint_store.py src/adops/interface/run_command.py tests/e2e/test_server.py tests/unit/infrastructure/test_deploy_state_store.py tests/unit/infrastructure/test_freshness_state_store.py tests/unit/infrastructure/test_load_history_store.py tests/unit/infrastructure/test_step_fingerprint_store.py tests/unit/infrastructure/test_warehouse_schemas.py tests/unit/interface/conftest.py tests/unit/interface/test_rollback_command.py tests/unit/interface/test_run_command.py docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.status.last_good.json src/adops/infrastructure/adops_store.py src/adops/infrastructure/project_tree.py tests/unit/infrastructure/adops_store/ tests/unit/infrastructure/test_project_tree.py "
+    }
+  ]
+}

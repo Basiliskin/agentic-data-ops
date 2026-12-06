@@ -1,64 +1,30 @@
-from pathlib import Path
-
 import duckdb
 import pytest
 
-from adops.application.ports import (
-    DeployStateStore,
-    ResolvedConnection,
-    ResolvedDuckDb,
-    WarehouseUnreachable,
-)
+from adops.application.ports import DeployStateStore, ResolvedDuckDb, WarehouseUnreachable
 from adops.domain.deploy_rerun import DeployPlan, DeployPlanKind, DeployState, plan_deploy
 from adops.domain.pipeline import Pipeline
-from adops.infrastructure.deploy_state_store import WarehouseDeployStateStore
-from adops.infrastructure.step_fingerprint_store import WarehouseFingerprintStore
-
-SENTINEL_PASSWORD = "s3cr3t-deploy-state-sentinel"
-TABLE_EXISTS = (
-    "SELECT count(*) FROM information_schema.tables "
-    "WHERE table_schema = 'adops' AND table_name = '_adops_deploy_state'"
+from adops.infrastructure.adops_store import (
+    DEPLOY_STATE_TABLE,
+    WarehouseDeployStateStore,
+    WarehouseFingerprintStore,
 )
-ADOPS_SCHEMA_EXISTS = "SELECT count(*) FROM information_schema.schemata WHERE schema_name = 'adops'"
+from adops_store.conftest import (
+    ADOPS_SCHEMA_EXISTS,
+    UNREACHABLE,
+    DuckDbWarehouse,
+    assert_holds_no_driver_text,
+    failing_statement,
+    table_exists,
+)
+
+TABLE_EXISTS = table_exists(DEPLOY_STATE_TABLE)
 EMPTY = DeployState(settings_marker=None, seen_record_ids=frozenset())
 
 
-class DuckDbWarehouse:
-    def __init__(self, project: Path, name: str = "warehouse.duckdb") -> None:
-        self.project = project
-        self.path = project / name
-        self.connection = ResolvedDuckDb(str(self.path))
-
-    def rows(self, query: str, *parameters: object) -> list[tuple]:
-        with duckdb.connect(str(self.path)) as connection:
-            return connection.execute(query.replace("%s", "?"), list(parameters)).fetchall()
-
-    def execute(self, *statements: str) -> None:
-        with duckdb.connect(str(self.path)) as connection:
-            for statement in statements:
-                connection.execute(statement)
-
-
-class Warehouses:
-    def __init__(self, kind: str, project: Path, warehouse) -> None:
-        self.kind = kind
-        self.project = project
-        self.warehouse = warehouse
-
-    def store(self, environment: str = "stage") -> WarehouseDeployStateStore:
-        return WarehouseDeployStateStore(
-            self.project, self.kind, self.warehouse.connection, environment=environment
-        )
-
-    def rows(self, query: str, *parameters: object) -> list[tuple]:
-        return self.warehouse.rows(query, *parameters)
-
-
-@pytest.fixture(params=["duckdb", "postgres"])
-def warehouses(request, tmp_path: Path) -> Warehouses:
-    if request.param == "duckdb":
-        return Warehouses("duckdb", tmp_path, DuckDbWarehouse(tmp_path))
-    return Warehouses("postgres", tmp_path, request.getfixturevalue("postgres_warehouse"))
+@pytest.fixture
+def facade() -> type:
+    return WarehouseDeployStateStore
 
 
 def test_store_implements_the_deploy_state_store_port(tmp_path):
@@ -290,7 +256,7 @@ def deploy_plans(
 def test_after_clearing_both_stores_every_pipeline_deploys_in_full(warehouses):
     state_store = warehouses.store("prod")
     fingerprints = WarehouseFingerprintStore(
-        warehouses.project, warehouses.kind, warehouses.warehouse.connection, environment="prod"
+        warehouses.project, warehouses.kind, warehouses.connection, environment="prod"
     )
     state_store.save_marker(MARKER_NOW)
     for name in CURRENT_FINGERPRINTS:
@@ -311,18 +277,6 @@ def test_after_clearing_both_stores_every_pipeline_deploys_in_full(warehouses):
         "shop": DeployPlanKind.FULL,
         "crm": DeployPlanKind.FULL,
     }
-
-
-UNREACHABLE = ResolvedConnection(
-    host="127.0.0.1", port=1, database="warehouse", user="adops", password=SENTINEL_PASSWORD
-)
-
-
-def assert_holds_no_driver_text(error: Exception) -> None:
-    assert error.__cause__ is None and error.__context__ is None
-    for text in (str(error), repr(error)):
-        for leak in (SENTINEL_PASSWORD, "127.0.0.1", "port 1", "OperationalError", ".duckdb"):
-            assert leak not in text
 
 
 def call_store(store: WarehouseDeployStateStore, call: str) -> None:
@@ -352,10 +306,7 @@ def test_a_failing_statement_raises_warehouse_unreachable_without_driver_text(
     warehouse = DuckDbWarehouse(tmp_path)
     store = WarehouseDeployStateStore(tmp_path, "duckdb", warehouse.connection, environment="stage")
 
-    def failing_statement(*_):
-        raise RuntimeError(f"OperationalError at postgresql://adops:{SENTINEL_PASSWORD}@db/wh")
-
-    monkeypatch.setattr("adops.infrastructure.deploy_state_store._save_marker", failing_statement)
+    monkeypatch.setattr("adops.infrastructure.adops_store._save_marker", failing_statement)
 
     with pytest.raises(WarehouseUnreachable) as raised:
         store.save_marker("marker")

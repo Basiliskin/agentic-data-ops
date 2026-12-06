@@ -148,3 +148,27 @@
 - 2026-12-05 | horizon 35 | needs: Run Liveness Lock stays CLI/Server-only | present and outside run_command: infrastructure/run_liveness.py used by recover_command and dagster orchestrator; run_command does not — see horizon-35 roadmap.md
 - 2026-12-05 | horizon 35 | size estimate per category | run_command.py 935 lines: imports/constants ~120; factories ~38; CLI command + run_one ~90; refusals 16; marker wrapper 12; lifecycle ~405; process env — see horizon-35 roadmap.md
 - 2026-12-05 | horizon 35 | horizon 34 state | h34 is committed on main as 86e4bba and its CI run 47537000283 (unit + both e2e jobs) passed, contrary to the 'uncommitted' completed line
+- 2026-12-06 | horizon 36 | conflict: one class satisfying all seven Protocols (RESOLVED by user: shared core + per-Protocol facades in one module) | Method names collide: load x4 — see horizon-36 roadmap.md
+- 2026-12-06 | horizon 36 | store: WarehouseFingerprintStore | 151 lines. ctor (project, warehouse_kind, warehouse, *, environment). Every call opens a fresh scratch_client('adops_step_fingerprints' — see horizon-36 roadmap.md
+- 2026-12-06 | horizon 36 | store: WarehouseDeployStateStore | 128 lines. Same ctor shape; DEFAULT_LAYOUT.adops. load()->DeployState, save_seen_records, save_marker (DELETE+INSERT in begin_transaction), clear(). Same error wrapping.
+- 2026-12-06 | horizon 36 | store: WarehouseLoadHistoryStore | 130 lines. Same ctor shape; DEFAULT_LAYOUT.adops. record(records) one transaction, create_adops_tables with ADDED_COLUMNS={'is_backfill':'BOOLEAN'} — see horizon-36 roadmap.md
+- 2026-12-06 | horizon 36 | store: WarehouseSnapshotStore (odd one out) | 194 lines. ctor (project, warehouse_kind, *, environment, layout=DEFAULT_LAYOUT, read_only=False) — NO warehouse at construction; every — see horizon-36 roadmap.md
+- 2026-12-06 | horizon 36 | store: WarehouseFreshnessStore | 146 lines. Same ctor shape as fingerprints; DEFAULT_LAYOUT.adops. last_loaded(pipeline,tables) reads _adops_load_history; load/save(upsert)/forget on — see horizon-36 roadmap.md
+- 2026-12-06 | horizon 36 | connection lifetime | No store keeps a connection open; every public call opens a fresh dlt scratch pipeline via warehouse_schemas.scratch_client and closes it. Scratch pipeline names — see horizon-36 roadmap.md
+- 2026-12-06 | horizon 36 | shared helpers + test_warehouse_schemas pins | warehouse_schemas.py (198 lines) helpers create_adops_tables (Postgres DDL under pg_advisory_xact_lock), scratch_client, table_columns — see horizon-36 roadmap.md
+- 2026-12-06 | horizon 36 | needs: a home for ProjectTree (MISSING -> fold in) | step_fingerprint_store.py also holds ProjectTree (implements ProjectFiles port), read_project_tree, _is_generated — see horizon-36 roadmap.md
+- 2026-12-06 | horizon 36 | importers (rewire in the phase that deletes each module; no shims) | step_fingerprint_store: environment_warehouse.py:62, test_rollback_command.py:21 (ctor :94) — see horizon-36 roadmap.md
+- 2026-12-06 | horizon 36 | conflict: fakes.py FakeFreshnessStore mirrors WarehouseFreshnessStore ctor | tests/unit/application/fakes.py:639-656 FakeFreshnessStore.build(project, kind, warehouse, *, environment) — see horizon-36 roadmap.md
+- 2026-12-06 | horizon 36 | environment_warehouse.py wiring (509 lines) | for_run: fingerprints = WarehouseFingerprintStore(..., environment=self._lock_environment) wrapped in _StageFingerprints (no-op writes) — see horizon-36 roadmap.md
+- 2026-12-06 | horizon 36 | test_environment_warehouse.py pins | 41 tests, 782 lines; built(monkeypatch, name) helper (:533-541) patches classes by name and asserts constructor calls, e.g. :575 — see horizon-36 roadmap.md
+- 2026-12-06 | horizon 36 | per-store module tests | test_step_fingerprint_store.py 427 lines/28 tests (5 ProjectTree); test_deploy_state_store.py 392/22; test_load_history_store.py 475/17 (multi-process attach — see horizon-36 roadmap.md
+- 2026-12-06 | horizon 36 | error types | Only ReadOnlySnapshotStoreError(RuntimeError) defined in a store module; WarehouseUnreachable/WarehouseBusy from ports / dlt_sync.warehouse_client.
+- 2026-12-06 | horizon 36 | docs/history | No ADR, GLOSSARY, playbook or site page names store classes or modules. h34/h35 roadmaps excluded candidate 4 ('stores stay separate per h18/h21').
+- 2026-12-06 | horizon 36 | needs: Protocols, Environment Warehouse port, shared helpers, Postgres fixture, e2e table names, fakes | present: ports.py:159-233 + :398-410; application/environment_warehouse.py — see horizon-36 roadmap.md
+- 2026-12-06 | horizon 36 | guard g1 | 100% line+branch; interface/server tests use fakes so store coverage comes only from store module tests.
+- 2026-12-06 | horizon 36 | guard g2 | ruff incl. import sorting.
+- 2026-12-06 | horizon 36 | guard g3 | application/ untouched.
+- 2026-12-06 | horizon 36 | guard g7 | tests/e2e/test_server.py imports from load_history_store and step_fingerprint_store.
+- 2026-12-06 | horizon 36 | guard g9 | tests/connectors/conftest.py builds WarehouseSnapshotStore directly.
+- 2026-12-06 | horizon 36 | guard missing: scripts/soak not checked by any gate | scripts/soak/faults.sh:507 (ProjectTree in a heredoc) and scripts/soak/check_invariants.py:50 (LOAD_HISTORY_TABLE) import old — see horizon-36 roadmap.md
+- 2026-12-06 | horizon 36 | tests layout | a conftest.py in a tests subfolder without __init__.py shadows tests/unit/conftest.py for later 'from conftest import' files [tests/unit/infrastructure/adops_store/__init__.py] → later store test files import from adops_store.conftest

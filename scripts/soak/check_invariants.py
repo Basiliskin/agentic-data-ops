@@ -46,8 +46,8 @@ from adops.application.ports import LOADED, StepStatus
 from adops.domain.checks import SyncMode
 from adops.domain.loader import load_pipeline
 from adops.domain.pipeline import Pipeline, SyncStep
+from adops.infrastructure.adops_store import LOAD_HISTORY_TABLE
 from adops.infrastructure.dagster_server import MAX_RETRIES, PIPELINE_TAG
-from adops.infrastructure.load_history_store import LOAD_HISTORY_TABLE
 
 EXIT_PASS, EXIT_FAIL, EXIT_SETUP, EXIT_NOT_CHECKED = 0, 1, 2, 3
 INVARIANTS = (
