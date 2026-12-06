@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.json",
   "roadmapTask": "Merge the five adops-schema stores into one (refactor candidate 4 from the Environment Warehouse design)",
   "createdAt": "2026-12-06T05:52:16Z",
-  "updatedAt": "2026-12-06T07:26:34Z",
+  "updatedAt": "2026-12-06T07:46:29Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -161,15 +161,78 @@
     },
     {
       "phaseId": "adops-store-snapshots",
-      "status": "awaiting-verification",
+      "status": "done",
       "attempts": 1,
       "compensationInvoked": false,
       "startedAt": "2026-12-06T07:11:50Z",
       "baseRef": "ce4f81adbf0be3029852c94574c096be54937d5c",
       "baseDirty": true,
-      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md scripts/soak/check_invariants.py scripts/soak/faults.sh src/adops/infrastructure/deploy_state_store.py src/adops/infrastructure/environment_warehouse.py src/adops/infrastructure/freshness_state_store.py src/adops/infrastructure/load_history_store.py src/adops/infrastructure/step_fingerprint_store.py src/adops/interface/run_command.py tests/e2e/test_server.py tests/unit/infrastructure/test_deploy_state_store.py tests/unit/infrastructure/test_freshness_state_store.py tests/unit/infrastructure/test_load_history_store.py tests/unit/infrastructure/test_step_fingerprint_store.py tests/unit/infrastructure/test_warehouse_schemas.py tests/unit/interface/conftest.py tests/unit/interface/test_rollback_command.py tests/unit/interface/test_run_command.py docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.status.last_good.json src/adops/infrastructure/adops_store.py src/adops/infrastructure/project_tree.py tests/unit/infrastructure/adops_store/ tests/unit/infrastructure/test_project_tree.py  | Changed this phase: src/adops/infrastructure/adops_store.py (WarehouseSnapshotStore + ReadOnlySnapshotStoreError + SNAPSHOT_TABLE/APPLIED_RECORDS_TABLE/SNAPSHOT_TABLES; json, dlt, DuckDbCredentials, warehouse_destination, duckdb_file imported at module level; own open path with layout.adops, read_only DuckDB credentials, no except clause; reuses _table_exists), schema_snapshot_store.py (deleted), environment_warehouse.py (import only; wiring unchanged), tests/unit/infrastructure/adops_store/test_adops_store_snapshots.py (git mv of test_schema_snapshot_store.py, 40 tests, patch strings repointed), test_environment_warehouse.py (import + 3 new Postgres Branch tests: snapshots on br_feature__adops only; fingerprints and freshness on adops), test_warehouse_schemas.py (STORE_WRITES snapshot -> adops_store), tests/connectors/conftest.py, test_accept_schema_command.py, test_dbt_transform.py, test_dlt_sync.py (imports), decisions.md (closing decision line). Pre-verify: unit 3639 passed 100%, ruff check + format clean, connectors collect-only ok, identifier guard ok, e2e test_server and duckdb 4 passed; parity 40 / 120 / sorted names identical. Old-module grep: only hit is the test name test_store_implements_the_deploy_state_store_port (kept verbatim for name parity; not a module reference). Not yet: commit, push, CI.",
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md scripts/soak/check_invariants.py scripts/soak/faults.sh src/adops/infrastructure/deploy_state_store.py src/adops/infrastructure/environment_warehouse.py src/adops/infrastructure/freshness_state_store.py src/adops/infrastructure/load_history_store.py src/adops/infrastructure/step_fingerprint_store.py src/adops/interface/run_command.py tests/e2e/test_server.py tests/unit/infrastructure/test_deploy_state_store.py tests/unit/infrastructure/test_freshness_state_store.py tests/unit/infrastructure/test_load_history_store.py tests/unit/infrastructure/test_step_fingerprint_store.py tests/unit/infrastructure/test_warehouse_schemas.py tests/unit/interface/conftest.py tests/unit/interface/test_rollback_command.py tests/unit/interface/test_run_command.py docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-36-merge-adops-stores-roadmap.status.last_good.json src/adops/infrastructure/adops_store.py src/adops/infrastructure/project_tree.py tests/unit/infrastructure/adops_store/ tests/unit/infrastructure/test_project_tree.py  | Changed this phase: src/adops/infrastructure/adops_store.py (WarehouseSnapshotStore + ReadOnlySnapshotStoreError + SNAPSHOT_TABLE/APPLIED_RECORDS_TABLE/SNAPSHOT_TABLES; json, dlt, DuckDbCredentials, warehouse_destination, duckdb_file imported at module level; own open path with layout.adops, read_only DuckDB credentials, no except clause; reuses _table_exists), schema_snapshot_store.py (deleted), environment_warehouse.py (import only; wiring unchanged), tests/unit/infrastructure/adops_store/test_adops_store_snapshots.py (git mv of test_schema_snapshot_store.py, 40 tests, patch strings repointed), test_environment_warehouse.py (import + 3 new Postgres Branch tests: snapshots on br_feature__adops only; fingerprints and freshness on adops), test_warehouse_schemas.py (STORE_WRITES snapshot -> adops_store), tests/connectors/conftest.py, test_accept_schema_command.py, test_dbt_transform.py, test_dlt_sync.py (imports), decisions.md (closing decision line). Pre-verify: unit 3639 passed 100%, ruff check + format clean, connectors collect-only ok, identifier guard ok, e2e test_server and duckdb 4 passed; parity 40 / 120 / sorted names identical. Old-module grep: only hit is the test name test_store_implements_the_deploy_state_store_port (kept verbatim for name parity; not a module reference). Not yet: commit, push, CI. | Committed 7f19107, pushed; CI 47622927216 green first run. Graded 9/9/10/9/10 by fresh helper. Compensation (git revert 7f19107; no data to undo) known, not needed.",
       "unplannedFiles": [
         "docs/roadmaps/agentic-dataops/decisions.md"
+      ],
+      "completedAt": "2026-12-06T07:46:29Z",
+      "gradeResult": {
+        "phaseId": "adops-store-snapshots",
+        "dimensionScores": [
+          {
+            "dimensionId": "snapshot-errors-pass-through",
+            "score": 9,
+            "pass": true,
+            "evidence": "No except clause or core error helper in WarehouseSnapshotStore; moved Busy / not-Busy / raw DatabaseException tests pass; accept_schema_command except WarehouseBusy branch tests pass. Not 10: no `type(e) is WarehouseBusy` test through the read opening."
+          },
+          {
+            "dimensionId": "read-only-opening-kept",
+            "score": 9,
+            "pass": true,
+            "evidence": "save raises ReadOnlySnapshotStoreError first with the exact message; missing-file load returns None and creates no file; connect recorded read_only=True; environment_warehouse keeps _TryLockSnapshots(read_only=True) typed from adops_store. Not 10: read-only save refusal test does not check the file system."
+          },
+          {
+            "dimensionId": "branch-layout-and-atomic-save",
+            "score": 10,
+            "pass": true,
+            "evidence": "layout.adops + branch_schemas; DELETE/INSERT/applied-record loop in one begin_transaction; STORE_WRITES pinned. 10: one real-Postgres Branch test per facade through the Environment Warehouse opening (snapshots only in br_feature__adops; fingerprints and freshness only in adops)."
+          },
+          {
+            "dimensionId": "no-old-store-module-survives",
+            "score": 9,
+            "pass": true,
+            "evidence": "Only grep hit is the test name test_store_implements_the_deploy_state_store_port (kept for name parity); only adops_store.py and run_log_store.py match *_store.py; import checks, module-level json/warehouse_destination and connector collect-only pass. Held at 9 for the literal grep hit."
+          },
+          {
+            "dimensionId": "horizon-test-parity",
+            "score": 10,
+            "pass": true,
+            "evidence": "40 snapshot tests; 120 across project_tree + adops_store; sorted names identical to the five files at ce4f81a. 10: names identical horizon-wide and the 3 Branch tests are additional (41 -> 44)."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": [
+        {
+          "name": "unit",
+          "pass": true
+        },
+        {
+          "name": "ruff",
+          "pass": true
+        },
+        {
+          "name": "connectors collect-only",
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "pass": true
+        },
+        {
+          "name": "e2e test_server and duckdb",
+          "pass": true
+        },
+        {
+          "name": "CI run 47622927216 (unit, 2 e2e, 3 connector jobs)",
+          "pass": true
+        }
       ]
     }
   ]

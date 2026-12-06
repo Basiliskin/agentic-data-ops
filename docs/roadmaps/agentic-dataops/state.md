@@ -73,3 +73,4 @@
 - 2026-12-05 | horizon 35 | planned | 6 phases (deploy planning, single-Environment run, Branch dispatch, Run Log+telemetry for CLI/MCP, Server onto shared entry, run --all+marker save+CI); gate passed (0 blockers, 1 major healed)
 - 2026-12-05 | horizon 35 | completed — 6/6 phases (run lifecycle + run --all in application/; interface thin adapters); unit gate 100%; pushed 4ff6032, CI 47563033621 green first run
 - 2026-12-06 | horizon 36 | planned | 4 phases (ProjectTree home, core+fingerprints+Deploy State, load history+freshness, snapshots+CI); gate passed (0 blockers, 1 major healed)
+- 2026-12-06 | horizon 36 | completed | 4 phases, 0 amendments, 0 overrides; five adops-schema stores merged into adops_store.py; pushed 7f19107, CI green
