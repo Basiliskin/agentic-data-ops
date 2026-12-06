@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.json",
   "roadmapTask": "Move the run lifecycle into application/ (refactor candidate 3 from the Environment Warehouse design): the run sequence in run_command.py — open the Environment Warehouse, dlt State Folder check, run_pipeline, Load Records, run log, settings marker — becomes one application use case shared by the CLI, Server and MCP, leaving interface as thin adapters. Merging the five adops-schema stores (candidate 4) stays out of scope.",
   "createdAt": "2026-12-05T17:09:38Z",
-  "updatedAt": "2026-12-05T19:51:39Z",
+  "updatedAt": "2026-12-05T20:03:00Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -272,9 +272,17 @@
     },
     {
       "phaseId": "move-run-all-and-prove-in-ci",
-      "status": "not-started",
-      "attempts": 0,
-      "compensationInvoked": false
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-05T19:52:51Z",
+      "baseRef": "86e4bba7f7b756a8c610ba962882325462308d66",
+      "baseDirty": true,
+      "notes": "Already dirty at start: phases 1-5 of horizon 35 (uncommitted): run_lifecycle.py, run_command.py, server.py, mcp_server.py, ports.py, tests/unit/**, roadmap docs. | Phase 6 changed: src/adops/application/run_all.py (new: run_all(source, files, run_one, report) -> bool; loads every Pipeline first, re-raises parse errors with the pipelines/<stem>.yaml: prefix, Pipeline Dependency order, cycle LOADS (skipping first_transform_index == 0) then BUILDS, stops at first failure), src/adops/application/run_lifecycle.py (save_settings_marker(source, open_warehouse, environment, lock_timeout), Opener.PERSON for_repair), src/adops/application/ports.py (ProjectSource.pipeline_stems), src/adops/interface/run_command.py (run --all via _run_every_pipeline -> run_all with RUN_ERRORS -> fail mapping; run_one split into _run_or_fail + _print_result; _warehouse_opener shared by run_context and marker save; deleted _pipelines_by_stem/_load_pipeline_file/_dbt_reads/_run_group and run_command.save_settings_marker), tests/unit/application/test_run_all.py (new, 9 tests incl. one exporter per run part via run_and_record), tests/unit/application/test_run_lifecycle_deploy.py (marker save test), tests/unit/application/run_lifecycle_fakes.py (FakeProjectSource.pipeline_stems), tests/unit/interface/test_run_command.py (5 ordering/cycle tests moved out; stderr text pinned for empty project, broken Pipeline file and marker-save failure; run_project_calls CLI fixture kept as the CLI wiring seam). Unit gate 3636 passed, 100% coverage; ruff clean. Committed 4ff6032 on main (all of horizon 35) and pushed; CI run 47563033621.",
+      "unplannedFiles": [
+        "tests/unit/application/run_lifecycle_fakes.py",
+        "tests/unit/application/test_run_lifecycle_deploy.py"
+      ]
     }
   ]
 }

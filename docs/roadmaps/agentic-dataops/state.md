@@ -71,3 +71,4 @@
 - 2026-12-05 | horizon 34 | planned | 6 phases (port+locks+records, Step pieces+Branch rules, run commands, accept/drop/rollback, Server+MCP, delete shims+copied fakes); gate passed (0 blockers, 1 major healed)
 - 2026-12-05 | horizon 34 | completed — 6/6 phases (Environment Warehouse port; old build_* shims and copied fakes gone), 1 amendment; unit gate 100%; uncommitted, CI e2e not yet run
 - 2026-12-05 | horizon 35 | planned | 6 phases (deploy planning, single-Environment run, Branch dispatch, Run Log+telemetry for CLI/MCP, Server onto shared entry, run --all+marker save+CI); gate passed (0 blockers, 1 major healed)
+- 2026-12-05 | horizon 35 | completed — 6/6 phases (run lifecycle + run --all in application/; interface thin adapters); unit gate 100%; pushed 4ff6032, CI 47563033621 green first run
