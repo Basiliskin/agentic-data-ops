@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.json",
   "roadmapTask": "Add a MongoDB Source per ADR-0017/0018 (Heavy reads), covered by the Connector Test Suite",
   "createdAt": "2026-12-06T12:00:28Z",
-  "updatedAt": "2026-12-06T14:04:40Z",
+  "updatedAt": "2026-12-06T14:31:13Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -376,9 +376,16 @@
     },
     {
       "phaseId": "connector-suite-mongodb",
-      "status": "not-started",
-      "attempts": 0,
-      "compensationInvoked": false
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-06T14:16:29Z",
+      "baseRef": "936a0bb989d145735da06e1f9539b5d3f26c5180",
+      "baseDirty": true,
+      "notes": "already dirty at start: README.md docs/adr/0017-mongodb-verified-source-flattened-through-dlt.md docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/horizons/horizon-35-evidence/ci-on-pushed-commit.md docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-35-run-lifecycle-use-case-roadmap.status.last_good.json docs/roadmaps/agentic-dataops/state.md pyproject.toml src/adops/application/accept_schema.py src/adops/application/connection_check.py src/adops/application/ports.py src/adops/application/run_pipeline.py src/adops/application/secrets.py src/adops/domain/checks.py src/adops/domain/environment.py src/adops/domain/loader.py src/adops/domain/pipeline.py src/adops/infrastructure/adops_store.py src/adops/infrastructure/connection_probe.py src/adops/infrastructure/dlt_sync.py src/adops/infrastructure/environment_warehouse.py src/adops/interface/validate_command.py tests/unit/application/fakes.py tests/unit/application/test_accept_schema.py tests/unit/application/test_connection_check.py tests/unit/application/test_run_pipeline.py tests/unit/application/test_secrets.py tests/unit/domain/test_branch_environment.py tests/unit/domain/test_checks.py tests/unit/domain/test_environment.py tests/unit/domain/test_loader.py tests/unit/domain/test_pipeline.py tests/unit/infrastructure/adops_store/test_adops_store_snapshots.py tests/unit/infrastructure/test_connection_probe.py tests/unit/infrastructure/test_dlt_sync.py tests/unit/infrastructure/test_environment_warehouse.py tests/unit/interface/test_validate_command.py uv.lock docs/roadmaps/agentic-dataops/archive/horizon-35-evidence/ docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-37-mongodb-source-roadmap.status.last_good.json docs/roadmaps/agentic-dataops/next-horizon-brief.md src/adops/application/document_step.py src/adops/domain/document_rules.py src/adops/domain/document_shape.py src/adops/infrastructure/mongo_feed.py src/adops/infrastructure/mongo_source.py tests/unit/application/test_document_step.py tests/unit/domain/test_document_rules.py tests/unit/domain/test_document_shape.py tests/unit/infrastructure/mongo_fakes.py tests/unit/infrastructure/test_mongo_feed.py tests/unit/infrastructure/test_mongo_source.py  || changed: tests/connectors/conftest.py, tests/connectors/dialects/mysql.py, tests/connectors/dialects/mssql.py, tests/connectors/dialects/mongodb.py (new), tests/connectors/dialects/sql.py (new, unplanned: shared SQL runner/settings for mysql+mssql), tests/connectors/test_sync.py, tests/connectors/test_checks_and_breaking_changes.py, tests/connectors/test_unreachable_and_test_connection.py, tests/connectors/test_mongodb_documents.py (new), .github/workflows/ci.yml, docs/roadmaps/agentic-dataops/discoveries.md || Dialect modules own seeding ops, PRIMARY_KEY, ORDERS spec, source_block/source_secrets and unreachable(); shared tests hold no raw SQL; SQL-only tests pinned with an indirect source_kind parametrize per function (mysql/mssql ids diffed identical to main); mongodb runs 4 shared tests + 13 document cases; unreachable test checks the sentinel over all logs and driver texts over non-pymongo records (pymongo logs host:port at DEBUG, never credentials); connector-mongo job (mongo:8, mongosh ping, 15 min, -k mongodb). Local: mongodb 17, mysql 11, mssql 11 passed; unit 3896 passed 100% cov; ruff ok; uv sync --locked ok; guard ok. User chose branch + draft PR: h37 committed cc7fa34 on h37-mongodb-source, PR #3; h35 closure leftovers left uncommitted.",
+      "unplannedFiles": [
+        "tests/connectors/dialects/sql.py"
+      ]
     }
   ]
 }
