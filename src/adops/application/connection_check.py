@@ -3,11 +3,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
 
-from adops.application.ports import ResolvedConnection, WarehouseBusy
+from adops.application.ports import ResolvedConnection, ResolvedSource, WarehouseBusy
 from adops.application.secrets import (
     MissingSecretError,
     resolve_connection,
     resolve_secret_references,
+    resolve_source,
 )
 from adops.domain.environment import (
     DuckDbConnection,
@@ -51,7 +52,7 @@ class ConnectionProbe(Protocol):
 
     def postgres(self, connection: ResolvedConnection) -> bool: ...
 
-    def source(self, connection: ResolvedConnection) -> bool: ...
+    def source(self, connection: ResolvedSource) -> bool: ...
 
     def duckdb(self, path: str) -> bool: ...
 
@@ -104,10 +105,10 @@ def _check_source(
     probe: ConnectionProbe,
 ) -> ConnectionResult:
     try:
-        secrets = resolve_secret_references(env_values, [connection.password_env])
+        secrets = resolve_secret_references(env_values, [connection.secret_reference])
     except MissingSecretError as missing:
         return ConnectionResult(ConnectionKind.SOURCE, name, False, str(missing))
-    ok = probe.source(resolve_connection(connection, secrets))
+    ok = probe.source(resolve_source(connection, secrets))
     return _result(ConnectionKind.SOURCE, name, ok, unreachable)
 
 

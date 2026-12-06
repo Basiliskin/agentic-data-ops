@@ -20,6 +20,14 @@ from adops.application.run_pipeline import StepFingerprinting
 from adops.domain.branch_environment import SchemaLayout
 from adops.domain.checks import LoadFacts, SourceFacts
 from adops.domain.deploy_rerun import DeployState
+from adops.domain.document_shape import (
+    ChildLoadFacts,
+    CollectionKind,
+    DocumentSettings,
+    DocumentTally,
+    Outline,
+    document_label,
+)
 from adops.domain.freshness import AlertedState
 from adops.domain.pipeline import Pipeline, SyncStep, SyncTable
 from adops.domain.reverse_sync import ReverseSyncStep
@@ -146,6 +154,43 @@ TABLE_TYPES = {
 TABLE_COLUMNS = {table: frozenset(types) for table, types in TABLE_TYPES.items()}
 
 
+MONGO_PIPELINE = """
+name: shop
+steps:
+  - name: orders
+    source: docs
+    tables:
+      - name: orders
+        mode: full_refresh
+        primary_key: _id
+        columns: {price: decimal}
+  - name: customers
+    source: shop
+    tables:
+      - {name: customers, mode: full_refresh, primary_key: id}
+"""
+MONGO_SETTINGS = SETTINGS.replace(
+    "    sources:\n",
+    "    sources:\n      docs: {type: mongodb, connection_string_env: DOCS_URI, database: shop}\n",
+    1,
+)
+MONGO_ENV = {**ENV, "DOCS_URI": "mongodb://adops:docs-secret@docs.example:27017/shop"}
+ORDER_DOC = {"_id": "objectid", "price": "decimal128", "items": [{"qty": "int64"}]}
+ITEM_KEYS = {"_adops_parent_id": "text", "_adops_position_1": "bigint"}
+
+
+def document_facts(*outlines: Outline, table: str = "orders") -> SourceFacts:
+    """Preflight facts of a collection holding these document outlines, `price` pinned."""
+    tally = DocumentTally(DocumentSettings(table=table, pins={"price": "numeric"}))
+    for index, outline in enumerate(outlines, start=1):
+        tally.add(outline, document_label("objectid", "65f0a1b2c3d4e5f601234567", index))
+    facts = tally.facts(CollectionKind.NORMAL)
+    main = facts.tables[table]
+    return SourceFacts(
+        True, frozenset(main.presence), main.column_types, facts.documents_read, facts
+    )
+
+
 def facts_with_types(column_types: Mapping[str, str]) -> SourceFacts:
     return SourceFacts(True, frozenset(column_types), column_types)
 
@@ -177,6 +222,7 @@ class RecordingSync:
     sources: list[ResolvedConnection] = field(default_factory=list)
     nullable: list[tuple[str, str, tuple[str, ...]]] = field(default_factory=list)
     notes: tuple[str, ...] = ()
+    child_load_facts: dict[str, ChildLoadFacts] = field(default_factory=dict)
 
     def preflight(self, step: SyncStep, source: ResolvedConnection) -> Mapping[str, SourceFacts]:
         self.calls.append(("preflight", step.name))
@@ -208,6 +254,7 @@ class RecordingSync:
             rows_loaded=rows_loaded if self.rows_loaded is None else self.rows_loaded,
             load_facts=facts,
             notes=self.notes,
+            child_load_facts=self.child_load_facts,
         )
 
     def make_columns_nullable(
@@ -246,6 +293,14 @@ class FakeSnapshotStore:
         if self.fail_load is not None:
             raise self.fail_load
         return self.shapes.get((pipeline, source, table))
+
+    def table_names(
+        self, warehouse: ResolvedWarehouse, pipeline: str, source: str
+    ) -> frozenset[str]:
+        self.warehouses.append(warehouse)
+        if self.fail_load is not None:
+            raise self.fail_load
+        return frozenset(t for p, s, t in self.shapes if (p, s) == (pipeline, source))
 
     def applied_record_ids(self, warehouse: ResolvedWarehouse) -> frozenset[str]:
         self.warehouses.append(warehouse)

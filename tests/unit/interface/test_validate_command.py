@@ -776,3 +776,91 @@ def test_validate_without_a_dockerfile_prints_no_pin_warning(project):
 
     assert result.exit_code == 0
     assert warning_lines(result) == []
+
+
+MONGO_SETTINGS = (
+    SETTINGS
+    + "      docs: {type: mongodb, connection_string_env: DOCS_MONGO, database: d}\n"
+    + "      legacy: {type: mysql, host: localhost, port: 3306, database: l, user: l,\n"
+    + "               password_env: LEGACY_PASSWORD}\n"
+)
+
+
+def mongo_table_yaml(name, primary_key="_id", settings=""):
+    return (
+        f"      - name: {name}\n        mode: full_refresh\n"
+        f"        primary_key: {primary_key}\n{settings}"
+    )
+
+
+@pytest.fixture
+def documents(project):
+    (project / "adops.yaml").write_text(MONGO_SETTINGS)
+    return project
+
+
+def test_a_type_pin_on_a_mysql_table_is_refused_as_mongodb_only(documents):
+    pins = "        columns: {price: numeric}\n"
+    write_pipeline(documents, "a", pipeline_yaml("a", table_yaml("orders", pins), "legacy"))
+
+    assert validate_command.validate_project(documents, None).problems == [
+        "pipelines/a.yaml: steps[0].tables[0].columns: only for mongodb Sources; "
+        "Source legacy is mysql (Environment dev)"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("primary_key", "problems"),
+    [
+        ("_id", []),
+        (
+            "id",
+            [
+                "pipelines/a.yaml: steps[0].tables[0].primary_key: must be _id for a mongodb "
+                "Source (Environment dev)"
+            ],
+        ),
+    ],
+)
+def test_a_mongodb_table_must_use_id_as_its_key(documents, primary_key, problems):
+    pins = "        columns: {price: decimal, orders__items.qty: bigint}\n"
+    table = mongo_table_yaml("orders", primary_key, pins)
+    write_pipeline(documents, "a", pipeline_yaml("a", table, "docs"))
+
+    assert validate_command.validate_project(documents, None).problems == problems
+
+
+def write_document_records(project, *tables):
+    write_pipeline(
+        project,
+        "a",
+        "name: a\nsteps:\n"
+        + "  - name: docs\n    source: docs\n    tables:\n"
+        + mongo_table_yaml("orders")
+        + "  - name: sql\n    source: legacy\n    tables:\n"
+        + table_yaml("invoices"),
+    )
+    for index, table in enumerate(tables):
+        write_record(project, f"r{index}", record_yaml(table=table))
+
+
+def test_a_record_for_a_child_table_of_a_mongodb_table_is_accepted(documents):
+    write_document_records(documents, "orders__items", "orders__items__options")
+
+    assert record_problems(documents) == []
+
+
+@pytest.mark.parametrize(
+    "table", ["invoices__lines", "customers__items", "orders_archive__x", "orders__"]
+)
+def test_a_record_for_a_child_of_a_sql_or_unsynced_table_is_unknown(documents, table):
+    write_document_records(documents, table)
+
+    assert record_problems(documents) == [f"pipelines/accepted/r0.yaml: {UNKNOWN_TABLE}"]
+
+
+def test_child_table_records_are_unknown_when_settings_do_not_load(documents):
+    write_document_records(documents, "orders__items")
+    (documents / "adops.yaml").write_text("environments: [\n")
+
+    assert record_problems(documents) == [f"pipelines/accepted/r0.yaml: {UNKNOWN_TABLE}"]

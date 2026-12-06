@@ -1,16 +1,24 @@
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from adops.application.ports import ResolvedWarehouse, SchemaSnapshotStore, Sync
+from adops.application.document_step import SnapshotScope, load_one_table, owning_table
+from adops.application.ports import (
+    ResolvedMongo,
+    ResolvedWarehouse,
+    SchemaSnapshotStore,
+    Sync,
+)
 from adops.application.run_pipeline import StepError, pick_environment, relax_dropped_columns
 from adops.application.secrets import (
-    resolve_connection,
     resolve_secret_references,
+    resolve_source,
     resolve_warehouse,
     secret_references,
 )
 from adops.domain.accepted_change_record import AcceptedChangeRecord, cover
+from adops.domain.checks import SourceFacts
+from adops.domain.environment import MongoDbConnection
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import ensure_sources_defined, load_pipeline, load_project_settings
 from adops.domain.pipeline import Pipeline, SyncStep
@@ -40,6 +48,7 @@ class FoundSchemaChanges:
     warehouse: ResolvedWarehouse
     had_previous_snapshot: bool
     changes: tuple[BreakingChange, ...]
+    relaxes_dropped: bool = True
 
 
 @dataclass(frozen=True)
@@ -79,22 +88,31 @@ def find_schema_changes(
     settings = load_project_settings(settings_text)
     environment = pick_environment(settings.environments, settings_environment_name)
     ensure_sources_defined(pipeline, environment)
-    step = _only_step_with(pipeline, table)
+    document_sources = {
+        name
+        for name, connection in environment.sources.items()
+        if isinstance(connection, MongoDbConnection)
+    }
+    step = _only_step_with(pipeline, table, document_sources)
+    [owner] = step.tables
 
     source_connection = environment.sources[step.source]
     secrets = resolve_secret_references(
         env, secret_references(environment.warehouse, [source_connection])
     )
-    facts = sync.preflight(step, resolve_connection(source_connection, secrets))[table]
+    source = resolve_source(source_connection, secrets)
+    facts = sync.preflight(step, source)[owner.name]
     if not facts.table_exists:
-        raise StepError(
-            f"Step {step.name}: {table} not found in Source {step.source}; nothing accepted"
-        )
+        raise _not_in_source(step, table)
 
-    shape = TableShape(facts.column_types)
     warehouse = resolve_warehouse(environment.warehouse, secrets)
-    previous = snapshot_store.load(warehouse, pipeline.name, step.source, table)
-    changes = () if previous is None else find_breaking_changes(previous, shape)
+    if isinstance(source, ResolvedMongo):
+        scope = SnapshotScope(snapshot_store, warehouse, pipeline.name, step.source)
+        shape, previous, changes = _document_table_changes(scope, step, facts, table)
+    else:
+        shape = TableShape(facts.column_types)
+        previous = snapshot_store.load(warehouse, pipeline.name, step.source, table)
+        changes = () if previous is None else find_breaking_changes(previous, shape)
     return FoundSchemaChanges(
         pipeline.name,
         environment_name or settings_environment_name,
@@ -105,15 +123,44 @@ def find_schema_changes(
         warehouse,
         previous is not None,
         changes,
+        relaxes_dropped=not isinstance(source, ResolvedMongo),
+    )
+
+
+def _document_table_changes(
+    scope: SnapshotScope, step: SyncStep, facts: SourceFacts, table: str
+) -> tuple[TableShape, TableShape | None, tuple[BreakingChange, ...]]:
+    """The shape to accept for a main or Child table, judged by the document rules."""
+    [owner] = step.tables
+    if facts.document is None:
+        raise StepError(f"Step {step.name}: no document facts reported for {owner.name}")
+    document = load_one_table(scope, owner, facts.document, table)
+    previous = document.previous.get(table)
+    if previous is None and table not in facts.document.tables:
+        raise _not_in_source(step, table)
+    changes = document.verdict.changes.get(table, ())
+    return document.shape_after(table, changes), previous, changes
+
+
+def _not_in_source(step: SyncStep, table: str) -> StepError:
+    return StepError(
+        f"Step {step.name}: {table} not found in Source {step.source}; nothing accepted"
     )
 
 
 def apply_schema_acceptance(
     found: FoundSchemaChanges, sync: Sync, snapshot_store: SchemaSnapshotStore
 ) -> AcceptedSchema:
-    """Relax dropped columns' NOT NULL and save the found shape as the new snapshot."""
-    dropped = relax_dropped_columns(
-        sync, found.step, found.step.tables[0], found.warehouse, found.changes
+    """Relax dropped columns' NOT NULL and save the found shape as the new snapshot.
+
+    Document tables skip the relaxing: their columns are never loaded NOT NULL.
+    """
+    dropped = (
+        relax_dropped_columns(
+            sync, found.step, found.step.tables[0], found.warehouse, found.changes
+        )
+        if found.relaxes_dropped
+        else ()
     )
     snapshot_store.save(found.warehouse, found.pipeline, found.source, found.table, found.shape)
     return AcceptedSchema(
@@ -177,16 +224,26 @@ def plan_accepted_record(
     return NewRecord(AcceptedChangeRecord(record_id, pipeline_name, table, changes))
 
 
-def _only_step_with(pipeline: Pipeline, table: str) -> SyncStep:
-    steps = [
-        step
+def _only_step_with(pipeline: Pipeline, table: str, document_sources: Collection[str]) -> SyncStep:
+    """The one Step copying `table`, keeping only that table, or the main table it is a Child of."""
+    owners = [
+        (step, owner)
         for step in pipeline.steps
-        if isinstance(step, SyncStep) and any(t.name == table for t in step.tables)
+        if isinstance(step, SyncStep)
+        for owner in [_owner(step, table, step.source in document_sources)]
+        if owner is not None
     ]
-    if not steps:
+    if not owners:
         raise PipelineValidationError([f"{table}: no Step in Pipeline {pipeline.name} copies it"])
-    if len(steps) > 1:
-        names = ", ".join(step.name for step in steps)
+    if len(owners) > 1:
+        names = ", ".join(step.name for step, _owner_name in owners)
         raise PipelineValidationError([f"{table}: copied by more than one Step ({names})"])
-    [step] = steps
-    return step.model_copy(update={"tables": [t for t in step.tables if t.name == table]})
+    [(step, owner)] = owners
+    return step.model_copy(update={"tables": [t for t in step.tables if t.name == owner]})
+
+
+def _owner(step: SyncStep, table: str, has_child_tables: bool) -> str | None:
+    names = [t.name for t in step.tables]
+    if has_child_tables:
+        return owning_table(names, table)
+    return table if table in names else None

@@ -20,6 +20,20 @@ REQUIRED_ENVIRONMENTS = ("dev",)
 DEFAULT_TIMEZONE = "UTC"
 
 
+def _reject_literal_secret(data: Any, key: str, what: str) -> Any:
+    if isinstance(data, dict) and key in data:
+        raise RuleViolation(
+            [
+                (
+                    (key,),
+                    f"literal {what} are not allowed; set {key}_env to the name "
+                    "of the environment variable that holds it",
+                )
+            ]
+        )
+    return data
+
+
 class _SqlConnection(BaseModel):
     """Where a SQL database lives; the password is only a Secret Reference."""
 
@@ -34,17 +48,11 @@ class _SqlConnection(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _reject_literal_password(cls, data: Any) -> Any:
-        if isinstance(data, dict) and "password" in data:
-            raise RuleViolation(
-                [
-                    (
-                        ("password",),
-                        "literal passwords are not allowed; set password_env to the name "
-                        "of the environment variable that holds it",
-                    )
-                ]
-            )
-        return data
+        return _reject_literal_secret(data, "password", "passwords")
+
+    @property
+    def secret_reference(self) -> SecretReference:
+        return self.password_env
 
 
 class PostgresConnection(_SqlConnection):
@@ -63,6 +71,28 @@ class MsSqlConnection(_SqlConnection):
     """A SQL Server Source."""
 
     type: Literal["mssql"]
+
+
+class MongoDbConnection(BaseModel):
+    """A MongoDB Source; the whole connection string is only a Secret Reference."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    type: Literal["mongodb"]
+    connection_string_env: SecretReference
+    database: str = Field(min_length=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_literal_connection_string(cls, data: Any) -> Any:
+        return _reject_literal_secret(data, "connection_string", "connection strings")
+
+    @property
+    def secret_reference(self) -> SecretReference:
+        return self.connection_string_env
+
+
+type SqlConnection = PostgresConnection | MySqlConnection | MsSqlConnection
 
 
 class DuckDbConnection(BaseModel):
@@ -91,12 +121,13 @@ WarehouseConnection = Annotated[
     ),
 ]
 
-SOURCE_TYPES = ("postgres", "mysql", "mssql")
+SOURCE_TYPES = ("postgres", "mysql", "mssql", "mongodb")
 
 SourceConnection = Annotated[
     Annotated[PostgresConnection, Tag("postgres")]
     | Annotated[MySqlConnection, Tag("mysql")]
-    | Annotated[MsSqlConnection, Tag("mssql")],
+    | Annotated[MsSqlConnection, Tag("mssql")]
+    | Annotated[MongoDbConnection, Tag("mongodb")],
     Discriminator(
         _connection_type,
         custom_error_type="source_type",

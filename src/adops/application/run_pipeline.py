@@ -6,10 +6,17 @@ from enum import StrEnum
 from typing import assert_never
 from uuid import uuid4
 
+from adops.application.document_step import (
+    DocumentTables,
+    SnapshotScope,
+    load_document_tables,
+    records_for,
+)
 from adops.application.ports import (
     LOADED,
     MASK,
     Clock,
+    CollectionKindRefused,
     DeployStateStore,
     LoadBaselineReader,
     LoadHistory,
@@ -17,6 +24,8 @@ from adops.application.ports import (
     Orchestrator,
     ProjectFiles,
     ResolvedConnection,
+    ResolvedMongo,
+    ResolvedSource,
     ResolvedWarehouse,
     ReverseSync,
     ReverseSyncPreview,
@@ -42,6 +51,7 @@ from adops.application.ports import (
 from adops.application.secrets import (
     resolve_connection,
     resolve_secret_references,
+    resolve_source,
     resolve_warehouse,
     secret_references,
 )
@@ -144,6 +154,22 @@ class SourceUnreachableError(StepError):
     def __init__(self, pipeline: str, step: str, table: str) -> None:
         self.table = table
         super().__init__(f"Pipeline {pipeline}, Step {step}, table {table}: Source is unreachable")
+
+
+class CollectionKindRefusedError(StepError):
+    """A MongoDB collection kind adops never reads; not retried, the Pipeline must change."""
+
+    def __init__(self, pipeline: str, step: str, table: str, reason: str) -> None:
+        self.table = table
+        super().__init__(f"Pipeline {pipeline}, Step {step}, table {table}: {reason}")
+
+
+class DocumentShapeError(StepError):
+    """Documents that cannot load as the Pipeline describes them; only a Pipeline edit helps."""
+
+    def __init__(self, step: str, problems: Sequence[str]) -> None:
+        self.problems = tuple(problems)
+        super().__init__(f"Step {step}: " + "; ".join(self.problems))
 
 
 class WarehouseUnreachableError(StepError):
@@ -320,7 +346,7 @@ class AcceptedChanges:
 @dataclass(frozen=True)
 class PlannedStep:
     step: SyncStep
-    source: ResolvedConnection
+    source: ResolvedSource
     warehouse: ResolvedWarehouse
     pipeline: str
     snapshot_store: SchemaSnapshotStore
@@ -341,12 +367,20 @@ class PlannedStep:
             checks += evaluate_preflight_checks(table, source_facts.get(table.name, NOT_IN_SOURCE))
         _raise_if_only_empty_tables(self.pipeline, self.name, checks)
         _raise_if_failed(self.name, checks, {})
-        shapes = {
-            table.name: TableShape(source_facts[table.name].column_types)
-            for table in self.step.tables
-        }
-        accepted = self._accept_breaking(shapes)
-        self._relax_dropped(sync, accepted)
+        documents = self._document_tables(source_facts)
+        if documents is None:
+            shapes = {
+                table.name: TableShape(source_facts[table.name].column_types)
+                for table in self.step.tables
+            }
+            accepted = self._accept_breaking(self._sql_changes(shapes))
+            self._relax_dropped(sync, accepted)
+        else:
+            verdict = documents.verdict()
+            if verdict.problems:
+                raise DocumentShapeError(self.name, verdict.problems)
+            accepted = self._accept_breaking(verdict.changes)
+            shapes = documents.shapes_after({t: found.changes for t, found in accepted.items()})
 
         result = self._guard(lambda: sync.sync(self.step, self.source, self.warehouse))
         now = self.clock.now()
@@ -356,6 +390,13 @@ class PlannedStep:
                 raise SyncFailedError(f"Step {self.name}: no load facts reported for {table.name}")
             checks += evaluate_load_checks(table, load_facts)
             checks += evaluate_declared_checks(table, load_facts, now)
+        if documents is not None:
+            unreported = documents.unreported_children(result.child_load_facts)
+            if unreported:
+                raise SyncFailedError(
+                    f"Step {self.name}: no load facts reported for {unreported[0]}"
+                )
+            checks += documents.child_checks(result.child_load_facts)
         checks += self._volume_checks(result.rows_loaded)
         _raise_if_failed(self.name, checks, result.rows_loaded)
         self._save_shapes(shapes, accepted)
@@ -400,10 +441,24 @@ class PlannedStep:
             )
         return evaluate_volume_check(table, rows_loaded, baseline)
 
-    def _accept_breaking(self, shapes: Mapping[str, TableShape]) -> dict[str, AcceptedChanges]:
-        """The changes records accept, per table; raises if any change is still breaking."""
-        breaking: dict[str, tuple[BreakingChange, ...]] = {}
-        accepted: dict[str, AcceptedChanges] = {}
+    def _document_tables(self, source_facts: Mapping[str, SourceFacts]) -> DocumentTables | None:
+        if not isinstance(self.source, ResolvedMongo):
+            return None
+        facts = {name: found.document for name, found in source_facts.items()}
+        for table in self.step.tables:
+            if facts[table.name] is None:
+                raise SyncFailedError(
+                    f"Step {self.name}: no document facts reported for {table.name}"
+                )
+        scope = SnapshotScope(self.snapshot_store, self.warehouse, self.pipeline, self.step.source)
+        return self._guard(
+            lambda: load_document_tables(scope, self.step.tables, facts), SNAPSHOT_STORE
+        )
+
+    def _sql_changes(
+        self, shapes: Mapping[str, TableShape]
+    ) -> dict[str, tuple[BreakingChange, ...]]:
+        found = {}
         for table, current in shapes.items():
             previous = self._guard(
                 lambda table=table: self.snapshot_store.load(
@@ -411,9 +466,17 @@ class PlannedStep:
                 ),
                 SNAPSHOT_STORE,
             )
-            if previous is None:
-                continue
-            changes = find_breaking_changes(previous, current)
+            if previous is not None:
+                found[table] = find_breaking_changes(previous, current)
+        return found
+
+    def _accept_breaking(
+        self, found: Mapping[str, tuple[BreakingChange, ...]]
+    ) -> dict[str, AcceptedChanges]:
+        """The changes records accept, per table; raises if any change is still breaking."""
+        breaking: dict[str, tuple[BreakingChange, ...]] = {}
+        accepted: dict[str, AcceptedChanges] = {}
+        for table, changes in found.items():
             if not changes:
                 continue
             coverage = self._cover(table, changes)
@@ -471,6 +534,10 @@ class PlannedStep:
             return call()
         except SourceUnreachable as marker:
             failure: StepError = SourceUnreachableError(self.pipeline, self.name, marker.table)
+        except CollectionKindRefused as refused:
+            failure = CollectionKindRefusedError(
+                self.pipeline, self.name, refused.table, refused.reason
+            )
         except WarehouseUnreachable:
             failure = WarehouseUnreachableError(self.pipeline, self.name)
         except StepError as error:
@@ -607,10 +674,13 @@ def _preview(diff: Diff, written: bool) -> ReverseSyncPreview:
     )
 
 
-def _redact(text: str, connections: Iterable[ResolvedWarehouse]) -> str:
+def _redact(text: str, connections: Iterable[ResolvedWarehouse | ResolvedSource]) -> str:
     for connection in connections:
         if isinstance(connection, ResolvedConnection):
             text = text.replace(connection.password, MASK)
+        elif isinstance(connection, ResolvedMongo):
+            for value in connection.secret_values():
+                text = text.replace(value, MASK)
     return URL_PATTERN.sub(MASK, text)
 
 
@@ -1017,8 +1087,13 @@ def _build_plan(
     steps: list[StepTask] = []
     for index, step in enumerate(running, start=first):
         if isinstance(step, SyncStep):
-            source = resolve_connection(environment.sources[step.source], secrets)
+            source = resolve_source(environment.sources[step.source], secrets)
             tables = {table.name for table in step.tables}
+            owned = (
+                records_for(tables, records)
+                if isinstance(source, ResolvedMongo)
+                else tuple(record for record in records if record.table in tables)
+            )
             steps.append(
                 PlannedStep(
                     step,
@@ -1028,7 +1103,7 @@ def _build_plan(
                     snapshot_store,
                     clock,
                     environment_name,
-                    tuple(record for record in records if record.table in tables),
+                    owned,
                     baseline,
                     backfill,
                 )

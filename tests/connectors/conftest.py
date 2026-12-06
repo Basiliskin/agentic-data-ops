@@ -9,25 +9,32 @@ from uuid import uuid4
 
 import duckdb
 import pytest
-import sqlalchemy as sa
 import yaml
-from dialects import mssql, mysql
+from dialects import mongodb, mssql, mysql
 
-from adops.application.ports import ResolvedConnection, ResolvedDuckDb, RunResult
+from adops.application.ports import ResolvedDuckDb, ResolvedSource, RunResult
 from adops.application.run_pipeline import PlannedStep, run_pipeline
 from adops.domain.environment import Environment
 from adops.domain.loader import load_project_settings
 from adops.domain.pipeline import SyncStep
 from adops.infrastructure.adops_store import WarehouseSnapshotStore
-from adops.infrastructure.dlt_sync import DltSync, source_engine
+from adops.infrastructure.dlt_sync import DltSync
 
 PIPELINE = "shop"
 SOURCE = "shop"
-PASSWORD_ENV = "SHOP_PASSWORD"
 
-DIALECTS: dict[str, ModuleType] = {"mysql": mysql, "mssql": mssql}
-DSN_VARIABLES = {"mysql": "ADOPS_TEST_MYSQL_DSN", "mssql": "ADOPS_TEST_MSSQL_DSN"}
+DIALECTS: dict[str, ModuleType] = {"mongodb": mongodb, "mysql": mysql, "mssql": mssql}
+SQL_DIALECTS = ["mssql", "mysql"]
+DSN_VARIABLES = {
+    "mongodb": "ADOPS_TEST_MONGO_DSN",
+    "mysql": "ADOPS_TEST_MYSQL_DSN",
+    "mssql": "ADOPS_TEST_MSSQL_DSN",
+}
 LOCAL_HINTS = {
+    "mongodb": (
+        "`docker run --rm -d -p 57017:27017 mongo:8` and set "
+        "ADOPS_TEST_MONGO_DSN=mongodb://localhost:57017"
+    ),
     "mysql": (
         "`docker run --rm -d -p 53306:3306 -e MYSQL_ROOT_PASSWORD=adops mysql:8.4` and set "
         "ADOPS_TEST_MYSQL_DSN=mysql://root:adops@localhost:53306/mysql"
@@ -48,50 +55,25 @@ def source_kind(request: pytest.FixtureRequest) -> str:
     return kind
 
 
-def _admin_connection(kind: str) -> ResolvedConnection:
-    url = sa.make_url(os.environ[DSN_VARIABLES[kind]])
-    return ResolvedConnection(
-        host=url.host or "localhost",
-        port=url.port or DIALECTS[kind].DEFAULT_PORT,
-        database=url.database or "",
-        user=url.username or "",
-        password=url.password or "",
-        kind=kind,
-    )
-
-
-def _execute(connection: ResolvedConnection, statements: list[str]) -> None:
-    engine = source_engine(connection.kind, connection)
-    try:
-        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as session:
-            for statement in statements:
-                session.exec_driver_sql(statement)
-    finally:
-        engine.dispose()
-
-
 @dataclass(frozen=True)
 class SourceDatabase:
-    """A fresh database of the Source kind; its tables live in the default schema."""
+    """A fresh database of the Source kind; its dialect module seeds and changes it."""
 
     kind: str
-    connection: ResolvedConnection
+    connection: ResolvedSource
     dialect: ModuleType
-
-    def execute(self, statements: list[str]) -> None:
-        _execute(self.connection, statements)
 
 
 @pytest.fixture
 def source(source_kind: str) -> Iterator[SourceDatabase]:
-    admin = _admin_connection(source_kind)
     dialect = DIALECTS[source_kind]
+    admin = dialect.admin_connection(os.environ[DSN_VARIABLES[source_kind]])
     database = f"adops_{uuid4().hex[:12]}"
-    _execute(admin, dialect.create_database(database))
+    dialect.create_database(admin, database)
     try:
         yield SourceDatabase(source_kind, replace(admin, database=database), dialect)
     finally:
-        _execute(admin, dialect.drop_database(database))
+        dialect.drop_database(admin, database)
 
 
 class FixedClock:
@@ -104,26 +86,23 @@ class ConnectorProject:
     """A Project folder with a DuckDB Warehouse and one Source named shop, run in process."""
 
     directory: Path
-    source: ResolvedConnection
+    source: ResolvedSource
 
     @property
     def warehouse(self) -> ResolvedDuckDb:
         return ResolvedDuckDb("warehouse.duckdb")
 
     @property
+    def dialect(self) -> ModuleType:
+        return DIALECTS[self.source.kind]
+
+    @property
     def env(self) -> Mapping[str, str]:
-        return {PASSWORD_ENV: self.source.password}
+        return self.dialect.source_secrets(self.source)
 
     @property
     def settings_text(self) -> str:
-        source = {
-            "type": self.source.kind,
-            "host": self.source.host,
-            "port": self.source.port,
-            "database": self.source.database,
-            "user": self.source.user,
-            "password_env": PASSWORD_ENV,
-        }
+        source = self.dialect.source_block(self.source)
         return yaml.safe_dump(
             {
                 "environments": {
@@ -157,7 +136,7 @@ class ConnectorProject:
             FixedClock(),
         )
 
-    def planned(self, step: dict[str, Any], source: ResolvedConnection) -> PlannedStep:
+    def planned(self, step: dict[str, Any], source: ResolvedSource) -> PlannedStep:
         return PlannedStep(
             SyncStep.model_validate(step),
             source,
@@ -177,5 +156,5 @@ class ConnectorProject:
 
 @pytest.fixture
 def project(tmp_path: Path, source: SourceDatabase) -> ConnectorProject:
-    source.execute(source.dialect.create_tables())
+    source.dialect.create_tables(source.connection)
     return ConnectorProject(tmp_path, source.connection)

@@ -4,12 +4,14 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 
 from adops.domain.checks import (
+    CHECKS_BY_MODE,
     CheckName,
     CheckResult,
     CheckStatus,
     LoadFacts,
     ReverseSyncFacts,
     SourceFacts,
+    SyncMode,
     evaluate_declared_checks,
     evaluate_load_checks,
     evaluate_preflight_checks,
@@ -731,3 +733,37 @@ def test_load_checks_never_include_volume_anomaly(table):
 
     assert "volume_anomaly" not in checks
     assert CheckName.VOLUME_ANOMALY in table.applicable_checks()
+
+
+def test_sql_tables_keep_their_checks_and_never_get_the_child_table_check():
+    assert CHECKS_BY_MODE == {
+        SyncMode.FULL_REFRESH: (
+            CheckName.SOURCE_TABLES_EXIST,
+            CheckName.SOURCE_NOT_EMPTY,
+            CheckName.PRIMARY_KEY_UNIQUE,
+            CheckName.PRIMARY_KEY_NOT_NULL,
+            CheckName.ROW_COUNT_MATCHES,
+            CheckName.VOLUME_ANOMALY,
+        ),
+        SyncMode.INCREMENTAL: (
+            CheckName.SOURCE_TABLES_EXIST,
+            CheckName.SOURCE_NOT_EMPTY,
+            CheckName.PRIMARY_KEY_UNIQUE,
+            CheckName.PRIMARY_KEY_NOT_NULL,
+            CheckName.NO_ROW_LOSS,
+            CheckName.CURSOR_NOT_BACKWARDS,
+            CheckName.VOLUME_ANOMALY,
+        ),
+    }
+    assert CheckName.ROWS_MATCH_LIST_ITEMS not in FULL.applicable_checks()
+    assert CheckName.ROWS_MATCH_LIST_ITEMS not in INCREMENTAL.applicable_checks()
+
+
+def test_source_facts_without_document_facts_are_unchanged():
+    facts = SourceFacts(True, frozenset({"id"}), {"id": "integer"}, 3)
+
+    assert facts.document is None
+    assert [r.status for r in evaluate_preflight_checks(FULL, facts)] == [
+        CheckStatus.PASS,
+        CheckStatus.PASS,
+    ]

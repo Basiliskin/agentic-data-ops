@@ -164,3 +164,28 @@ jobs:
         run: uv run pytest tests/connectors -k mssql
         env:
           ADOPS_TEST_MSSQL_DSN: mssql://sa:Adops-Ci-Pass1@127.0.0.1:1433/master
+
+  connector-mongo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      mongo:
+        image: mongo:8
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping: 1}).ok'"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.32"
+      - name: Install from lockfile
+        run: uv sync --locked
+      - name: Connector Test Suite on MongoDB 8
+        run: uv run pytest tests/connectors -k mongodb
+        env:
+          ADOPS_TEST_MONGO_DSN: mongodb://127.0.0.1:27017

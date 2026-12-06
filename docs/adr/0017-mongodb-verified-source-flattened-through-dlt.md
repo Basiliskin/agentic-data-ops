@@ -18,7 +18,7 @@ The spec promises "selected NoSQL sources". We add exactly one, MongoDB, and onl
 
 **Keys and records:** a main table's key is always `_id`; a business key gets a declared Check instead. An Accepted-change record for a Child table names it like any table (`orders__items: qty retyped (bigint -> text)`).
 
-**Collection kinds:** views and time-series collections may be synced by Full Refresh only; capped collections are refused by `adops validate`, because their oldest documents disappear on their own.
+**Collection kinds:** views and time-series collections may be synced by Full Refresh only; capped collections are refused, because their oldest documents disappear on their own. Both rules are enforced when the Sync starts, from the collection's `listCollections` entry and before any document is read, not by `adops validate`, which stays offline and never connects to a Source. (Amended in horizon 37.)
 
 **Heavy reads:** large Mongo reads follow ADR-0018: a size-bound `heavy:` approval in Git, batch-by-batch writes into a hidden copy, one heavy read per Server, and a spread slice on Branches. For Mongo, size comes from the collection statistics, and an Incremental run's size from `countDocuments` on the cursor filter through its index. Load on the live Mongo is controlled through the connection string's `readPreference=secondaryPreferred`, which the Assistant suggests when it sees a replica set. adops adds no setting of its own.
 
@@ -26,7 +26,7 @@ The spec promises "selected NoSQL sources". We add exactly one, MongoDB, and onl
 
 Messages from Checks and Breaking Changes (run logs, alerts, the Assistant) name a document by its `_id` only when it is an ObjectId; any other `_id` could be an email or phone number, so they say "document #N in this run" instead. They never show field values.
 
-**Packaging and versions:** `pymongo` ships as the optional extra `adops[mongo]`. MongoDB 8 is the version CI verifies, with no promise for older ones. Fields inside Child tables are pinned by table name (`columns: {orders__items.qty: bigint}`).
+**Packaging and versions:** `pymongo` is an always-installed dependency of `adops`, like the SQL drivers; there is no `adops[mongo]` extra, and the Server image needs no change (amended in horizon 37, following the SQL Sources). MongoDB 8 is the version CI verifies, with no promise for older ones. Fields inside Child tables are pinned by table name (`columns: {orders__items.qty: bigint}`).
 
 **Deletes:** without CDC, an Incremental Sync never sees a deleted document (as with Postgres); a Full Refresh is the way to catch deletes. Writing into Mongo (Reverse Sync) stays out of scope.
 

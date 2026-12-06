@@ -6,6 +6,7 @@ from typing import Annotated
 import typer
 
 from adops.domain.accepted_change_record import AcceptedChangeRecord, load_accepted_record
+from adops.domain.document_shape import is_child_table
 from adops.domain.environment import ProjectSettings
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import (
@@ -14,7 +15,7 @@ from adops.domain.loader import (
     load_pipeline,
     load_project_settings,
 )
-from adops.domain.pipeline import Pipeline, SyncStep
+from adops.domain.pipeline import MONGODB_SOURCE_TYPE, Pipeline, SyncStep
 from adops.domain.pipeline_dependency import synced_tables
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.transform import TransformStep
@@ -83,7 +84,9 @@ def validate_project(project: Path, pipeline: str | None) -> Report:
             report.schedules.append(_schedule_line(loaded, settings.timezone))
         _check_dbt_projects(project, relative, loaded, report)
         report.skipped.extend(_skipped_checks(loaded))
-    _check_records(project, pipelines, _cross_checked(pipeline, unloadable), report)
+    _check_records(
+        project, pipelines, _mongodb_sources(settings), _cross_checked(pipeline, unloadable), report
+    )
     return report
 
 
@@ -103,6 +106,7 @@ def _check_shared_tables(
 def _check_records(
     project: Path,
     pipelines: dict[str, Pipeline],
+    mongodb_sources: frozenset[str],
     cross_checked: Callable[[str], bool],
     report: Report,
 ) -> None:
@@ -121,8 +125,21 @@ def _check_records(
         if record is not None and cross_checked(record.pipeline):
             report.problems.extend(
                 f"{relative}: {problem}"
-                for problem in _record_problems(record, pipelines.get(record.pipeline))
+                for problem in _record_problems(
+                    record, pipelines.get(record.pipeline), mongodb_sources
+                )
             )
+
+
+def _mongodb_sources(settings: ProjectSettings | None) -> frozenset[str]:
+    if settings is None:
+        return frozenset()
+    return frozenset(
+        name
+        for environment in settings.environments.values()
+        for name, source in environment.sources.items()
+        if source.type == MONGODB_SOURCE_TYPE
+    )
 
 
 def _cross_checked(pipeline: str | None, unloadable: set[str]) -> Callable[[str], bool]:
@@ -134,13 +151,19 @@ def _record_loader(record_id: str) -> Callable[[str], AcceptedChangeRecord]:
     return lambda text: load_accepted_record(record_id, text)
 
 
-def _record_problems(record: AcceptedChangeRecord, pipeline: Pipeline | None) -> list[str]:
+def _record_problems(
+    record: AcceptedChangeRecord, pipeline: Pipeline | None, mongodb_sources: frozenset[str]
+) -> list[str]:
     if pipeline is None:
         return ["pipeline: no Pipeline with this name"]
-    synced = {
-        table.name for step in pipeline.steps if isinstance(step, SyncStep) for table in step.tables
+    sync_steps = [step for step in pipeline.steps if isinstance(step, SyncStep)]
+    synced = {table.name for step in sync_steps for table in step.tables}
+    documents = {
+        table.name for step in sync_steps if step.source in mongodb_sources for table in step.tables
     }
-    if record.table not in synced:
+    if record.table not in synced and not any(
+        is_child_table(record.table, table) for table in documents
+    ):
         return ["table: no Sync Step of this Pipeline loads a table with this name"]
     return []
 

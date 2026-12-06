@@ -181,6 +181,8 @@ def test_unknown_check_name_is_rejected_listing_the_allowed_names_without_echoin
         ("incremental", "row_count_matches"),
         ("full_refresh", "no_row_loss"),
         ("full_refresh", "cursor_not_backwards"),
+        ("full_refresh", "rows_match_list_items"),
+        ("incremental", "rows_match_list_items"),
     ],
 )
 def test_skipping_a_check_that_does_not_apply_to_the_mode_is_rejected(mode, check):
@@ -240,6 +242,10 @@ def test_listing_volume_anomaly_changes_no_sync_step_fingerprint():
         "checks",
         "skip_checks",
         "stale_after",
+        "columns",
+        "rename",
+        "max_depth",
+        "child_keys",
     }
     assert step_fingerprint(canonical_step_json(step), {}) == (
         "3ce9727214fefb8b90922223d5b63da547caf5a864cb9a7a700a665876e40ff6"
@@ -611,3 +617,110 @@ def test_a_freshness_check_and_a_stale_limit_live_side_by_side():
 
     assert table.declared_check_names() == ("freshness(updated_at)",)
     assert table.stale_limit == timedelta(hours=6)
+
+
+def orders_table(**settings: object) -> SyncTable:
+    return SyncTable(name="orders", mode="full_refresh", primary_key="_id", **settings)
+
+
+def table_problems(settings: str) -> tuple[str, ...]:
+    return problems_of(
+        pipeline_with_tables(
+            "      - name: orders\n        mode: full_refresh\n        primary_key: _id\n"
+            + settings
+        )
+    )
+
+
+def test_pin_types_are_stored_in_their_warehouse_spelling():
+    table = orders_table(
+        columns={
+            "price": "decimal",
+            "paid": "bool",
+            "at": "timestamp",
+            "seen": "Timestamp Without Time Zone",
+            "orders__items.qty": "bigint",
+        }
+    )
+
+    assert table.columns == {
+        "price": "numeric",
+        "paid": "boolean",
+        "at": "timestamp",
+        "seen": "timestamp",
+        "orders__items.qty": "bigint",
+    }
+
+
+@pytest.mark.parametrize("pinned", ["varchar(20)", "timestamptz", "integer", "numeric(10, 2)"])
+def test_a_pin_type_outside_the_document_types_is_refused(pinned):
+    assert table_problems(f"        columns: {{price: '{pinned}'}}\n") == (
+        "steps[0].tables[0].columns.price: must be one of: "
+        "bigint, boolean, double precision, json, numeric, text, timestamp",
+    )
+
+
+@pytest.mark.parametrize(
+    ("pin", "problem"),
+    [
+        ("customers__items.qty", "must name a Child table of this table, such as orders__items"),
+        ("orders.items.qty", "must name a Child table of this table, such as orders__items"),
+        ("orders_archive__x.qty", "must name a Child table of this table, such as orders__items"),
+        ("orders__items.qty.n", "must look like <Child table>.<column>"),
+        ("orders__items.", "must look like <Child table>.<column>"),
+    ],
+)
+def test_a_dotted_pin_must_name_a_column_of_a_child_table(pin, problem):
+    assert table_problems(f"        columns: {{'{pin}': bigint}}\n") == (
+        f"steps[0].tables[0].columns.{pin}: {problem}",
+    )
+
+
+def test_child_keys_must_name_a_child_table_and_not_repeat_a_field():
+    problems = table_problems(
+        "        child_keys: {orders__items: [_id, sku, _id], customers__x: [id]}\n"
+    )
+
+    assert problems == (
+        "steps[0].tables[0].child_keys.orders__items[2]: repeats an earlier key field",
+        "steps[0].tables[0].child_keys.customers__x: "
+        "must name a Child table of this table, such as orders__items",
+    )
+
+
+@pytest.mark.parametrize(
+    ("settings", "problem"),
+    [
+        ("        max_depth: -1\n", "steps[0].tables[0].max_depth: "),
+        (
+            "        child_keys: {orders__items: []}\n",
+            "steps[0].tables[0].child_keys.orders__items:",
+        ),
+        ("        rename: {userName: ''}\n", "steps[0].tables[0].rename.userName: "),
+        ("        flatten: true\n", "steps[0].tables[0].flatten: "),
+    ],
+)
+def test_malformed_document_settings_are_refused_at_their_yaml_path(settings, problem):
+    (found,) = table_problems(settings)
+
+    assert found.startswith(problem)
+
+
+def test_document_settings_load_and_report_which_are_set():
+    table = orders_table(
+        rename={"customer.userName": "customer_name"},
+        max_depth=0,
+        child_keys={"orders__items": ["_id", "sku"]},
+    )
+
+    assert table.document_settings_set() == ("rename", "max_depth", "child_keys")
+    assert orders_table().document_settings_set() == ()
+    assert orders_table(columns=None).document_settings_set() == ()
+
+
+def test_an_incremental_mongodb_table_still_needs_a_cursor():
+    assert problems_of(
+        pipeline_with_tables(
+            "      - name: orders\n        mode: incremental\n        primary_key: _id\n"
+        )
+    ) == ("steps[0].tables[0].cursor: required for an incremental table",)

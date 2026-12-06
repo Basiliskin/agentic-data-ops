@@ -3,6 +3,7 @@ from pydantic import ValidationError
 
 from adops.domain.environment import (
     DuckDbConnection,
+    MongoDbConnection,
     MsSqlConnection,
     MySqlConnection,
     PostgresConnection,
@@ -209,7 +210,7 @@ def test_a_mysql_source_cannot_be_changed_after_loading():
 )
 def test_an_unknown_source_type_names_the_supported_kinds(source):
     assert problems_of(source_settings(source)) == (
-        "environments.dev.sources.shop: type must be one of: postgres, mysql, mssql",
+        "environments.dev.sources.shop: type must be one of: postgres, mysql, mssql, mongodb",
     )
 
 
@@ -217,6 +218,74 @@ TARGETS = f"""
     targets:
       crm: {CONNECTION % "password_env: CRM_DB_PASSWORD"}
 """
+
+
+MONGO_SOURCE = "{type: mongodb, connection_string_env: SHOP_MONGO, database: shop}"
+
+
+def test_a_mongodb_source_holds_only_its_connection_string_reference_and_database():
+    source = (
+        load_project_settings(source_settings(MONGO_SOURCE)).environments["dev"].sources["shop"]
+    )
+
+    assert isinstance(source, MongoDbConnection)
+    assert (source.type, source.database) == ("mongodb", "shop")
+    assert source.connection_string_env == SecretReference(name="SHOP_MONGO")
+    assert source.secret_reference == SecretReference(name="SHOP_MONGO")
+    for sql_field in ("host", "port", "user", "password_env"):
+        assert not hasattr(source, sql_field)
+
+
+def test_a_sql_source_names_its_password_as_its_secret_reference():
+    source = load_project_settings(settings()).environments["dev"].sources["shop"]
+
+    assert source.secret_reference == SecretReference(name="SHOP_DB_PASSWORD")
+
+
+def test_a_literal_mongodb_connection_string_is_refused_without_echoing_it():
+    text = source_settings(
+        "{type: mongodb, connection_string: 'mongodb://u:S3NTINEL@mongo.example/shop', "
+        "connection_string_env: SHOP_MONGO, database: shop}"
+    )
+
+    (problem,) = problems_of(text)
+
+    assert problem == (
+        "environments.dev.sources.shop.connection_string: literal connection strings are not "
+        "allowed; set connection_string_env to the name of the environment variable that holds it"
+    )
+    assert "S3NTINEL" not in problem
+
+
+@pytest.mark.parametrize(
+    "source, problem",
+    [
+        (
+            "{type: mongodb, connection_string_env: SHOP_MONGO}",
+            "environments.dev.sources.shop.database: Field required",
+        ),
+        (
+            "{type: mongodb, database: shop}",
+            "environments.dev.sources.shop.connection_string_env: Field required",
+        ),
+        (
+            "{type: mongodb, connection_string_env: SHOP_MONGO, database: shop, host: h}",
+            "environments.dev.sources.shop.host: Extra inputs are not permitted",
+        ),
+        (
+            "{type: mongodb, connection_string_env: SHOP_MONGO, database: ''}",
+            "environments.dev.sources.shop.database: String should have at least 1 character",
+        ),
+    ],
+)
+def test_a_malformed_mongodb_source_is_refused(source, problem):
+    assert problems_of(source_settings(source)) == (problem,)
+
+
+def test_a_mongodb_source_cannot_be_a_target():
+    text = settings() + f"    targets:\n      crm: {MONGO_SOURCE}\n"
+
+    assert "environments.dev.targets.crm.type: Input should be 'postgres'" in problems_of(text)
 
 
 def test_an_environment_has_no_targets_unless_it_declares_them():

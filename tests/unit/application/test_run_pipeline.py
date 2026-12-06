@@ -9,6 +9,11 @@ from fakes import (
     DUCKDB_PATH,
     DUCKDB_SETTINGS,
     ENV,
+    ITEM_KEYS,
+    MONGO_ENV,
+    MONGO_PIPELINE,
+    MONGO_SETTINGS,
+    ORDER_DOC,
     PIPELINE,
     REVERSE_ENV,
     REVERSE_PIPELINE,
@@ -34,6 +39,7 @@ from fakes import (
     StrictEnv,
     TickingClock,
     dbt_test,
+    document_facts,
     facts_with_types,
     healthy_load,
     tick,
@@ -44,6 +50,7 @@ from adops.application.ports import (
     LOADED,
     SUCCEEDED,
     Clock,
+    CollectionKindRefused,
     DeployStateStore,
     LoadBaselineReader,
     LoadHistory,
@@ -52,6 +59,7 @@ from adops.application.ports import (
     ProjectFiles,
     ResolvedConnection,
     ResolvedDuckDb,
+    ResolvedMongo,
     ReverseSync,
     RunPlan,
     RunResult,
@@ -74,7 +82,9 @@ from adops.application.run_pipeline import (
     BranchSourcesNotParameterizedError,
     BreakingChangeError,
     CheckFailedError,
+    CollectionKindRefusedError,
     DeployRun,
+    DocumentShapeError,
     EmptySourceTableError,
     InOrderOrchestrator,
     PlannedReverseSyncStep,
@@ -102,6 +112,7 @@ from adops.application.secrets import MissingSecretError
 from adops.domain.accepted_change_record import AcceptedChangeRecord, parse_change
 from adops.domain.branch_environment import STAGE, SchemaLayout, read_layout
 from adops.domain.checks import CheckName, CheckResult, CheckStatus, SourceFacts
+from adops.domain.document_shape import ChildLoadFacts
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_pipeline, load_project_settings
 from adops.domain.pipeline import Pipeline
@@ -512,6 +523,21 @@ def test_step_using_a_source_missing_from_the_environment_is_rejected():
     with pytest.raises(PipelineValidationError):
         run(sync, env={"PROD_WAREHOUSE_PASSWORD": "x"}, environment="prod")
 
+    assert sync.calls == []
+
+
+def test_a_type_pin_on_a_sql_source_table_stops_the_run_before_any_sync():
+    sync = RecordingSync()
+    pinned = PIPELINE.replace(
+        "        primary_key: id\n", "        primary_key: id\n        columns: {id: bigint}\n", 1
+    )
+
+    with pytest.raises(PipelineValidationError) as raised:
+        run(sync, pipeline=pinned)
+
+    assert raised.value.problems == (
+        "steps[0].tables[0].columns: only for mongodb Sources; Source shop is postgres",
+    )
     assert sync.calls == []
 
 
@@ -1190,6 +1216,71 @@ def test_a_duckdb_run_still_masks_the_source_password_in_errors():
 
     assert result.steps[0].error == "Step customers: RuntimeError: auth failed for password ***"
     assert_no_secret_in(repr(result), str(result))
+
+
+MONGO_SENTINEL = "S3NTINEL"
+MONGO_URI = f"mongodb://adops:{MONGO_SENTINEL}@mongo.example:27017/shop?authSource=admin"
+
+
+def planned_mongo_step(connection_string: str = MONGO_URI) -> PlannedStep:
+    return PlannedStep(
+        load_pipeline(PIPELINE).steps[1],
+        ResolvedMongo(connection_string, "shop"),
+        ResolvedConnection("h", 1, "d", "u", WAREHOUSE_PASSWORD),
+        "shop",
+        FakeSnapshotStore(),
+        FixedClock(),
+    )
+
+
+@pytest.mark.parametrize(
+    "leak",
+    [
+        f"could not reach {MONGO_URI}",
+        f"auth failed for adops:{MONGO_SENTINEL}@mongo.example",
+        f"bad password {MONGO_SENTINEL}",
+    ],
+)
+def test_a_mongodb_connection_string_and_its_password_are_masked_in_step_errors(leak):
+    sync = RecordingSync(fail_preflight_of={"orders": Exception(leak)})
+
+    with pytest.raises(SyncFailedError) as raised:
+        planned_mongo_step()(sync)
+
+    assert "***" in str(raised.value)
+    assert MONGO_SENTINEL not in str(raised.value)
+    assert "mongo.example:27017" not in str(raised.value)
+
+
+def test_a_percent_encoded_mongodb_password_is_masked_in_both_spellings():
+    step = planned_mongo_step("mongodb+srv://adops:p%40ss%2FS3NTINEL@cluster.example/shop")
+    leaks = ["p%40ss%2FS3NTINEL", "p@ss/S3NTINEL"]
+    sync = RecordingSync(fail_preflight_of={"orders": Exception(" and ".join(leaks))})
+
+    with pytest.raises(SyncFailedError) as raised:
+        step(sync)
+
+    assert str(raised.value) == "Step orders: Exception: *** and ***"
+
+
+def test_a_mongodb_connection_string_without_a_password_is_still_masked_whole():
+    uri = "mongodb://mongo.internal:27017/shop"
+    sync = RecordingSync(fail_preflight_of={"orders": Exception(f"timeout: {uri[10:]}")})
+
+    with pytest.raises(SyncFailedError) as raised:
+        planned_mongo_step(uri)(sync)
+
+    assert str(raised.value) == "Step orders: Exception: timeout: mongo.internal:27017/shop"
+    assert ResolvedMongo(uri, "shop").secret_values() == (uri,)
+
+
+def test_a_resolved_mongodb_source_never_prints_its_connection_string():
+    resolved = ResolvedMongo(MONGO_URI, "shop")
+
+    assert repr(resolved) == (
+        "ResolvedMongo(connection_string='***', database='shop', kind='mongodb')"
+    )
+    assert MONGO_SENTINEL not in repr(planned_mongo_step())
 
 
 def test_a_duckdb_run_leaves_error_text_without_secrets_unchanged():
@@ -3803,3 +3894,309 @@ def test_a_resumed_run_never_judges_the_steps_that_passed_earlier():
     assert result.succeeded
     assert result.steps[0] == StepReport("customers", StepStatus.PASSED_EARLIER)
     assert [read[2] for read in baseline.reads] == ["orders", "order_items", "products"]
+
+
+CLEAN_ITEMS = {"orders__items": ChildLoadFacts(rows_written=2, duplicate_keys=0, null_keys=0)}
+
+
+def mongo_sync(*outlines, **fields) -> RecordingSync:
+    outlines = outlines or (ORDER_DOC, ORDER_DOC)
+    fields.setdefault("child_load_facts", CLEAN_ITEMS)
+    load = fields.pop("load_facts", {"orders": healthy_load(len(outlines))})
+    return RecordingSync(
+        source_facts={"orders": document_facts(*outlines)}, load_facts=load, **fields
+    )
+
+
+def mongo_step(store=None, records=(), pipeline=MONGO_PIPELINE, environment="dev") -> PlannedStep:
+    return PlannedStep(
+        load_pipeline(pipeline).steps[0],
+        ResolvedMongo(MONGO_URI, "shop"),
+        ResolvedDuckDb(DUCKDB_PATH),
+        "shop",
+        FakeSnapshotStore() if store is None else store,
+        FixedClock(),
+        environment,
+        tuple(records),
+    )
+
+
+def snapshots(**shapes: dict[str, str]) -> FakeSnapshotStore:
+    return FakeSnapshotStore(
+        {("shop", "docs", table): TableShape(columns) for table, columns in shapes.items()}
+    )
+
+
+def items_record(*changes: str) -> AcceptedChangeRecord:
+    return AcceptedChangeRecord(
+        "r-items", "shop", "orders__items", tuple(parse_change(c) for c in changes)
+    )
+
+
+def test_a_mongo_first_run_saves_main_and_child_table_snapshots_after_the_load():
+    store = FakeSnapshotStore()
+    sync = mongo_sync()
+
+    outcome = mongo_step(store)(sync)
+
+    assert sync.calls == [("preflight", "orders"), ("sync", "orders")]
+    assert store.saves == [("shop", "docs", "orders"), ("shop", "docs", "orders__items")]
+    assert store.shapes[("shop", "docs", "orders")] == TableShape(
+        {"_id": "text", "price": "numeric"}
+    )
+    assert store.shapes[("shop", "docs", "orders__items")] == TableShape(
+        {**ITEM_KEYS, "qty": "bigint"}
+    )
+    child = {c.check: c.status for c in outcome.checks if c.table == "orders__items"}
+    assert child == {
+        CheckName.KEY_UNIQUE: CheckStatus.PASS,
+        CheckName.KEY_NOT_NULL: CheckStatus.PASS,
+        CheckName.SOURCE_NOT_EMPTY: CheckStatus.PASS,
+        CheckName.ROWS_MATCH_LIST_ITEMS: CheckStatus.PASS,
+    }
+
+
+def test_a_retyped_child_field_halts_before_the_sync_and_names_the_child_table():
+    store = snapshots(orders={"_id": "text"}, orders__items={**ITEM_KEYS, "qty": "bigint"})
+    sync = mongo_sync({"_id": "objectid", "items": [{"qty": "string"}]})
+
+    with pytest.raises(BreakingChangeError) as raised:
+        mongo_step(store)(sync)
+
+    assert str(raised.value) == (
+        "Step orders: Breaking Change in orders__items: qty retyped (bigint -> text)"
+    )
+    assert ("sync", "orders") not in sync.calls
+    assert store.saves == []
+
+
+def test_a_breaking_change_outside_dev_asks_for_a_record_naming_the_child_table():
+    store = snapshots(orders__items={**ITEM_KEYS, "qty": "bigint"})
+    sync = mongo_sync({"_id": "objectid", "items": [{"qty": "string"}]})
+
+    with pytest.raises(
+        BreakingChangeError, match="add an accepted-change record for orders__items"
+    ):
+        mongo_step(store, environment="stage")(sync)
+
+
+def test_a_pinned_decimal_compared_with_a_numeric_snapshot_is_no_change():
+    store = snapshots(orders={"_id": "text", "price": "numeric"})
+    loads = {"orders__items": ChildLoadFacts(rows_written=1, duplicate_keys=0, null_keys=0)}
+    sync = mongo_sync(
+        {"_id": "objectid", "price": "double", "items": [{"qty": "int64"}]},
+        load_facts={"orders": healthy_load(1)},
+        child_load_facts=loads,
+    )
+
+    mongo_step(store)(sync)
+
+    assert ("sync", "orders") in sync.calls
+    assert store.shapes[("shop", "docs", "orders")] == TableShape(
+        {"_id": "text", "price": "numeric"}
+    )
+
+
+def test_a_field_missing_from_every_document_on_full_refresh_is_dropped():
+    store = snapshots(orders={"_id": "text", "price": "numeric", "note": "text"})
+
+    with pytest.raises(BreakingChangeError) as raised:
+        mongo_step(store)(mongo_sync())
+
+    assert str(raised.value) == "Step orders: Breaking Change in orders: note dropped"
+
+
+def test_an_incremental_field_missing_from_this_batch_is_no_change_and_stays_in_the_snapshot():
+    incremental = MONGO_PIPELINE.replace(
+        "        mode: full_refresh\n        primary_key: _id\n",
+        "        mode: incremental\n        primary_key: _id\n        cursor: price\n",
+    )
+    store = snapshots(orders={"_id": "text", "price": "numeric", "note": "text"})
+
+    mongo_step(store, pipeline=incremental)(mongo_sync())
+
+    assert store.shapes[("shop", "docs", "orders")] == TableShape(
+        {"_id": "text", "price": "numeric", "note": "text"}
+    )
+
+
+def test_a_child_table_missing_from_every_document_on_full_refresh_drops_all_its_columns():
+    store = snapshots(orders={"_id": "text"}, orders__tags={**ITEM_KEYS, "value": "text"})
+
+    with pytest.raises(BreakingChangeError) as raised:
+        mongo_step(store)(mongo_sync())
+
+    assert str(raised.value) == (
+        "Step orders: Breaking Change in orders__tags: "
+        "_adops_parent_id dropped, _adops_position_1 dropped, value dropped"
+    )
+
+
+def test_an_accepted_child_record_lets_the_run_continue_and_is_saved_with_the_child_snapshot():
+    store = snapshots(orders__items={**ITEM_KEYS, "qty": "text"})
+    record = items_record("qty retyped (text -> bigint)")
+
+    outcome = mongo_step(store, records=[record])(mongo_sync())
+
+    assert store.saved_record_ids == {("shop", "docs", "orders__items"): ("r-items",)}
+    assert store.shapes[("shop", "docs", "orders__items")] == TableShape(
+        {**ITEM_KEYS, "qty": "bigint"}
+    )
+    assert outcome.notes == ("Applied accepted-change record r-items in dev",)
+
+
+def test_an_accepted_child_table_drop_forgets_its_columns():
+    store = snapshots(orders__tags={"value": "text"})
+    record = AcceptedChangeRecord(
+        "r-tags", "shop", "orders__tags", (parse_change("value dropped"),)
+    )
+
+    sync = mongo_sync()
+
+    mongo_step(store, records=[record])(sync)
+
+    assert store.shapes[("shop", "docs", "orders__tags")] == TableShape({})
+    assert ("make_columns_nullable", "orders") not in sync.calls
+
+
+def test_a_record_for_another_child_table_does_not_cover_the_change():
+    store = snapshots(orders__items={**ITEM_KEYS, "qty": "text"})
+    record = replace(items_record("qty retyped (text -> bigint)"), table="orders__tags")
+
+    with pytest.raises(BreakingChangeError, match="orders__items: qty retyped"):
+        mongo_step(store, records=[record])(mongo_sync())
+
+
+def test_a_pin_misfit_halts_before_the_sync_naming_only_the_document():
+    sync = mongo_sync({"_id": "objectid", "price": "bool", "items": [{"qty": "int64"}]})
+
+    with pytest.raises(DocumentShapeError) as raised:
+        mongo_step()(sync)
+
+    assert str(raised.value) == (
+        "Step orders: orders.price is pinned numeric but _id 65f0a1b2c3d4e5f601234567 "
+        "has a bool there"
+    )
+    assert not isinstance(raised.value, BreakingChangeError)
+    assert ("sync", "orders") not in sync.calls
+
+
+def test_a_problem_wins_over_an_acceptable_breaking_change():
+    store = snapshots(orders={"_id": "text", "note": "text"})
+    sync = mongo_sync({"_id": "objectid", "price": "bool"})
+
+    with pytest.raises(DocumentShapeError):
+        mongo_step(store)(sync)
+
+
+def test_child_table_checks_fail_the_step_after_the_load():
+    store = FakeSnapshotStore()
+    loads = {"orders__items": ChildLoadFacts(rows_written=1, duplicate_keys=1, null_keys=1)}
+
+    with pytest.raises(CheckFailedError) as raised:
+        mongo_step(store)(mongo_sync(child_load_facts=loads))
+
+    assert str(raised.value) == (
+        "Step orders: Checks failed: "
+        "orders__items: key_unique failed — 1 duplicate Child key values in the Warehouse; "
+        "orders__items: key_not_null failed — 1 rows with an empty Child key in the Warehouse; "
+        "orders__items: rows_match_list_items failed"
+        " — 1 rows written, the documents had 2 list items"
+    )
+    assert store.saves == []
+
+
+def test_a_child_table_without_load_facts_fails_the_step():
+    with pytest.raises(SyncFailedError) as raised:
+        mongo_step()(mongo_sync(child_load_facts={}))
+
+    assert str(raised.value) == "Step orders: no load facts reported for orders__items"
+
+
+def test_a_mongo_table_without_document_facts_fails_the_step_before_the_sync():
+    sync = RecordingSync(source_facts={"orders": facts_with_types({"_id": "text"})})
+
+    with pytest.raises(SyncFailedError) as raised:
+        mongo_step()(sync)
+
+    assert str(raised.value) == "Step orders: no document facts reported for orders"
+    assert sync.calls == [("preflight", "orders")]
+
+
+def test_an_unreadable_snapshot_list_fails_the_step_with_the_store_named():
+    store = FakeSnapshotStore(fail_load=RuntimeError(f"no access for {MONGO_URI}"))
+
+    with pytest.raises(SyncFailedError) as raised:
+        mongo_step(store)(mongo_sync())
+
+    assert (
+        str(raised.value) == "Step orders: schema snapshot store: RuntimeError: no access for ***"
+    )
+
+
+@pytest.mark.parametrize(
+    ("reason", "text"),
+    [
+        (
+            "capped collections cannot be synced",
+            "Pipeline shop, Step orders, table orders: capped collections cannot be synced",
+        ),
+        (
+            "view collections can only be synced by Full Refresh",
+            "Pipeline shop, Step orders, table orders: "
+            "view collections can only be synced by Full Refresh",
+        ),
+    ],
+)
+def test_a_refused_collection_kind_fails_the_step_and_is_never_retried(reason, text):
+    sync = RecordingSync(fail_preflight_of={"orders": CollectionKindRefused("orders", reason)})
+
+    report = run_step(mongo_step(), sync)
+
+    assert report.status is StepStatus.FAILED
+    assert report.error == text
+    assert report.retryable is False
+    assert CollectionKindRefusedError not in RETRYABLE_ERRORS
+    assert issubclass(CollectionKindRefusedError, StepError)
+    assert not issubclass(CollectionKindRefusedError, SourceUnreachableError)
+
+
+def test_an_unreachable_mongo_source_keeps_the_retried_source_error():
+    sync = RecordingSync(fail_preflight_of={"orders": SourceUnreachable("orders")})
+
+    report = run_step(mongo_step(), sync)
+
+    assert report.error == "Pipeline shop, Step orders, table orders: Source is unreachable"
+    assert report.retryable is True
+
+
+def test_an_empty_mongo_collection_is_still_an_empty_source_table():
+    empty = replace(document_facts(ORDER_DOC), row_count=0)
+
+    with pytest.raises(EmptySourceTableError):
+        mongo_step()(RecordingSync(source_facts={"orders": empty}))
+
+
+def test_the_plan_gives_a_mongo_step_the_records_of_its_child_tables_only():
+    records = [
+        items_record("qty retyped (text -> bigint)"),
+        AcceptedChangeRecord("r-x", "shop", "orders_archive__x", ()),
+        AcceptedChangeRecord("r-c", "shop", "customers__notes", ()),
+        AcceptedChangeRecord("r-cust", "shop", "customers", ()),
+    ]
+
+    plan = _build_plan(
+        load_pipeline(MONGO_PIPELINE),
+        "dev",
+        load_project_settings(MONGO_SETTINGS).environments["dev"],
+        MONGO_ENV,
+        FakeSnapshotStore(),
+        FixedClock(),
+        None,
+        None,
+        records=records,
+    )
+
+    orders, customers = plan.steps
+    assert [r.id for r in orders.records] == ["r-items"]
+    assert [r.id for r in customers.records] == ["r-cust"]

@@ -10,7 +10,7 @@ from adops.application.connection_check import (
     source_unreachable,
     target_unreachable,
 )
-from adops.application.ports import ResolvedConnection
+from adops.application.ports import ResolvedConnection, ResolvedMongo, ResolvedSource
 from adops.application.secrets import MissingSecretError
 from adops.domain.environment import Environment
 
@@ -58,15 +58,17 @@ class FakeProbe:
     unreachable_hosts: set[str] = field(default_factory=set)
     duckdb_ok: bool = True
     postgres_calls: list[ResolvedConnection] = field(default_factory=list)
-    source_calls: list[ResolvedConnection] = field(default_factory=list)
+    source_calls: list[ResolvedSource] = field(default_factory=list)
     duckdb_calls: list[str] = field(default_factory=list)
 
     def postgres(self, connection: ResolvedConnection) -> bool:
         self.postgres_calls.append(connection)
         return connection.host not in self.unreachable_hosts
 
-    def source(self, connection: ResolvedConnection) -> bool:
+    def source(self, connection: ResolvedSource) -> bool:
         self.source_calls.append(connection)
+        if isinstance(connection, ResolvedMongo):
+            return False
         return connection.host not in self.unreachable_hosts
 
     def duckdb(self, path: str) -> bool:
@@ -282,3 +284,51 @@ def test_a_mysql_or_mssql_source_without_its_password_is_reported_and_not_dialed
     assert [c.host for c in beside.source_calls] == ["app.internal"]
     for result in results:
         assert PASSWORD not in (result.message or "")
+
+
+MONGO_URI = "mongodb://adops:S3NTINEL@mongo.example:27017/shop"
+MONGO_ENVIRONMENT = Environment.model_validate(
+    {
+        "warehouse": postgres("warehouse.internal", "WAREHOUSE_PASSWORD"),
+        "sources": {
+            "events": {
+                "type": "mongodb",
+                "connection_string_env": "EVENTS_MONGO",
+                "database": "shop",
+            }
+        },
+    }
+)
+
+
+def test_a_mongodb_source_is_probed_with_its_resolved_connection_string():
+    probe = FakeProbe()
+
+    results = check_connections(
+        MONGO_ENVIRONMENT,
+        ["events"],
+        {"WAREHOUSE_PASSWORD": PASSWORD, "EVENTS_MONGO": MONGO_URI},
+        probe,
+    )
+
+    assert probe.source_calls == [ResolvedMongo(connection_string=MONGO_URI, database="shop")]
+    assert results[1] == ConnectionResult(
+        ConnectionKind.SOURCE, "events", False, "Source events is unreachable"
+    )
+    assert "S3NTINEL" not in repr(results)
+
+
+def test_a_mongodb_source_with_its_variable_unset_names_the_variable():
+    probe = FakeProbe()
+
+    results = check_connections(
+        MONGO_ENVIRONMENT, ["events"], {"WAREHOUSE_PASSWORD": PASSWORD}, probe
+    )
+
+    assert results[1] == ConnectionResult(
+        ConnectionKind.SOURCE,
+        "events",
+        False,
+        str(MissingSecretError(["EVENTS_MONGO"])),
+    )
+    assert probe.source_calls == []

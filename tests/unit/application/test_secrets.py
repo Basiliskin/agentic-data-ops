@@ -1,16 +1,19 @@
 import pytest
 
+from adops.application.ports import ResolvedConnection, ResolvedMongo
 from adops.application.secrets import (
     MissingSecretError,
     own_environment_env,
     redact_secret_values,
     resolve_connection,
     resolve_secret_references,
+    resolve_source,
     secret_reference_status,
     secret_references,
 )
 from adops.domain.environment import (
     DuckDbConnection,
+    MongoDbConnection,
     MsSqlConnection,
     MySqlConnection,
     PostgresConnection,
@@ -115,6 +118,41 @@ def test_mysql_and_mssql_source_passwords_are_secret_references():
     )
 
     assert [ref.name for ref in found] == ["WH_PASSWORD", "MYSQL_PASSWORD", "MSSQL_PASSWORD"]
+
+
+def mongo(connection_string_env: str) -> MongoDbConnection:
+    return MongoDbConnection.model_validate(
+        {"type": "mongodb", "connection_string_env": connection_string_env, "database": "shop"}
+    )
+
+
+def test_a_mongodb_connection_string_is_a_secret_reference_beside_sql_passwords():
+    found = secret_references(
+        postgres("WH_PASSWORD"),
+        [mongo("SHOP_MONGO"), sql_connection(MySqlConnection, "mysql", "MYSQL_PASSWORD")],
+    )
+
+    assert [ref.name for ref in found] == ["WH_PASSWORD", "SHOP_MONGO", "MYSQL_PASSWORD"]
+
+
+def test_resolve_source_gives_a_mongodb_source_its_connection_string_and_database():
+    resolved = resolve_source(mongo("SHOP_MONGO"), {"SHOP_MONGO": "mongodb://u:S3NTINEL@m/shop"})
+
+    assert resolved == ResolvedMongo(
+        connection_string="mongodb://u:S3NTINEL@m/shop", database="shop"
+    )
+    assert resolved.kind == "mongodb"
+    assert "S3NTINEL" not in repr(resolved)
+
+
+def test_resolve_source_gives_a_sql_source_the_same_connection_as_resolve_connection():
+    connection = sql_connection(MySqlConnection, "mysql", "SRC_PASSWORD")
+    secrets = {"SRC_PASSWORD": "pw"}
+
+    resolved = resolve_source(connection, secrets)
+
+    assert isinstance(resolved, ResolvedConnection)
+    assert resolved == resolve_connection(connection, secrets)
 
 
 def test_target_passwords_are_secret_references_beside_the_warehouse_and_sources():
@@ -242,6 +280,22 @@ ALL_ENV = {
     "PROD_SOURCE_PASSWORD": "prod-source-secret",
     "PROD_CRM_PASSWORD": "prod-crm-secret",
 }
+
+
+def test_own_environment_drops_another_environments_mongodb_connection_string():
+    prod = environment("PROD_PASSWORD", "PROD_SOURCE_PASSWORD")
+    prod["sources"]["events"] = {
+        "type": "mongodb",
+        "connection_string_env": "PROD_MONGO_URI",
+        "database": "events",
+    }
+    settings = ProjectSettings.model_validate(
+        {"environments": {"dev": environment("DEV_PASSWORD", "DEV_SOURCE"), "prod": prod}}
+    )
+    env = {"DEV_PASSWORD": "x", "PROD_MONGO_URI": "mongodb://u:S3NTINEL@prod-mongo/events"}
+
+    assert own_environment_env(settings, "dev", env) == {"DEV_PASSWORD": "x"}
+    assert own_environment_env(settings, "prod", env)["PROD_MONGO_URI"].endswith("/events")
 
 
 def test_own_environment_keeps_its_own_only_name():

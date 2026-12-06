@@ -428,6 +428,8 @@ def test_a_read_while_another_process_holds_the_lock_is_busy(duckdb_opening, tmp
             read.snapshots.load(read.warehouse, "shop_sync", "shop", "customers")
         with pytest.raises(WarehouseBusy):
             read.snapshots.applied_record_ids(read.warehouse)
+        with pytest.raises(WarehouseBusy):
+            read.snapshots.table_names(read.warehouse, "shop_sync", "shop")
 
 
 def test_each_snapshot_read_tries_the_lock_again(duckdb_opening):
@@ -437,6 +439,7 @@ def test_each_snapshot_read_tries_the_lock_again(duckdb_opening):
 
     with opening.for_read() as read:
         assert read.snapshots.load(read.warehouse, "shop_sync", "shop", "customers") == SHAPE
+        assert read.snapshots.table_names(read.warehouse, "shop_sync", "shop") == {"customers"}
         with opening.for_run(sync_only(), 0), pytest.raises(WarehouseBusy):
             read.snapshots.load(read.warehouse, "shop_sync", "shop", "customers")
 

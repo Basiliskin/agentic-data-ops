@@ -17,8 +17,11 @@ from dlt.pipeline.helpers import retry_schema_update
 from dlt.sources.sql_database import sql_table
 
 from adops.application.ports import (
+    CollectionKindRefused,
     ResolvedConnection,
     ResolvedDuckDb,
+    ResolvedMongo,
+    ResolvedSource,
     ResolvedWarehouse,
     SourceUnreachable,
     SyncResult,
@@ -28,6 +31,7 @@ from adops.application.ports import (
 from adops.application.run_pipeline import SyncFailedError
 from adops.domain.branch_environment import SchemaLayout
 from adops.domain.checks import LoadFacts, SourceFacts, SyncMode
+from adops.domain.document_shape import ChildLoadFacts
 from adops.domain.pipeline import (
     AcceptedValuesCheck,
     DeclaredCheck,
@@ -37,6 +41,7 @@ from adops.domain.pipeline import (
     SyncTable,
 )
 from adops.domain.schema_snapshot import DLT_COLUMN_PREFIX, normalize_column_type
+from adops.infrastructure.mongo_feed import FedTable, MongoFeed
 
 NAMING = NamingConvention()
 SOURCE_CONNECT_TIMEOUT_SECONDS = 10
@@ -207,8 +212,10 @@ class DltSync:
         source_kind: str | None = None,
         layout: SchemaLayout = DEFAULT_LAYOUT,
         rewind: CursorRewind | None = None,
+        documents: MongoFeed | None = None,
     ) -> None:
         self._project_dir = project_dir
+        self._documents = MongoFeed() if documents is None else documents
         self._layout = layout
         self._rewind = rewind
         self._pipelines_dir = local_state_dir(project_dir, environment)
@@ -216,7 +223,9 @@ class DltSync:
         self._source_kind = source_kind
         self._warehouse_kind = warehouse_kind
 
-    def preflight(self, step: SyncStep, source: ResolvedConnection) -> Mapping[str, SourceFacts]:
+    def preflight(self, step: SyncStep, source: ResolvedSource) -> Mapping[str, SourceFacts]:
+        if isinstance(source, ResolvedMongo):
+            return self._preflight_documents(step, source)
         engine = source_engine(self._source_kind or source.kind, source)
         facts: dict[str, SourceFacts] = {}
         try:
@@ -229,8 +238,10 @@ class DltSync:
         return facts
 
     def sync(
-        self, step: SyncStep, source: ResolvedConnection, warehouse: ResolvedWarehouse
+        self, step: SyncStep, source: ResolvedSource, warehouse: ResolvedWarehouse
     ) -> SyncResult:
+        if isinstance(source, ResolvedMongo):
+            return self._sync_documents(step, warehouse)
         engine = source_engine(self._source_kind or source.kind, source)
         pipeline = self._warehouse_pipeline(step, warehouse)
         rows_loaded: dict[str, int] = {}
@@ -259,6 +270,37 @@ class DltSync:
             step, table, "making columns nullable failed", _drop_not_null, pipeline, table, columns
         )
 
+    def _preflight_documents(
+        self, step: SyncStep, source: ResolvedMongo
+    ) -> Mapping[str, SourceFacts]:
+        for table in step.tables:
+            if table.mode is not SyncMode.FULL_REFRESH:
+                raise SyncFailedError(
+                    f"Pipeline {self._pipeline}, Step {step.name}, table {table.name}: "
+                    "MongoDB collections can only be synced by Full Refresh for now"
+                )
+        return {
+            table.name: self._guarded(
+                step, table, "preflight failed", self._documents.preflight, step, table, source
+            )
+            for table in step.tables
+        }
+
+    def _sync_documents(self, step: SyncStep, warehouse: ResolvedWarehouse) -> SyncResult:
+        pipeline = self._warehouse_pipeline(step, warehouse)
+        rows_loaded: dict[str, int] = {}
+        load_facts: dict[str, LoadFacts] = {}
+        child_load_facts: dict[str, ChildLoadFacts] = {}
+        notes: list[str] = []
+        for table in step.tables:
+            fed = self._guarded(step, table, "load failed", self._documents.take, step, table)
+            rows_loaded[table.name], load_facts[table.name], children, dropped = self._guarded(
+                step, table, "load failed", _load_documents, pipeline, table, fed
+            )
+            child_load_facts.update(children)
+            notes += dropped
+        return SyncResult(rows_loaded, load_facts, tuple(notes), child_load_facts)
+
     def _rewind_for(self, table: SyncTable) -> CursorRewind | None:
         if self._rewind is not None and self._rewind.table == table.name:
             return self._rewind
@@ -269,7 +311,7 @@ class DltSync:
     ) -> T:
         try:
             return call(*args)
-        except (SourceUnreachable, WarehouseUnreachable, SyncFailedError):
+        except (SourceUnreachable, CollectionKindRefused, WarehouseUnreachable, SyncFailedError):
             raise
         except UnsupportedFreshnessColumnError as error:
             reason = error.reason
@@ -312,7 +354,48 @@ def _load_table(
     row_counts = _run(pipeline, _resource(engine, table))
     _remove_loaded_packages(pipeline)
     after = _measure_warehouse(pipeline, table, table.checks)
-    facts = LoadFacts(
+    facts = _load_facts(before, after, source_rows)
+    return row_counts.get(NAMING.normalize_table_identifier(table.name), 0), facts, dropped
+
+
+def _load_documents(
+    pipeline: dlt.Pipeline, table: SyncTable, fed: FedTable
+) -> tuple[int, LoadFacts, Mapping[str, ChildLoadFacts], tuple[str, ...]]:
+    dropped = _finish_pending_load(pipeline)
+    before = _measure_warehouse(pipeline, table)
+    row_counts = _run(pipeline, fed.resource(_loaded_types(pipeline)))
+    _remove_loaded_packages(pipeline)
+    after = _measure_warehouse(pipeline, table, table.checks)
+    with warehouse_client(pipeline) as client:
+        children = fed.child_load_facts(client, row_counts)
+    facts = _load_facts(before, after, fed.documents_read)
+    return (
+        row_counts.get(NAMING.normalize_table_identifier(table.name), 0),
+        facts,
+        children,
+        dropped,
+    )
+
+
+def _loaded_types(pipeline: dlt.Pipeline) -> dict[str, dict[str, str]]:
+    """dlt's type of every column it has loaded, as its schema in the Warehouse records them."""
+    pipeline.sync_destination()
+    if pipeline.default_schema_name is None:
+        return {}
+    return {
+        name: {
+            column: hints["data_type"]
+            for column, hints in table["columns"].items()
+            if "data_type" in hints
+        }
+        for name, table in pipeline.default_schema.tables.items()
+    }
+
+
+def _load_facts(
+    before: "_Measurement", after: "_Measurement", source_rows: int | None
+) -> LoadFacts:
+    return LoadFacts(
         warehouse_rows_before=before.rows,
         warehouse_rows_after=after.rows,
         duplicate_keys=after.duplicate_keys,
@@ -324,7 +407,6 @@ def _load_table(
         unexpected_value_counts=after.unexpected_value_counts,
         newest_values=after.newest_values,
     )
-    return row_counts.get(NAMING.normalize_table_identifier(table.name), 0), facts, dropped
 
 
 def _run(pipeline: dlt.Pipeline, data: Any) -> Mapping[str, int]:

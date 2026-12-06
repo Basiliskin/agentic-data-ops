@@ -6,8 +6,9 @@ from pathlib import Path
 import duckdb
 import psycopg
 
-from adops.application.ports import ResolvedConnection, WarehouseBusy
+from adops.application.ports import ResolvedConnection, ResolvedMongo, ResolvedSource, WarehouseBusy
 from adops.infrastructure.dlt_sync import duckdb_file, duckdb_file_locked, source_engine
+from adops.infrastructure.mongo_source import ClientFactory, answers_ping, mongo_client
 
 
 class DriverConnectionProbe:
@@ -20,9 +21,11 @@ class DriverConnectionProbe:
         self,
         project_dir: Path,
         hold: Callable[[], AbstractContextManager[object]] = nullcontext,
+        mongo_client_factory: ClientFactory = mongo_client,
     ) -> None:
         self._project_dir = project_dir
         self._hold = hold
+        self._mongo_client_factory = mongo_client_factory
 
     def postgres(self, connection: ResolvedConnection) -> bool:
         try:
@@ -38,7 +41,9 @@ class DriverConnectionProbe:
             return False
         return True
 
-    def source(self, connection: ResolvedConnection) -> bool:
+    def source(self, connection: ResolvedSource) -> bool:
+        if isinstance(connection, ResolvedMongo):
+            return answers_ping(connection, self._mongo_client_factory)
         engine = source_engine(connection.kind, connection)
         try:
             engine.connect().close()

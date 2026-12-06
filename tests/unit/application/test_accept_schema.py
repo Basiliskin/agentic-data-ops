@@ -5,6 +5,11 @@ from fakes import (
     DUCKDB_PATH,
     DUCKDB_SETTINGS,
     ENV,
+    ITEM_KEYS,
+    MONGO_ENV,
+    MONGO_PIPELINE,
+    MONGO_SETTINGS,
+    ORDER_DOC,
     PIPELINE,
     SETTINGS,
     SOURCE_PASSWORD,
@@ -13,6 +18,7 @@ from fakes import (
     FixedClock,
     RecordingSync,
     StrictEnv,
+    document_facts,
     facts_with_types,
 )
 
@@ -32,6 +38,7 @@ from adops.application.run_pipeline import StepError, run_pipeline
 from adops.application.secrets import MissingSecretError
 from adops.domain.accepted_change_record import AcceptedChangeRecord
 from adops.domain.checks import SourceFacts
+from adops.domain.document_shape import ChildLoadFacts
 from adops.domain.errors import PipelineValidationError
 from adops.domain.schema_snapshot import BreakingChange, BreakingChangeKind, TableShape
 
@@ -430,3 +437,138 @@ def test_a_table_name_that_is_not_plain_cannot_name_a_record():
     assert error.value.problems == (
         "../orders: an accepted-change record needs a plain table name (a-z, 0-9, _)",
     )
+
+
+ITEMS_SNAPSHOT = ("shop", "docs", "orders__items")
+
+
+def accept_document(table: str, sync: RecordingSync, store: FakeSnapshotStore) -> AcceptedSchema:
+    return accept(
+        table, MONGO_PIPELINE, env=MONGO_ENV, sync=sync, store=store, settings=MONGO_SETTINGS
+    )
+
+
+def orders_sync(*outlines) -> RecordingSync:
+    return RecordingSync(
+        source_facts={"orders": document_facts(*(outlines or (ORDER_DOC,)))},
+        child_load_facts={"orders__items": ChildLoadFacts(1, 0, 0)},
+    )
+
+
+def test_accepting_a_child_table_then_rerunning_the_mongo_step_passes():
+    store = FakeSnapshotStore({ITEMS_SNAPSHOT: TableShape({**ITEM_KEYS, "qty": "text"})})
+    sync = orders_sync()
+
+    def rerun():
+        return run_pipeline(
+            MONGO_PIPELINE, MONGO_SETTINGS, "dev", MONGO_ENV, sync, store, FixedClock()
+        )
+
+    halted = rerun()
+    accepted = accept_document("orders__items", sync, store)
+    passed = rerun()
+
+    assert halted.steps[0].error == (
+        "Step orders: Breaking Change in orders__items: qty retyped (text -> bigint)"
+    )
+    assert accepted == AcceptedSchema(
+        "shop",
+        "dev",
+        "orders",
+        "orders__items",
+        TableShape({**ITEM_KEYS, "qty": "bigint"}),
+        (),
+        (BreakingChange("qty", BreakingChangeKind.RETYPED, "text", "bigint"),),
+    )
+    assert passed.succeeded
+    assert sync.nullable == []
+
+
+def test_finding_child_table_changes_preflights_its_main_table():
+    store = FakeSnapshotStore({ITEMS_SNAPSHOT: TableShape({**ITEM_KEYS, "qty": "text"})})
+    sync = orders_sync()
+
+    found = find_schema_changes(
+        MONGO_PIPELINE, MONGO_SETTINGS, "dev", "orders__items", MONGO_ENV, sync, store
+    )
+
+    assert sync.calls == [("preflight", "orders")]
+    assert [t.name for t in found.step.tables] == ["orders"]
+    assert (found.table, found.source, found.had_previous_snapshot) == (
+        "orders__items",
+        "docs",
+        True,
+    )
+    assert found.relaxes_dropped is False
+    plan = plan_accepted_record("shop", found.table, found.changes, [], NOW)
+    assert isinstance(plan, NewRecord)
+    assert plan.record.table == "orders__items"
+    assert plan.record.id == "20261122T093005Z-shop-orders__items"
+
+
+def test_accepting_a_mongo_main_table_keeps_a_null_only_field_and_forgets_a_dropped_one():
+    store = FakeSnapshotStore(
+        {
+            ("shop", "docs", "orders"): TableShape(
+                {"_id": "text", "price": "numeric", "note": "text", "tag": "text"}
+            )
+        }
+    )
+    sync = orders_sync({"_id": "objectid", "price": "decimal128", "note": "null"})
+
+    accepted = accept_document("orders", sync, store)
+
+    assert [c.message for c in accepted.changes] == ["tag dropped"]
+    assert accepted.nullable_columns == ()
+    assert store.shapes[("shop", "docs", "orders")] == TableShape(
+        {"_id": "text", "price": "numeric", "note": "text"}
+    )
+    assert sync.nullable == []
+
+
+def test_accepting_a_vanished_child_table_drops_all_its_columns():
+    store = FakeSnapshotStore({("shop", "docs", "orders__tags"): TableShape({"value": "text"})})
+
+    accepted = accept_document("orders__tags", orders_sync(), store)
+
+    assert [c.message for c in accepted.changes] == ["value dropped"]
+    assert store.shapes[("shop", "docs", "orders__tags")] == TableShape({})
+
+
+def test_accepting_a_new_child_table_saves_its_first_shape():
+    store = FakeSnapshotStore()
+
+    found = find_schema_changes(
+        MONGO_PIPELINE, MONGO_SETTINGS, "dev", "orders__items", MONGO_ENV, orders_sync(), store
+    )
+
+    assert (found.had_previous_snapshot, found.changes) == (False, ())
+    assert found.shape == TableShape({**ITEM_KEYS, "qty": "bigint"})
+
+
+def test_a_child_table_neither_measured_nor_saved_is_not_in_the_source():
+    with pytest.raises(StepError) as raised:
+        accept_document("orders__notes", orders_sync(), FakeSnapshotStore())
+
+    assert (
+        str(raised.value) == "Step orders: orders__notes not found in Source docs; nothing accepted"
+    )
+
+
+def test_a_mongo_table_without_document_facts_is_refused():
+    sync = RecordingSync(source_facts={"orders": facts_with_types({"_id": "text"})})
+
+    with pytest.raises(StepError, match="Step orders: no document facts reported for orders"):
+        accept_document("orders", sync, FakeSnapshotStore())
+
+
+def test_a_child_table_name_of_a_sql_table_is_not_copied_by_any_step():
+    with pytest.raises(PipelineValidationError) as raised:
+        accept_document("customers__notes", orders_sync(), FakeSnapshotStore())
+
+    assert raised.value.problems == ("customers__notes: no Step in Pipeline shop copies it",)
+
+
+def test_a_child_table_name_unrelated_to_any_mongo_table_is_not_copied():
+    with pytest.raises(PipelineValidationError, match="orders_archive__x: no Step"):
+        accept_document("orders_archive__x", orders_sync(), FakeSnapshotStore())

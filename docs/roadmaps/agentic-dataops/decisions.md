@@ -268,3 +268,9 @@
 - 2026-12-06 | horizon 36 | Facades, not one class: the Store Protocols clash on load/save/forget/clear; h2/h13/h18/h21 table decisions stand, h34/h35 "stores stay separate" scoping superseded — user choice
 - 2026-12-06 | horizon 36 | h36 is done on unit tests at 100%, local Docker e2e 'test_server and duckdb' after each phase and both CI e2e jobs green; no AWS trial or release — user choice
 - 2026-12-06 | horizon 36 | The five adops-schema store modules are one module, adops_store.py, with one facade per Store Protocol; tables and decisions h2/h13/h18/h21 unchanged
+- 2026-12-06 | horizon 37 | h37 is the core Mongo Source, Full Refresh only; Incremental, cursor-field Check and backfill go to h38; wide-field guard, Assistant sampling, cursor-index warning and ADR-0018 Heavy — see horizon-37 roadmap.md
+- 2026-12-06 | horizon 37 | pymongo is an always-installed runtime dependency (no adops[mongo] extra), Server Dockerfile unchanged; ADR-0017 packaging text is amended — user choice, follows h27
+- 2026-12-06 | horizon 37 | h37 is done on 100% unit coverage plus the Connector Test Suite against MongoDB 8 in its own connector-mongo CI job; e2e matrix untouched; no AWS trial or release — user choice
+- 2026-12-06 | horizon 37 | Mongo type pins (columns:, incl. orders__items.qty) and rename: are in h37; a pin misfit or two fields mapping to one column stop the Sync before writing — user choice
+- 2026-12-06 | horizon 37 | Capped, view and time-series rules are enforced at Sync start (before any document is read); adops validate stays offline; ADR-0017 is amended — user choice
+- 2026-12-06 | horizon 37 | Mongo Child tables are their own schema-snapshot rows (table_name like orders__items) so Breaking Changes and accepted-change records name them like any table
