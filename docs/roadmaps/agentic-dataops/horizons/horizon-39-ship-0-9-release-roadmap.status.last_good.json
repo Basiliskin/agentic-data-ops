@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-39-ship-0-9-release-roadmap.json",
   "roadmapTask": "fix the flaky killed-CLI-backfill Postgres e2e test (set_schedule hides stderr) and release h32–h38 to PyPI with matching site wording",
   "createdAt": "2026-12-07T13:03:18Z",
-  "updatedAt": "2026-12-07T14:45:26Z",
+  "updatedAt": "2026-12-07T14:48:21Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -79,11 +79,16 @@
     },
     {
       "phaseId": "bump-version-and-site-wording",
-      "status": "in-progress",
+      "status": "awaiting-verification",
       "attempts": 1,
       "startedAt": "2026-12-07T14:45:26Z",
       "baseRef": "00c05bc60d562aa9401cc9021cf8c362171a2e41",
-      "baseDirty": false
+      "baseDirty": false,
+      "notes": "Files: src/adops/__init__.py, README.md, site/index.html, site/llms-summary.md, pyproject.toml, scripts/build_site.py. __version__ 0.9.0; MongoDB named as a Source on README intro, site Sources bullet, Connectors scorecard row, feature table, llms-summary, PyPI description and JSON-LD; Observability row/table and llms behind-bullet describe the stage/prod volume check on synced tables (no \"anomaly detection\"), lineage gap kept; scores kept (Connectors 2/5, Observability 3/5), caption + llms scorecard bullet say the two rows were re-checked 2026-12-07. blockers.md: h37 questions and h29 flake already resolved in an earlier commit, no change. Ledger files are the only files outside filesAffected.",
+      "unplannedFiles": [
+        "docs/roadmaps/agentic-dataops/horizons/horizon-39-ship-0-9-release-roadmap.status.json",
+        "docs/roadmaps/agentic-dataops/horizons/horizon-39-ship-0-9-release-roadmap.status.last_good.json"
+      ]
     },
     {
       "phaseId": "push-and-publish-v0-9-0",

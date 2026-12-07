@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-39-ship-0-9-release-roadmap.json",
   "roadmapTask": "fix the flaky killed-CLI-backfill Postgres e2e test (set_schedule hides stderr) and release h32–h38 to PyPI with matching site wording",
   "createdAt": "2026-12-07T13:03:18Z",
-  "updatedAt": "2026-12-07T14:48:21Z",
+  "updatedAt": "2026-12-07T15:00:45Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -79,16 +79,85 @@
     },
     {
       "phaseId": "bump-version-and-site-wording",
-      "status": "awaiting-verification",
+      "status": "done",
       "attempts": 1,
       "startedAt": "2026-12-07T14:45:26Z",
       "baseRef": "00c05bc60d562aa9401cc9021cf8c362171a2e41",
       "baseDirty": false,
-      "notes": "Files: src/adops/__init__.py, README.md, site/index.html, site/llms-summary.md, pyproject.toml, scripts/build_site.py. __version__ 0.9.0; MongoDB named as a Source on README intro, site Sources bullet, Connectors scorecard row, feature table, llms-summary, PyPI description and JSON-LD; Observability row/table and llms behind-bullet describe the stage/prod volume check on synced tables (no \"anomaly detection\"), lineage gap kept; scores kept (Connectors 2/5, Observability 3/5), caption + llms scorecard bullet say the two rows were re-checked 2026-12-07. blockers.md: h37 questions and h29 flake already resolved in an earlier commit, no change. Ledger files are the only files outside filesAffected.",
+      "notes": "Files: src/adops/__init__.py, README.md, site/index.html, site/llms-summary.md, pyproject.toml, scripts/build_site.py. __version__ 0.9.0; MongoDB named as a Source on README intro, site Sources bullet, Connectors scorecard row, feature table, llms-summary, PyPI description and JSON-LD; Observability row/table and llms behind-bullet describe the stage/prod volume check on synced tables (no \"anomaly detection\"), lineage gap kept; scores kept (Connectors 2/5, Observability 3/5), caption + llms scorecard bullet say the two rows were re-checked 2026-12-07. blockers.md: h37 questions and h29 flake already resolved in an earlier commit, no change. Ledger files are the only files outside filesAffected. Committed 5e0b7f3 on main (not pushed). Graded 10/10/9/9. Compensation if needed: reset/amend 5e0b7f3 before push; after push, a follow-up revert commit before tagging.",
       "unplannedFiles": [
         "docs/roadmaps/agentic-dataops/horizons/horizon-39-ship-0-9-release-roadmap.status.json",
         "docs/roadmaps/agentic-dataops/horizons/horizon-39-ship-0-9-release-roadmap.status.last_good.json"
-      ]
+      ],
+      "completedAt": "2026-12-07T15:00:45Z",
+      "gateRun": [
+        {
+          "name": "uv-sync",
+          "command": "uv sync",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "uv-sync-locked",
+          "command": "uv sync --locked",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "build-site",
+          "command": "uv run python scripts/build_site.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "unit",
+          "command": "uv run pytest tests/unit --cov",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "bump-version-and-site-wording",
+        "dimensionScores": [
+          {
+            "dimensionId": "version-flows-to-every-consumer",
+            "score": 10,
+            "pass": true,
+            "evidence": "release.yml sed, importlib metadata, uv sync --locked, unit gate (4010 passed, 100% cov, tests unedited) and built-site JSON-LD softwareVersion all confirmed 0.9.0 by command."
+          },
+          {
+            "dimensionId": "mongodb-listed-as-source-consistently",
+            "score": 10,
+            "pass": true,
+            "evidence": "No '3 Source types'; MongoDB on all six surfaces incl. pyproject description and JSON-LD; cost example's '3 Source connections' unchanged."
+          },
+          {
+            "dimensionId": "no-overclaim-vs-adr-0017-0021",
+            "score": 9,
+            "pass": true,
+            "evidence": "No 'anomaly detection'; volume check wording traceable to ADR-0021; lineage gap kept; Mongo Source only. 'sudden' and short scorecard wording slightly vague."
+          },
+          {
+            "dimensionId": "scorecard-html-and-llms-in-step",
+            "score": 9,
+            "pass": true,
+            "evidence": "Connectors 2/5 and Observability 3/5 match in HTML and llms; re-check date with reason; price dates kept; build with link check exit 0. Caption does not say why scores stayed."
+          }
+        ],
+        "overallPass": true
+      }
     },
     {
       "phaseId": "push-and-publish-v0-9-0",
