@@ -274,8 +274,9 @@ def json_ld() -> str:
         "@type": "SoftwareApplication",
         "name": "adops",
         "description": (
-            "Open-source, self-hosted ELT tool: sync from Postgres, MySQL/MariaDB or SQL Server, "
-            "dbt transforms, data quality checks, Dagster schedules and reverse ETL in one install."
+            "Open-source, self-hosted ELT tool: sync from Postgres, MySQL/MariaDB, "
+            "SQL Server or MongoDB, dbt transforms, data quality checks, Dagster schedules "
+            "and reverse ETL in one install."
         ),
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "macOS, Linux",

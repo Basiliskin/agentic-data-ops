@@ -1,7 +1,7 @@
 # adops
 
 > adops is an open-source, self-hosted ELT tool: it copies data from an app's database (Postgres,
-> MySQL/MariaDB or SQL Server) into a Postgres or DuckDB warehouse, transforms it with dbt, runs
+> MySQL/MariaDB, SQL Server or MongoDB) into a Postgres or DuckDB warehouse, transforms it with dbt, runs
 > data quality checks, schedules runs on Dagster and syncs results back (reverse ETL). Pipelines are
 > YAML files in Git, promoted dev → stage → prod through pull requests, and an AI assistant (such as
 > Claude Code, over MCP) builds and tests them in dev only.
@@ -12,16 +12,18 @@
 - Runs on your own machines; warehouse passwords stay in each machine's `.env` and never go to
   GitHub or the AI model. Licence: Apache-2.0.
 - The home page shows a replay of a real terminal session and a Comparison section: a star
-  scorecard (maintainer's own scores, as of 2026-12-04) against mature SaaS taken together, then
+  scorecard (maintainer's own scores, as of 2026-12-04; connectors and observability re-checked 2026-12-07
+  for 0.9, scores kept) against mature SaaS taken together, then
   a feature table against Fivetran, dbt Cloud, Dagster+, Hightouch, Monte Carlo and DIY Airbyte +
   Airflow.
 - Scorecard, adops vs mature SaaS (out of 5): cost 5/2, self-hosting 5/1, data privacy 5/3,
   Git/PR workflow 5/3, AI integration 5/3, developer experience 4/4, connectors 2/5,
   reliability 3/5, observability 3/5, enterprise features 1/5, support 1/5, customization 5/3,
   small startup 5/3, large enterprise 2/5.
-- Where adops is behind: self-hosted only with community support and no SLA; 3 Source types
-  (Postgres, MySQL/MariaDB, SQL Server) and a Postgres or DuckDB warehouse only; no anomaly
-  detection; no web app of its own (CLI, Dagster UI, Claude Code); no SSO or user roles.
+- Where adops is behind: self-hosted only with community support and no SLA; 4 database
+  Sources (Postgres, MySQL/MariaDB, SQL Server, MongoDB) and a Postgres or DuckDB warehouse only;
+  no SaaS API Sources; volume checks cover synced tables in stage and prod only, with no
+  lineage-wide incident view; no web app of its own (CLI, Dagster UI, Claude Code); no SSO or user roles.
 - Prices as of 2026-12-04, from each vendor's public pricing page: Fivetran Free $0 up to 500,000
   MAR, paid plans quote only; dbt Cloud Developer free, Starter $100 per user per month; Dagster+
   Solo $10 per month plus $0.040 per credit, Starter $100 per month plus $0.035 per credit;

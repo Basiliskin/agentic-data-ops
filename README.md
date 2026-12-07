@@ -8,7 +8,7 @@
 ![adops overview: Sources flow through dlt extract and load, dbt transform, Dagster orchestration, data quality checks and reverse ETL, with an AI assistant on top](https://raw.githubusercontent.com/Basiliskin/agentic-data-ops/main/assets/agentic-dataops-platform-overview.png)
 
 **adops** is an open-source **ELT / ETL tool** for data engineering that you run on your own
-machines. It copies data from your app's database (Postgres, MySQL/MariaDB or SQL Server) into a
+machines. It copies data from your app's database (Postgres, MySQL/MariaDB, SQL Server or MongoDB) into a
 **data warehouse** (Postgres or DuckDB), transforms it with **dbt**, runs **data quality checks**
 that stop bad data before it spreads, and sends the results back into your app (**reverse ETL**).
 Pipelines are YAML files in Git, scheduled by **Dagster**, promoted from dev to stage to prod through
@@ -18,7 +18,7 @@ One `uv tool install adops` gives you the whole data pipeline: extract and load,
 schedule, deploy and reverse sync, already wired together. You don't have to connect a loader (such
 as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yourself.
 
-> **Status: 0.8.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
+> **Status: 0.9.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
 > through GitHub (pull request → stage → release → prod) is proven on real self-hosted runners.
 > `adops init` starts your own Project with a working Starter Pipeline, and `adops upgrade` keeps
 > it current. Docs and a comparison with SaaS tools: https://basiliskin.github.io/agentic-data-ops/

@@ -1,7 +1,7 @@
 [project]
 name = "adops"
 dynamic = ["version"]
-description = "Open-source, self-hosted ELT/ETL pipelines: sync Postgres, MySQL/MariaDB or SQL Server into a Postgres or DuckDB warehouse, transform with dbt, run data quality checks and reverse ETL, with an AI assistant over MCP."
+description = "Open-source, self-hosted ELT/ETL pipelines: sync Postgres, MySQL/MariaDB, SQL Server or MongoDB into a Postgres or DuckDB warehouse, transform with dbt, run data quality checks and reverse ETL, with an AI assistant over MCP."
 readme = "README.md"
 requires-python = ">=3.12"
 authors = [{ name = "Dimitry Katz" }]
