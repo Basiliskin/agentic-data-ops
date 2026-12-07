@@ -2,17 +2,23 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-39-ship-0-9-release-roadmap.json",
   "roadmapTask": "fix the flaky killed-CLI-backfill Postgres e2e test (set_schedule hides stderr) and release h32–h38 to PyPI with matching site wording",
   "createdAt": "2026-12-07T13:03:18Z",
-  "updatedAt": "2026-12-07T13:03:18Z",
+  "updatedAt": "2026-12-07T13:16:51Z",
   "roadmapRevision": 0,
   "phases": [
     {
       "phaseId": "set-schedule-retry-and-show-output",
-      "status": "in-progress",
+      "status": "awaiting-verification",
       "attempts": 1,
       "startedAt": "2026-12-07T13:03:18Z",
       "baseRef": "160a6141ffefac93cac0bb949da8d01241dbd72b",
       "baseDirty": true,
-      "notes": "already dirty at start: MAP.md, blockers.md, decisions.md, discoveries.md, state.md, horizon-39 roadmap .json/.md"
+      "notes": "already dirty at start: MAP.md, blockers.md, decisions.md, discoveries.md, state.md, horizon-39 roadmap .json/.md | changed: tests/e2e/test_server.py (set_schedule: 5 s monotonic retry at 1 s interval, check off, text output; pytest.fail shows action, command, return code, stdout, stderr, daemon log tail; constants SCHEDULE_RETRY_SECONDS/INTERVAL), blockers.md (h29 flake + 7 h37 questions resolved). Local e2e [postgres] killed-CLI case 5/5: 162.53s, 182.84s, 130.25s, 164.92s, 129.99s, each \"1 passed, 21 deselected\". ruff, Identifier Guard, unit 4010 passed 100% cov green.",
+      "unplannedFiles": [
+        "docs/roadmaps/agentic-dataops/decisions.md",
+        "docs/roadmaps/agentic-dataops/horizons/horizon-39-ship-0-9-release-roadmap.json",
+        "docs/roadmaps/agentic-dataops/horizons/horizon-39-ship-0-9-release-roadmap.md",
+        "docs/roadmaps/agentic-dataops/horizons/horizon-39-ship-0-9-release-roadmap.status.json"
+      ]
     },
     {
       "phaseId": "bump-version-and-site-wording",

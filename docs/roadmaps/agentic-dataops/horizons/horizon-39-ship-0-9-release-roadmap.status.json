@@ -2,23 +2,80 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-39-ship-0-9-release-roadmap.json",
   "roadmapTask": "fix the flaky killed-CLI-backfill Postgres e2e test (set_schedule hides stderr) and release h32–h38 to PyPI with matching site wording",
   "createdAt": "2026-12-07T13:03:18Z",
-  "updatedAt": "2026-12-07T13:16:51Z",
+  "updatedAt": "2026-12-07T13:24:14Z",
   "roadmapRevision": 0,
   "phases": [
     {
       "phaseId": "set-schedule-retry-and-show-output",
-      "status": "awaiting-verification",
+      "status": "done",
       "attempts": 1,
       "startedAt": "2026-12-07T13:03:18Z",
       "baseRef": "160a6141ffefac93cac0bb949da8d01241dbd72b",
       "baseDirty": true,
-      "notes": "already dirty at start: MAP.md, blockers.md, decisions.md, discoveries.md, state.md, horizon-39 roadmap .json/.md | changed: tests/e2e/test_server.py (set_schedule: 5 s monotonic retry at 1 s interval, check off, text output; pytest.fail shows action, command, return code, stdout, stderr, daemon log tail; constants SCHEDULE_RETRY_SECONDS/INTERVAL), blockers.md (h29 flake + 7 h37 questions resolved). Local e2e [postgres] killed-CLI case 5/5: 162.53s, 182.84s, 130.25s, 164.92s, 129.99s, each \"1 passed, 21 deselected\". ruff, Identifier Guard, unit 4010 passed 100% cov green.",
+      "notes": "already dirty at start: MAP.md, blockers.md, decisions.md, discoveries.md, state.md, horizon-39 roadmap .json/.md | changed: tests/e2e/test_server.py (set_schedule: 5 s monotonic retry at 1 s interval, check off, text output; pytest.fail shows action, command, return code, stdout, stderr, daemon log tail; constants SCHEDULE_RETRY_SECONDS/INTERVAL), blockers.md (h29 flake + 7 h37 questions resolved). Local e2e [postgres] killed-CLI case 5/5: 162.53s, 182.84s, 130.25s, 164.92s, 129.99s, each \"1 passed, 21 deselected\". ruff, Identifier Guard, unit 4010 passed 100% cov green. | graded 10/10/10/9 by helper; committed 192f2fa",
       "unplannedFiles": [
         "docs/roadmaps/agentic-dataops/decisions.md",
         "docs/roadmaps/agentic-dataops/horizons/horizon-39-ship-0-9-release-roadmap.json",
         "docs/roadmaps/agentic-dataops/horizons/horizon-39-ship-0-9-release-roadmap.md",
         "docs/roadmaps/agentic-dataops/horizons/horizon-39-ship-0-9-release-roadmap.status.json"
-      ]
+      ],
+      "completedAt": "2026-12-07T13:24:14Z",
+      "gateRun": [
+        {
+          "name": "ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "unit",
+          "command": "uv run pytest tests/unit --cov",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "e2e-killed-cli-postgres x5",
+          "command": "uv run pytest tests/e2e -m e2e -k \"test_killed_cli_backfill_fails_alerts_once_and_frees_the_schedule and postgres\"",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "set-schedule-retry-and-show-output",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "bounded-retry-window",
+            "score": 10,
+            "pass": true,
+            "evidence": "monotonic 5 s deadline, constants under POLL_SECONDS, deadline check before sleep so no sleep after the last failed try"
+          },
+          {
+            "dimensionId": "failure-message-shows-dagster-output",
+            "score": 10,
+            "pass": true,
+            "evidence": "labelled action/window, command, return code, stdout, stderr (text=True), daemon log tail, from last try"
+          },
+          {
+            "dimensionId": "callers-and-killed-cli-case-unchanged",
+            "score": 10,
+            "pass": true,
+            "evidence": "diff is 2 hunks: constants + set_schedule body; 5 call sites unchanged; killed-CLI test untouched"
+          },
+          {
+            "dimensionId": "five-local-passes-evidence",
+            "score": 9,
+            "pass": true,
+            "evidence": "5/5 1 passed (162.53/182.84/130.25/164.92/129.99 s) on committed code; no pre-change duration measured"
+          }
+        ]
+      }
     },
     {
       "phaseId": "bump-version-and-site-wording",
