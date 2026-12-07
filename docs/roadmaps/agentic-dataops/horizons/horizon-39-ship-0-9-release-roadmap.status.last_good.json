@@ -1,0 +1,28 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-39-ship-0-9-release-roadmap.json",
+  "roadmapTask": "fix the flaky killed-CLI-backfill Postgres e2e test (set_schedule hides stderr) and release h32–h38 to PyPI with matching site wording",
+  "createdAt": "2026-12-07T13:03:18Z",
+  "updatedAt": "2026-12-07T13:03:18Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "set-schedule-retry-and-show-output",
+      "status": "in-progress",
+      "attempts": 1,
+      "startedAt": "2026-12-07T13:03:18Z",
+      "baseRef": "160a6141ffefac93cac0bb949da8d01241dbd72b",
+      "baseDirty": true,
+      "notes": "already dirty at start: MAP.md, blockers.md, decisions.md, discoveries.md, state.md, horizon-39 roadmap .json/.md"
+    },
+    {
+      "phaseId": "bump-version-and-site-wording",
+      "status": "not-started",
+      "attempts": 0
+    },
+    {
+      "phaseId": "push-and-publish-v0-9-0",
+      "status": "not-started",
+      "attempts": 0
+    }
+  ]
+}

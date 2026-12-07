@@ -55,6 +55,8 @@ EVERY_MINUTE = "* * * * *"
 SCHEDULE = "shop_sync_schedule"
 SCHEDULED_RUN_DEADLINE_SECONDS = 240
 POLL_SECONDS = 5
+SCHEDULE_RETRY_SECONDS = 5
+SCHEDULE_RETRY_INTERVAL = 1
 FINISHED_UNSUCCESSFULLY = ("FAILURE", "CANCELED")
 SERVER_SERVICES = ("dagster_daemon", "dagster_webserver")
 PIPELINE = "shop_sync"
@@ -728,7 +730,22 @@ def set_schedule(server, action):
         *server.compose, "exec", "-T", SERVER_SERVICES[0],
         "dagster", "schedule", action, SCHEDULE, "-w", "/project/server/workspace.yaml",
     ]  # fmt: skip
-    subprocess.run(command, cwd=server.demo.project, check=True, capture_output=True)
+    deadline = time.monotonic() + SCHEDULE_RETRY_SECONDS
+    while True:
+        result = subprocess.run(command, cwd=server.demo.project, capture_output=True, text=True)
+        if result.returncode == 0:
+            return
+        if time.monotonic() + SCHEDULE_RETRY_INTERVAL > deadline:
+            break
+        time.sleep(SCHEDULE_RETRY_INTERVAL)
+    pytest.fail(
+        f"dagster schedule {action} still failing after {SCHEDULE_RETRY_SECONDS}s of retries\n"
+        f"command: {' '.join(command)}\n"
+        f"return code: {result.returncode}\n"
+        f"stdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}\n"
+        f"dagster_daemon log tail:\n{server.daemon_log_tail()}"
+    )
 
 
 @pytest.mark.parametrize("demo", ["postgres"], indirect=True)

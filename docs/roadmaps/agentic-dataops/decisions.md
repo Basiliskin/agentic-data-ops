@@ -281,3 +281,6 @@
 - 2026-12-06 | horizon 38 | An Incremental Mongo table with no saved cursor (first run or switch from Full Refresh) loads with replace and dlt root keys; later runs merge on _id — user choice
 - 2026-12-06 | horizon 38 | A Child table with no rows in an Incremental batch is not a Breaking Change; missing Child tables count as dropped only on Full Refresh — user choice
 - 2026-12-06 | horizon 38 | h38 is done on 100% unit coverage plus real-MongoDB connector cases on a draft PR (nothing merged); e2e matrix untouched; no AWS trial or release — user choice, follows h37
+- 2026-12-07 | horizon 39 | Release h32-h38 as adops 0.9.0 (minor bump: MongoDB Source + volume_anomaly + pymongo dependency) — user choice
+- 2026-12-07 | horizon 39 | e2e set_schedule retries a few seconds on failure, then fails showing Dagster's stdout/stderr + daemon log tail; no skip/xfail of the killed-CLI case — user choice
+- 2026-12-07 | horizon 39 | Flake-fix proof = the Postgres killed-CLI-backfill case passes 5 times in a row locally, then all CI jobs green on main before tag v0.9.0 — user choice
