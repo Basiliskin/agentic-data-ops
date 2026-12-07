@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-39-ship-0-9-release-roadmap.json",
   "roadmapTask": "fix the flaky killed-CLI-backfill Postgres e2e test (set_schedule hides stderr) and release h32–h38 to PyPI with matching site wording",
   "createdAt": "2026-12-07T13:03:18Z",
-  "updatedAt": "2026-12-07T15:00:45Z",
+  "updatedAt": "2026-12-07T18:04:23Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -161,8 +161,57 @@
     },
     {
       "phaseId": "push-and-publish-v0-9-0",
-      "status": "not-started",
-      "attempts": 0
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-07T15:01:33Z",
+      "baseRef": "55ec3ae9c7873837cc2d81d8ab7721153042b14d",
+      "baseDirty": false,
+      "failures": [
+        {
+          "at": "2026-12-07T15:21:05Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "gate",
+          "gate": "release.yml run 47852762355 (Publish: uv publish --trusted-publishing always)",
+          "detail": "403 Forbidden: New uploads are temporarily disabled (PyPI incident opened 15:19:52Z, 25 s before the upload); version check + build green, nothing uploaded",
+          "resolvedBy": "retry",
+          "resolution": "PyPI re-enabled uploads 16:01Z; gh run rerun 47852762355 --failed (attempt 2) published 0.9.0, same tag and sha"
+        }
+      ],
+      "notes": "No source files changed. git push origin main (160a614..55ec3ae). ci.yml 47848933460 green on 55ec3ae, all 7 jobs (e2e Postgres 17m49s, DuckDB 16m45s); pages.yml 47848933600 green, live site + llms.txt checked by curl (MongoDB present, old wording absent, softwareVersion 0.9.0). Tag v0.9.0 on 55ec3ae via git tag/git push. release.yml 47852762355: attempt 1 Publish 403 (PyPI upload outage), attempt 2 green. PyPI JSON lists 0.9.0 wheel+sdist. Clean venv (Python 3.13, scratchpad, uv pip --no-cache adops==0.9.0): adops --version 0.9.0, pymongo 4.20.2. System python 3.15 cannot install dagster deps. Ledger + state.md line are the only repo files. Compensation known: a broken 0.9.0 is yanked on PyPI and fixed as 0.9.1; not needed.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-07T18:04:23Z",
+      "gradeResult": {
+        "phaseId": "push-and-publish-v0-9-0",
+        "dimensionScores": [
+          {
+            "dimensionId": "tag-only-on-green-exact-commit",
+            "score": 10,
+            "pass": true,
+            "evidence": "v0.9.0 = 55ec3ae; ci 47848933460 all 7 jobs success, e2e 17m49s/16m45s; tag after last job (15:19:32Z < 15:20:04Z); pages 47848933600 success; __version__ 0.9.0; no gh release. 10: run ids + durations recorded and match gh."
+          },
+          {
+            "dimensionId": "release-workflow-published",
+            "score": 10,
+            "pass": true,
+            "evidence": "release 47852762355 attempt 2 success, version check/build/publish green; PyPI JSON 0.9.0 wheel + sdist, requires pymongo<5,>=4. 10: run id and failed attempt 1 recorded, both file types checked."
+          },
+          {
+            "dimensionId": "clean-install-pulls-pymongo",
+            "score": 10,
+            "pass": true,
+            "evidence": "Grader re-ran in fresh scratchpad venv (Python 3.13): uv pip install --no-cache adops==0.9.0 ok; adops --version 0.9.0; pymongo 4.20.2 by metadata. 10: exact pin, no cache, outside repo, CLI + metadata."
+          },
+          {
+            "dimensionId": "live-site-shows-new-wording",
+            "score": 9,
+            "pass": true,
+            "evidence": "Live home page: MongoDB x5, old phrases 0, softwareVersion 0.9.0, volume-check wording; llms.txt MongoDB x3, old phrases 0. 9: says volume check, not volume_anomaly verbatim."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": "ruff: pass; identifier-guard: pass; ci.yml 47848933460: pass; pages.yml 47848933600: pass; release.yml 47852762355 (attempt 2): pass"
     }
   ]
 }

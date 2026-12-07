@@ -79,3 +79,4 @@
 - 2026-12-06 | horizon 38 | planned | 6 phases (cursor_field_present Check, cursor-filtered Mongo reads, Incremental merge on _id, Mongo backfill, real-MongoDB connector cases + draft PR, docs); gate passed (0 — see horizon-38 roadmap.md
 - 2026-12-06 | horizon 38 | completed — 6/6 phases (Incremental Mongo Syncs: cursor_field_present, $gte read + merge on _id, Mongo backfill, connector cases, docs); 0 amendments, 0 overrides
 - 2026-12-07 | horizon 39 | planned | 3 phases (set_schedule retry + error output, 0.9.0 bump + site wording, CI-gated tag + PyPI publish); gate passed (0 blockers, 0 major, 11 minor)
+- 2026-12-07 | horizon 39 | completed | 3 phases; adops 0.9.0 on PyPI from tag v0.9.0 (55ec3ae), ci 47848933460 green, release run 47852762355 (attempt 2 after PyPI upload outage)

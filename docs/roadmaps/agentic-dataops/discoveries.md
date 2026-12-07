@@ -265,3 +265,4 @@
 - 2026-12-07 | horizon 39 | guard g1/g2/g7: Identifier Guard on site/README: Identifier Guard scans site/*.html, site/llms-summary.md, README.md in pre-commit, CI unit job and pages.yml; no unit test asserts site wording.
 - 2026-12-07 | horizon 39 | guard g8: Skill text: Banned commands must not appear in Skill templates; this release touches no templates.
 - 2026-12-07 | horizon 39 | needs: blockers to close: present: blockers.md:91 open h29 e2e-flake line; :96-102 seven h37 Incremental-Mongo questions answered by h38. MAP.md, blockers.md, discoveries.md, state.md have uncommitted changes.
+- 2026-12-07 | horizon 39 | install | pip install adops==0.9.0 fails on Python 3.15: dagster-postgres 0.29.30+ requires <3.15 [pyproject.toml] → cap requires-python or document supported Pythons
