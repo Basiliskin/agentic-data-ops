@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
@@ -40,6 +41,7 @@ from adops.domain.accepted_change_record import AcceptedChangeRecord
 from adops.domain.checks import SourceFacts
 from adops.domain.document_shape import ChildLoadFacts
 from adops.domain.errors import PipelineValidationError
+from adops.domain.pii import EnvironmentKind, PiiTreatment
 from adops.domain.schema_snapshot import BreakingChange, BreakingChangeKind, TableShape
 
 ORDERS_BEFORE = {"id": "integer", "updated_at": "timestamptz", "customer_id": "integer"}
@@ -258,7 +260,7 @@ def test_a_duckdb_warehouse_needs_no_warehouse_secret():
     duckdb = ResolvedDuckDb(path=DUCKDB_PATH)
     assert accepted.nullable_columns == ("customer_id",)
     assert store.shapes[("shop", "shop", "orders")] == TableShape(CHANGED_ORDERS)
-    assert store.warehouses == [duckdb, duckdb]
+    assert store.warehouses == [duckdb, duckdb, duckdb]
     assert sync.connections[1:] == [duckdb]
 
 
@@ -372,7 +374,7 @@ def test_a_branch_is_reported_under_its_name_with_stage_settings():
     assert accepted.environment == "br_feat"
     assert accepted.changes == (CUSTOMER_ID_DROPPED,)
     assert sync.connections[0].host == "shop-stage.internal"
-    assert [w.host for w in store.warehouses] == ["warehouse-stage.internal"] * 2
+    assert [w.host for w in store.warehouses] == ["warehouse-stage.internal"] * 3
 
 
 def record(record_id, *changes, pipeline="shop", table="orders"):
@@ -572,3 +574,304 @@ def test_a_child_table_name_of_a_sql_table_is_not_copied_by_any_step():
 def test_a_child_table_name_unrelated_to_any_mongo_table_is_not_copied():
     with pytest.raises(PipelineValidationError, match="orders_archive__x: no Step"):
         accept_document("orders_archive__x", orders_sync(), FakeSnapshotStore())
+
+
+KEEP_EMAIL = PIPELINE.replace(
+    "      - name: customers\n        mode: full_refresh\n        primary_key: id\n",
+    "      - name: customers\n        mode: full_refresh\n        primary_key: id\n"
+    "        pii: {email: keep}\n",
+)
+CUSTOMERS_BEFORE = {"id": "integer", "email": "character varying"}
+EMAIL_HASHED = BreakingChange("email", BreakingChangeKind.RETYPED, "varchar", "text")
+
+
+def customers_store() -> FakeSnapshotStore:
+    return FakeSnapshotStore({("shop", "shop", "customers"): TableShape(CUSTOMERS_BEFORE)})
+
+
+def test_dev_accepts_a_kept_column_as_hashed_and_the_next_dev_run_passes():
+    store = customers_store()
+    sync = RecordingSync()
+
+    def rerun():
+        return run_pipeline(KEEP_EMAIL, SETTINGS, "dev", ENV, sync, store, FixedClock())
+
+    halted = rerun()
+    accepted = accept("customers", KEEP_EMAIL, sync=sync, store=store)
+    passed = rerun()
+
+    assert halted.steps[0].error == (
+        "Step customers: Breaking Change in customers: email retyped (varchar -> text)"
+    )
+    assert accepted.changes == (EMAIL_HASHED,)
+    assert accepted.shape == TableShape({"id": "integer", "email": "text"})
+    assert passed.succeeded
+
+
+@pytest.mark.parametrize(
+    ("environment_name", "changes"), [(None, ()), ("br_feat", (EMAIL_HASHED,))]
+)
+def test_a_kept_column_is_raw_in_stage_and_hashed_in_a_branch_using_stage_settings(
+    environment_name, changes
+):
+    found = find_schema_changes(
+        KEEP_EMAIL,
+        STAGE_SETTINGS,
+        "stage",
+        "customers",
+        ENV,
+        RecordingSync(),
+        customers_store(),
+        environment_name,
+    )
+
+    assert found.changes == changes
+
+
+def test_a_branch_accepts_a_kept_column_as_hashed():
+    store = customers_store()
+
+    accepted = accept_schema(
+        KEEP_EMAIL,
+        STAGE_SETTINGS,
+        "stage",
+        "customers",
+        ENV,
+        RecordingSync(),
+        store,
+        environment_name="br_feat",
+    )
+
+    assert accepted.changes == (EMAIL_HASHED,)
+    assert store.shapes[("shop", "shop", "customers")] == TableShape(
+        {"id": "integer", "email": "text"}
+    )
+
+
+def test_dev_accepts_a_hashed_child_table_column_and_the_next_run_passes():
+    pipeline = MONGO_PIPELINE.replace(
+        "        columns: {price: decimal}\n",
+        "        columns: {price: decimal}\n        pii: {orders__items.qty: hash}\n",
+    )
+    store = FakeSnapshotStore({ITEMS_SNAPSHOT: TableShape({**ITEM_KEYS, "qty": "bigint"})})
+    sync = orders_sync()
+
+    def rerun():
+        return run_pipeline(pipeline, MONGO_SETTINGS, "dev", MONGO_ENV, sync, store, FixedClock())
+
+    halted = rerun()
+    accepted = accept(
+        "orders__items", pipeline, env=MONGO_ENV, sync=sync, store=store, settings=MONGO_SETTINGS
+    )
+    passed = rerun()
+
+    assert halted.steps[0].error == (
+        "Step orders: Breaking Change in orders__items: qty retyped (bigint -> text)"
+    )
+    assert accepted.shape == TableShape({**ITEM_KEYS, "qty": "text"})
+    assert passed.succeeded
+
+
+def test_dev_accepting_a_kept_column_reloads_the_table_before_saving_the_snapshot():
+    store = customers_store()
+    sync = RecordingSync(reload_notes=("Dropped an unfinished load: test",))
+    order: list[str] = []
+    record_reload, record_save = sync.drop_tables_for_reload, store.save
+
+    def drop_tables_for_reload(step, tables, warehouse):
+        order.append("reload")
+        return record_reload(step, tables, warehouse)
+
+    def save(*args, **kwargs):
+        order.append("save")
+        record_save(*args, **kwargs)
+
+    sync.drop_tables_for_reload = drop_tables_for_reload
+    store.save = save
+
+    accepted = accept("customers", KEEP_EMAIL, sync=sync, store=store)
+
+    assert order == ["reload", "save"]
+    assert sync.reloaded == [("customers", ("customers",))]
+    assert accepted.reloaded_tables == ("customers",)
+    assert accepted.notes == ("Dropped an unfinished load: test",)
+
+
+def test_a_failed_reload_saves_no_snapshot():
+    store = customers_store()
+    sync = RecordingSync(fail_reload=RuntimeError("reload failed"))
+
+    with pytest.raises(RuntimeError, match="reload failed"):
+        accept("customers", KEEP_EMAIL, sync=sync, store=store)
+
+    assert store.saves == []
+
+
+def branch_found(environment_name: str | None) -> FoundSchemaChanges:
+    return find_schema_changes(
+        KEEP_EMAIL,
+        STAGE_SETTINGS,
+        "stage",
+        "customers",
+        ENV,
+        RecordingSync(),
+        customers_store(),
+        environment_name,
+    )
+
+
+def test_a_branch_accept_takes_the_branch_kind_not_stages_and_reloads():
+    found = branch_found("br_feat")
+    sync = RecordingSync()
+
+    accepted = apply_schema_acceptance(found, sync, customers_store())
+
+    assert found.environment_kind is EnvironmentKind.BRANCH
+    assert branch_found(None).environment_kind is EnvironmentKind.STAGE
+    assert accepted.reloaded_tables == ("customers",)
+    assert sync.reloaded == [("customers", ("customers",))]
+
+
+def test_the_same_change_found_under_stage_kind_reloads_nothing():
+    found = replace(branch_found("br_feat"), environment_kind=EnvironmentKind.STAGE)
+    sync = RecordingSync()
+
+    accepted = apply_schema_acceptance(found, sync, customers_store())
+
+    assert accepted.reloaded_tables == ()
+    assert sync.reloaded == []
+
+
+def test_an_accept_without_a_pii_change_reloads_nothing():
+    store = FakeSnapshotStore({("shop", "shop", "orders"): TableShape(ORDERS_BEFORE)})
+    sync = RecordingSync(source_facts={"orders": facts_with_types(CHANGED_ORDERS)})
+
+    accepted = accept(sync=sync, store=store)
+
+    assert accepted.reloaded_tables == ()
+    assert "drop_tables_for_reload" not in [call for call, _ in sync.calls]
+
+
+def test_accepting_a_hashed_child_table_column_reloads_its_collection():
+    pipeline = MONGO_PIPELINE.replace(
+        "        columns: {price: decimal}\n",
+        "        columns: {price: decimal}\n        pii: {orders__items.qty: hash}\n",
+    )
+    store = FakeSnapshotStore({ITEMS_SNAPSHOT: TableShape({**ITEM_KEYS, "qty": "bigint"})})
+    sync = orders_sync()
+
+    accepted = accept(
+        "orders__items", pipeline, env=MONGO_ENV, sync=sync, store=store, settings=MONGO_SETTINGS
+    )
+
+    assert accepted.reloaded_tables == ("orders",)
+    assert sync.reloaded == [("orders", ("orders",))]
+
+
+HASH_EMAIL = KEEP_EMAIL.replace("pii: {email: keep}", "pii: {email: hash}")
+TEXT_CUSTOMERS = {"id": "integer", "email": "text"}
+CUSTOMERS_KEY = ("shop", "shop", "customers")
+
+
+def text_customers(recorded=None) -> tuple[FakeSnapshotStore, RecordingSync]:
+    store = FakeSnapshotStore({CUSTOMERS_KEY: TableShape(TEXT_CUSTOMERS)})
+    store.treatments[CUSTOMERS_KEY] = recorded or {}
+    sync = RecordingSync(source_facts={"customers": facts_with_types(TEXT_CUSTOMERS)})
+    return store, sync
+
+
+def test_dev_accept_reloads_a_newly_hashed_text_column_before_saving_its_treatment():
+    store, sync = text_customers()
+    order: list[str] = []
+    record_reload, record_save = sync.drop_tables_for_reload, store.save
+
+    def drop_tables_for_reload(step, tables, warehouse):
+        order.append("reload")
+        return record_reload(step, tables, warehouse)
+
+    def save(*args, **kwargs):
+        order.append("save")
+        record_save(*args, **kwargs)
+
+    sync.drop_tables_for_reload = drop_tables_for_reload
+    store.save = save
+
+    accepted = accept("customers", HASH_EMAIL, sync=sync, store=store)
+
+    assert accepted.changes == ()
+    assert accepted.reloaded_tables == ("customers",)
+    assert order == ["reload", "save"]
+    assert store.treatments[CUSTOMERS_KEY] == {"email": PiiTreatment.HASH}
+
+
+def test_a_failed_tightening_reload_keeps_the_old_treatment_to_be_found_again():
+    store, failing = text_customers()
+    failing.fail_reload = RuntimeError("reload failed")
+
+    with pytest.raises(RuntimeError, match="reload failed"):
+        accept("customers", HASH_EMAIL, sync=failing, store=store)
+    found = find_schema_changes(
+        HASH_EMAIL, SETTINGS, "dev", "customers", ENV, RecordingSync(), store
+    )
+
+    assert store.saves == []
+    assert store.treatments[CUSTOMERS_KEY] == {}
+    assert found.tightened_tables == ("customers",)
+
+
+def test_dev_accept_of_a_loosened_column_reloads_nothing_and_records_it():
+    store, sync = text_customers({"email": PiiTreatment.HASH})
+
+    accepted = accept("customers", sync=sync, store=store)
+
+    assert accepted.reloaded_tables == ()
+    assert sync.reloaded == []
+    assert store.treatments[CUSTOMERS_KEY] == {}
+
+
+def test_accepting_a_table_with_no_snapshot_reloads_nothing():
+    _, sync = text_customers()
+    store = FakeSnapshotStore()
+
+    accepted = accept("customers", HASH_EMAIL, sync=sync, store=store)
+
+    assert accepted.reloaded_tables == ()
+    assert sync.reloaded == []
+    assert store.treatments[CUSTOMERS_KEY] == {"email": PiiTreatment.HASH}
+
+
+def test_a_branch_accept_reloads_a_text_column_kept_in_stage():
+    store, sync = text_customers()
+
+    accepted = accept_schema(
+        KEEP_EMAIL,
+        STAGE_SETTINGS,
+        "stage",
+        "customers",
+        ENV,
+        sync,
+        store,
+        environment_name="br_feat",
+    )
+
+    assert accepted.changes == ()
+    assert accepted.reloaded_tables == ("customers",)
+    assert store.treatments[CUSTOMERS_KEY] == {"email": PiiTreatment.HASH}
+
+
+def test_accepting_a_newly_hashed_child_table_text_column_reloads_its_collection():
+    pipeline = MONGO_PIPELINE.replace(
+        "        columns: {price: decimal}\n",
+        "        columns: {price: decimal}\n        pii: {orders__items.qty: hash}\n",
+    )
+    store = FakeSnapshotStore({ITEMS_SNAPSHOT: TableShape({**ITEM_KEYS, "qty": "text"})})
+    store.treatments[ITEMS_SNAPSHOT] = {}
+    sync = orders_sync({"_id": "objectid", "items": [{"qty": "string"}]})
+
+    accepted = accept(
+        "orders__items", pipeline, env=MONGO_ENV, sync=sync, store=store, settings=MONGO_SETTINGS
+    )
+
+    assert accepted.changes == ()
+    assert accepted.reloaded_tables == ("orders",)
+    assert store.treatments[ITEMS_SNAPSHOT] == {"qty": PiiTreatment.HASH}

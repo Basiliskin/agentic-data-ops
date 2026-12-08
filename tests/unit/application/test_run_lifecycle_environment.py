@@ -19,6 +19,7 @@ from run_lifecycle_fakes import FakeProjectSource, NoticeRecorder, run_context
 
 from adops.application import run_lifecycle
 from adops.application.environment_warehouse import Opener, SyncRewind
+from adops.application.pii_plan import NO_SALT_SETTING, PiiPlan
 from adops.application.ports import (
     LOADED,
     ProjectReadError,
@@ -29,8 +30,11 @@ from adops.application.ports import (
 )
 from adops.application.run_lifecycle import run_in_environment, sees_own_environment_only
 from adops.application.run_pipeline import InOrderOrchestrator, RunPlan, Sync, current_fingerprints
+from adops.application.secrets import MissingSecretError
 from adops.domain.deploy_rerun import DeployState, settings_marker
+from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_pipeline, load_project_settings
+from adops.domain.pii import PiiTreatment
 
 PROD = "prod"
 PROD_SECRET = "s3cr3t-prod-warehouse-sentinel"
@@ -404,3 +408,103 @@ def test_an_unreadable_deploy_state_fails_the_first_step_naming_only_the_error_t
     assert result.steps[0].error == "Step customers: deploy state store: RuntimeError"
     assert not result.retryable
     assert prod.sync_calls == [] and prod.sync.calls == []
+
+
+# PII Plan: built before the Sync, salt resolved only when a column hashes
+
+PII_SALT = "s3cr3t-pii-salt-sentinel"
+
+
+def with_pii(setting: str) -> str:
+    return PIPELINE.replace("        primary_key: id\n", f"        primary_key: id\n{setting}", 1)
+
+
+def pii_source(
+    setting: str, salt: str | None = PII_SALT, settings: str = PROD_SETTINGS, **options
+) -> FakeProjectSource:
+    variables = dict(PROD_ENV) if salt is None else {**PROD_ENV, "PII_SALT": salt}
+    return FakeProjectSource(
+        settings="pii_salt_env: PII_SALT\n" + settings,
+        pipelines={"shop": with_pii(setting)},
+        variables=variables,
+        **options,
+    )
+
+
+HASH_EMAIL = "        pii: {email: hash}\n"
+KEEP_EMAIL = "        pii: {email: keep}\n"
+
+
+def test_a_run_hands_its_pii_plan_with_the_salt_to_the_sync(warehouse):
+    context = run_context(warehouse, source=pii_source(HASH_EMAIL))
+
+    assert run_in_environment(context, "shop", "dev").succeeded
+
+    [plan] = warehouse.pii_plans
+    assert plan is not None
+    assert plan.treatments("customers", "customers") == {"email": PiiTreatment.HASH}
+    assert plan.salt == PII_SALT
+    assert warehouse.sync_calls == [("shop", None)]
+
+
+def test_a_backfill_hands_the_sync_the_same_pii_plan(prod):
+    rewind = SyncRewind("orders", datetime(2026, 3, 1, tzinfo=UTC))
+    context = run_context(prod, source=pii_source(HASH_EMAIL))
+
+    assert run_in_environment(context, "shop", PROD, rewind=rewind).succeeded
+
+    [plan] = prod.pii_plans
+    assert plan is not None
+    assert plan.treatments("customers", "customers") == {"email": PiiTreatment.HASH}
+    assert prod.sync_calls == [("shop", rewind)]
+
+
+def test_a_recorded_run_hands_its_pii_plan_to_the_sync(warehouse):
+    context = run_context(warehouse, source=pii_source(HASH_EMAIL))
+
+    assert run_lifecycle.run_and_record(context, "shop", "dev").succeeded
+
+    [plan] = warehouse.pii_plans
+    assert plan is not None and plan.salt == PII_SALT
+
+
+@pytest.mark.parametrize("salt", [None, ""])
+@pytest.mark.parametrize("setting", [HASH_EMAIL, KEEP_EMAIL])
+def test_a_missing_salt_stops_a_dev_run_before_its_sync_is_built(warehouse, locks, setting, salt):
+    orchestrator = MarkingOrchestrator(locks)
+    context = run_context(warehouse, source=pii_source(setting, salt), orchestrator=orchestrator)
+
+    with pytest.raises(MissingSecretError) as raised:
+        run_in_environment(context, "shop", "dev")
+
+    assert str(raised.value) == "these environment variables are not set or are empty: PII_SALT"
+    assert warehouse.sync_calls == [] and warehouse.pii_plans == []
+    assert warehouse.sync.calls == []
+    assert orchestrator.plans == []
+    assert locks.events == [("enter", "dev"), ("exit", "dev")]
+
+
+def test_keep_in_prod_runs_without_a_salt(prod):
+    context = run_context(prod, source=pii_source(KEEP_EMAIL, salt=None))
+
+    assert run_in_environment(context, "shop", PROD).succeeded
+
+    assert prod.pii_plans == [PiiPlan()]
+
+
+def test_a_pipeline_without_pii_runs_with_no_salt_variable_or_setting(warehouse):
+    source = FakeProjectSource()
+
+    assert run_in_environment(run_context(warehouse, source=source), "shop", "dev").succeeded
+
+    assert warehouse.pii_plans == [PiiPlan()]
+
+
+def test_hashing_without_pii_salt_env_in_adops_yaml_says_to_add_it(warehouse):
+    source = FakeProjectSource(pipelines={"shop": with_pii(HASH_EMAIL)})
+
+    with pytest.raises(PipelineValidationError) as raised:
+        run_in_environment(run_context(warehouse, source=source), "shop", "dev")
+
+    assert raised.value.problems == (NO_SALT_SETTING,)
+    assert warehouse.sync_calls == []

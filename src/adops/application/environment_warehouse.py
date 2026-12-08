@@ -4,6 +4,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
+from adops.application.pii_plan import PiiPlan
 from adops.application.ports import (
     AlertedStateStore,
     DeployStateStore,
@@ -77,8 +78,11 @@ class RunWarehouse(Protocol):
         """The line to show when the dlt State Folder was started afresh, else None."""
         ...
 
-    def sync(self, pipeline_file: str, rewind: SyncRewind | None = None) -> Sync:
-        """The Sync for the Pipeline in pipelines/<pipeline_file>.yaml."""
+    def sync(
+        self, pipeline_file: str, rewind: SyncRewind | None = None, *, pii: PiiPlan | None = None
+    ) -> Sync:
+        """The Sync for the Pipeline in pipelines/<pipeline_file>.yaml, dropping and hashing
+        the columns `pii` names."""
         ...
 
     def transform(self, first_changed: int | None = None) -> Transform:

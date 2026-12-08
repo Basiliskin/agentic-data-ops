@@ -20,6 +20,7 @@ from run_lifecycle_fakes import EnvironScopes, FakeProjectSource, NoticeRecorder
 
 from adops.application import run_lifecycle
 from adops.application.environment_warehouse import Opener, SyncRewind
+from adops.application.pii_plan import PiiPlan
 from adops.application.ports import RunResult, StepStatus, WarehouseLocked, WarehouseUnreachable
 from adops.application.run_lifecycle import run_on_branch, run_once
 from adops.application.run_pipeline import (
@@ -29,8 +30,10 @@ from adops.application.run_pipeline import (
     Sync,
     current_fingerprints,
 )
+from adops.application.secrets import MissingSecretError
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_pipeline
+from adops.domain.pii import PiiTreatment
 
 STAGE_BLOCK = f"""  stage:
     warehouse:
@@ -444,3 +447,68 @@ def test_the_branch_run_uses_the_contexts_orchestrator(locks):
     assert run_on_branch(context, "shop", "feat").succeeded
     [plan] = orchestrator.plans
     assert plan.environment == BRANCH
+
+
+# PII in a Branch: keep hashes, and its Sync Step re-syncs
+
+PII_SALT = "s3cr3t-pii-salt-sentinel"
+KEEP_PIPELINE = BRANCH_PIPELINE.replace(
+    "primary_key: id}", "primary_key: id, pii: {email: keep}}", 1
+)
+
+
+def keep_source(salt: str | None = PII_SALT) -> FakeProjectSource:
+    variables = dict(BRANCH_ENV) if salt is None else {**BRANCH_ENV, "PII_SALT": salt}
+    return FakeProjectSource(
+        settings="pii_salt_env: PII_SALT\n" + BRANCH_SETTINGS,
+        pipelines={"shop": KEEP_PIPELINE},
+        variables=variables,
+    )
+
+
+def keep_fingerprints(**changed: str) -> FakeFingerprintStore:
+    steps = load_pipeline(KEEP_PIPELINE).steps
+    current = dict(current_fingerprints(steps, FakeProjectFiles({"dbt": DBT_FILES})))
+    return FakeFingerprintStore({"shop": {**current, **changed}})
+
+
+def test_a_branch_run_hashes_keep_columns_though_it_runs_with_stages_settings(locks):
+    warehouse = branch_warehouse(locks, keep_fingerprints(push_stats="old"))
+
+    result = run_once(run_context(warehouse, source=keep_source()), "shop", "dev", "feat")
+
+    assert result.succeeded
+    [plan] = warehouse.pii_plans
+    assert plan is not None
+    assert plan.treatments("customers", "customers") == {"email": PiiTreatment.HASH}
+    assert plan.salt == PII_SALT
+    assert warehouse.first_changed == [0, 0]
+    assert StepStatus.DEFERRED not in {status for _, status in statuses(result)}
+
+
+def test_a_branch_run_without_the_salt_stops_before_its_sync_is_built(locks):
+    warehouse = branch_warehouse(locks, keep_fingerprints(push_stats="old"))
+
+    with pytest.raises(MissingSecretError):
+        run_once(run_context(warehouse, source=keep_source(salt=None)), "shop", "dev", "feat")
+
+    assert warehouse.sync_calls == [] and warehouse.pii_plans == []
+    assert warehouse.sync.calls == []
+
+
+def test_a_branch_matching_stage_runs_nothing_and_needs_no_salt(locks):
+    warehouse = branch_warehouse(locks, keep_fingerprints())
+
+    result = run_once(run_context(warehouse, source=keep_source(salt=None)), "shop", "dev", "feat")
+
+    assert {status for _, status in statuses(result)} == {StepStatus.DEFERRED}
+    assert warehouse.pii_plans == [PiiPlan()]
+
+
+def test_a_stage_run_loads_keep_columns_raw_without_a_salt(locks):
+    warehouse = FakeEnvironmentWarehouse(environment="stage", locks=locks)
+
+    result = run_once(run_context(warehouse, source=keep_source(salt=None)), "shop", "stage")
+
+    assert result.succeeded
+    assert warehouse.pii_plans == [PiiPlan()]

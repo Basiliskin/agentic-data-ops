@@ -17,6 +17,8 @@ from adops.domain.names import IDENTIFIER
 from adops.domain.secret_reference import SecretReference
 
 REQUIRED_ENVIRONMENTS = ("dev",)
+STAGE = "stage"
+FINGERPRINT_ENVIRONMENTS = frozenset({STAGE, "prod"})
 DEFAULT_TIMEZONE = "UTC"
 
 
@@ -155,6 +157,7 @@ class ProjectSettings(BaseModel):
     environments: dict[EnvironmentName, Environment]
     timezone: str = DEFAULT_TIMEZONE
     alert_webhook_env: SecretReference | None = None
+    pii_salt_env: SecretReference | None = None
 
     @field_validator("timezone")
     @classmethod

@@ -21,6 +21,7 @@ from adops.application.ports import (
 from adops.domain.branch_environment import SchemaLayout
 from adops.domain.deploy_rerun import DeployState
 from adops.domain.freshness import AlertedState
+from adops.domain.pii import PiiTreatment
 from adops.domain.schema_snapshot import TableShape
 from adops.infrastructure.dlt_sync import DEFAULT_LAYOUT, duckdb_file, warehouse_destination
 from adops.infrastructure.warehouse_schemas import (
@@ -83,6 +84,8 @@ SNAPSHOT_TABLES = {
         "applied_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP"
     ),
 }
+# Added after the table first shipped; NULL in older rows means no pii treatment was recorded.
+SNAPSHOT_ADDED_COLUMNS = {SNAPSHOT_TABLE: {"pii_json": "TEXT"}}
 
 
 class _AdopsTable:
@@ -267,6 +270,27 @@ class WarehouseSnapshotStore:
             )
         return frozenset(row[0] for row in rows or ())
 
+    def load_treatments(
+        self, warehouse: ResolvedWarehouse, pipeline: str, source: str, table: str
+    ) -> Mapping[str, PiiTreatment] | None:
+        with self._client(warehouse, SNAPSHOT_TABLE) as found:
+            if found is None:
+                return None
+            client, tables = found
+            # A read-only store may see a table an older adops created, before pii_json.
+            if "pii_json" not in table_columns(client, SNAPSHOT_TABLE):
+                return None
+            rows = client.execute_sql(
+                f"SELECT pii_json FROM {tables.snapshots} "
+                "WHERE pipeline = %s AND source = %s AND table_name = %s",
+                pipeline,
+                source,
+                table,
+            )
+        if not rows or rows[0][0] is None:
+            return None
+        return {column: PiiTreatment(done) for column, done in json.loads(rows[0][0]).items()}
+
     def applied_record_ids(self, warehouse: ResolvedWarehouse) -> frozenset[str]:
         with self._client(warehouse, APPLIED_RECORDS_TABLE) as found:
             if found is None:
@@ -284,10 +308,14 @@ class WarehouseSnapshotStore:
         shape: TableShape,
         *,
         applied_record_ids: Sequence[str] = (),
+        treatments: Mapping[str, PiiTreatment] | None = None,
     ) -> None:
         if self._read_only:
             raise ReadOnlySnapshotStoreError()
         shape_json = json.dumps(dict(shape.columns), sort_keys=True)
+        pii_json = json.dumps(
+            {column: done.value for column, done in (treatments or {}).items()}, sort_keys=True
+        )
         with self._writable_client(warehouse) as (client, tables), client.begin_transaction():
             client.execute_sql(
                 f"DELETE FROM {tables.snapshots} "
@@ -297,12 +325,14 @@ class WarehouseSnapshotStore:
                 table,
             )
             client.execute_sql(
-                f"INSERT INTO {tables.snapshots} (pipeline, source, table_name, shape_json) "
-                "VALUES (%s, %s, %s, %s)",
+                f"INSERT INTO {tables.snapshots} "
+                "(pipeline, source, table_name, shape_json, pii_json) "
+                "VALUES (%s, %s, %s, %s, %s)",
                 pipeline,
                 source,
                 table,
                 shape_json,
+                pii_json,
             )
             for record_id in applied_record_ids:
                 client.execute_sql(
@@ -332,7 +362,7 @@ class WarehouseSnapshotStore:
         self, warehouse: ResolvedWarehouse
     ) -> Iterator[tuple[SqlClientBase[Any], _SnapshotTables]]:
         with self._scratch_client(warehouse) as client:
-            create_adops_tables(client, SNAPSHOT_TABLES)
+            create_adops_tables(client, SNAPSHOT_TABLES, SNAPSHOT_ADDED_COLUMNS)
             yield client, _snapshot_tables(client)
 
     def _scratch_client(

@@ -20,6 +20,7 @@ from adops.domain.document_shape import (
     DocumentTally,
     document_label,
 )
+from adops.domain.pii import EnvironmentKind, PiiTreatment
 from adops.domain.pipeline import SyncTable
 from adops.domain.schema_snapshot import BreakingChange, BreakingChangeKind, TableShape
 
@@ -29,6 +30,7 @@ FULL = SyncTable(name="orders", mode="full_refresh", primary_key="_id")
 INCREMENTAL = SyncTable(name="orders", mode="incremental", primary_key="_id", cursor="updated_at")
 ORDER = {"_id": "objectid", "qty": "int32", "items": [{"sku": "string"}, {"sku": "string"}]}
 ITEMS_KEYS = {"_adops_parent_id": "text", "_adops_position_1": "bigint"}
+STAGE = EnvironmentKind.STAGE
 
 
 def measure(*outlines, table="orders", **settings):
@@ -59,7 +61,7 @@ def test_a_scope_finds_only_the_child_tables_saved_for_its_main_table():
 def test_loading_reads_the_main_table_and_every_saved_child_table():
     store = stored(orders={"qty": "bigint"}, orders__gone={"note": "text"})
 
-    document = load_document_table(scope(store), FULL, measure(ORDER))
+    document = load_document_table(scope(store), FULL, measure(ORDER), STAGE)
 
     assert document.previous == {
         "orders": TableShape({"qty": "bigint"}),
@@ -69,7 +71,7 @@ def test_loading_reads_the_main_table_and_every_saved_child_table():
 
 
 def test_a_first_run_has_no_previous_shapes_and_no_changes():
-    document = load_document_table(scope(FakeSnapshotStore()), FULL, measure(ORDER))
+    document = load_document_table(scope(FakeSnapshotStore()), FULL, measure(ORDER), STAGE)
 
     assert document.previous == {}
     assert not document.verdict.halts
@@ -78,7 +80,7 @@ def test_a_first_run_has_no_previous_shapes_and_no_changes():
 def test_a_child_table_missing_from_every_document_on_full_refresh_is_all_dropped():
     store = stored(orders={"_id": "text"}, orders__gone={"note": "text"})
 
-    verdict = load_document_table(scope(store), FULL, measure(ORDER)).verdict
+    verdict = load_document_table(scope(store), FULL, measure(ORDER), STAGE).verdict
 
     assert [c.message for c in verdict.changes["orders__gone"]] == ["note dropped"]
 
@@ -86,13 +88,16 @@ def test_a_child_table_missing_from_every_document_on_full_refresh_is_all_droppe
 def test_one_table_loads_only_the_named_snapshot():
     store = stored(orders={"qty": "bigint"}, orders__items={"sku": "bigint"})
 
-    document = load_one_table(scope(store), FULL, measure(ORDER), "orders__items")
+    document = load_one_table(scope(store), FULL, measure(ORDER), "orders__items", STAGE)
 
     assert document.previous == {"orders__items": TableShape({"sku": "bigint"})}
     assert [c.message for c in document.verdict.changes["orders__items"]] == [
         "sku retyped (bigint -> text)"
     ]
-    assert load_one_table(scope(FakeSnapshotStore()), FULL, measure(ORDER), "orders").previous == {}
+    assert (
+        load_one_table(scope(FakeSnapshotStore()), FULL, measure(ORDER), "orders", STAGE).previous
+        == {}
+    )
 
 
 def test_shapes_after_a_first_run_hold_every_measured_table():
@@ -157,7 +162,7 @@ def test_tables_of_one_step_judge_and_keep_shapes_together():
     }
     refunds = SyncTable(name="refunds", mode="full_refresh", primary_key="_id")
 
-    documents = load_document_tables(scope(store), [FULL, refunds], facts)
+    documents = load_document_tables(scope(store), [FULL, refunds], facts, STAGE)
     verdict = documents.verdict()
 
     assert {t: [c.message for c in found] for t, found in verdict.changes.items()} == {
@@ -169,7 +174,7 @@ def test_tables_of_one_step_judge_and_keep_shapes_together():
 
 def test_child_checks_pass_on_a_clean_load_and_name_unreported_children():
     documents = load_document_tables(
-        scope(FakeSnapshotStore()), [FULL], {"orders": measure(ORDER, ORDER)}
+        scope(FakeSnapshotStore()), [FULL], {"orders": measure(ORDER, ORDER)}, STAGE
     )
     clean = {"orders__items": ChildLoadFacts(rows_written=4, duplicate_keys=0, null_keys=0)}
 
@@ -188,7 +193,7 @@ def test_child_checks_pass_on_a_clean_load_and_name_unreported_children():
 
 def test_child_checks_fail_on_lost_rows_and_bad_keys():
     documents = load_document_tables(
-        scope(FakeSnapshotStore()), [FULL], {"orders": measure(ORDER, ORDER, ORDER)}
+        scope(FakeSnapshotStore()), [FULL], {"orders": measure(ORDER, ORDER, ORDER)}, STAGE
     )
     loads = {"orders__items": ChildLoadFacts(rows_written=5, duplicate_keys=1, null_keys=2)}
 
@@ -238,3 +243,93 @@ def test_records_for_keeps_records_naming_a_table_or_one_of_its_child_tables():
     records = [record("orders"), record("orders__items"), record("orders_archive__x")]
 
     assert records_for({"orders"}, records) == tuple(records[:2])
+
+
+def pii_table(mode: str = "full_refresh", **pii: str) -> SyncTable:
+    cursor = {"cursor": "updated_at"} if mode == "incremental" else {}
+    return SyncTable(name="orders", mode=mode, primary_key="_id", pii=pii, **cursor)
+
+
+def messages(document: DocumentTable) -> dict[str, list[str]]:
+    return {t: [c.message for c in found] for t, found in document.verdict.changes.items()}
+
+
+INT_ITEMS = {"_id": "objectid", "qty": "int32", "items": [{"sku": "int32"}]}
+
+
+def test_hashing_a_child_table_column_is_its_retype_to_text_until_accepted():
+    store = stored(orders={"_id": "text", "qty": "bigint"}, orders__items={"sku": "bigint"})
+    table = pii_table(**{"orders__items.sku": "hash"})
+
+    document = load_document_table(scope(store), table, measure(INT_ITEMS), STAGE)
+
+    assert messages(document) == {"orders__items": ["sku retyped (bigint -> text)"]}
+    after = document.shapes_after(document.verdict.changes)
+    assert after["orders__items"].columns["sku"] == "text"
+    assert not DocumentTable(table, measure(INT_ITEMS), after, document.pii).verdict.halts
+
+
+@pytest.mark.parametrize("mode", ["full_refresh", "incremental"])
+def test_dropping_a_main_table_field_is_its_drop_until_accepted(mode):
+    previous = {"orders": TableShape({"_id": "text", "qty": "bigint"})}
+    table = pii_table(mode, qty="drop")
+
+    document = DocumentTable(table, measure(INT_ITEMS), previous, {"qty": PiiTreatment.DROP})
+
+    assert messages(document) == {"orders": ["qty dropped"]}
+    after = document.shapes_after(document.verdict.changes)
+    assert after["orders"] == TableShape({"_id": "text"})
+    assert "qty" not in after["orders__items"].columns
+    assert not DocumentTable(table, measure(INT_ITEMS), after, document.pii).verdict.halts
+
+
+def test_a_hashed_field_of_mixed_types_is_no_mixed_type_problem():
+    mixed = measure({"_id": "objectid", "code": "int32"}, {"_id": "objectid", "code": "string"})
+
+    assert DocumentTable(FULL, mixed, {}).verdict.problems
+    hashed = DocumentTable(pii_table(code="hash"), mixed, {}, {"code": PiiTreatment.HASH})
+    assert hashed.verdict.problems == ()
+    assert hashed.shapes_after({})["orders"] == TableShape({"_id": "text", "code": "text"})
+
+
+def test_a_hashed_field_absent_from_this_batch_is_still_its_retype_to_text():
+    previous = {"orders": TableShape({"_id": "text", "qty": "bigint", "email": "varchar"})}
+    table = pii_table("incremental", email="hash")
+    document = DocumentTable(
+        table, measure({"_id": "objectid", "qty": "int64"}), previous, {"email": PiiTreatment.HASH}
+    )
+
+    assert messages(document) == {"orders": ["email retyped (varchar -> text)"]}
+    assert document.shape_after("orders", document.verdict.changes["orders"]).columns == {
+        "_id": "text",
+        "qty": "bigint",
+        "email": "text",
+    }
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        (EnvironmentKind.STAGE, {}),
+        (EnvironmentKind.PROD, {}),
+        (EnvironmentKind.DEV, {"orders": ["qty retyped (bigint -> text)"]}),
+        (EnvironmentKind.BRANCH, {"orders": ["qty retyped (bigint -> text)"]}),
+    ],
+)
+def test_a_kept_field_loads_raw_only_in_stage_and_prod(kind, expected):
+    store = stored(orders={"_id": "text", "qty": "bigint"})
+
+    document = load_document_table(scope(store), pii_table(qty="keep"), measure(INT_ITEMS), kind)
+
+    assert messages(document) == expected
+
+
+def test_one_table_applies_pii_to_the_named_child_table():
+    store = stored(orders__items={"sku": "bigint"})
+    table = pii_table(**{"orders__items.sku": "drop"})
+
+    document = load_one_table(
+        scope(store), table, measure(INT_ITEMS), "orders__items", EnvironmentKind.DEV
+    )
+
+    assert messages(document) == {"orders__items": ["sku dropped"]}

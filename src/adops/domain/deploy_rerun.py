@@ -56,9 +56,12 @@ def settings_marker(settings: ProjectSettings, env: str) -> str:
 
     Only Secret Reference names are hashed, so a rotated Secret value does not change it.
     """
+    shared = {"timezone", "alert_webhook_env"}
+    if settings.pii_salt_env is not None:
+        shared.add("pii_salt_env")
     payload = {
         "environment": settings.environments[env].model_dump(mode="json"),
-        "shared": settings.model_dump(mode="json", include={"timezone", "alert_webhook_env"}),
+        "shared": settings.model_dump(mode="json", include=shared),
     }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()

@@ -26,6 +26,7 @@ from adops.application.environment_warehouse import (
     RunWarehouse,
     SyncRewind,
 )
+from adops.application.pii_plan import PiiPlan
 from adops.application.ports import (
     LOADED,
     Clock,
@@ -50,7 +51,7 @@ from adops.application.run_pipeline import (
 )
 from adops.domain.accepted_change_record import AcceptedChangeRecord
 from adops.domain.branch_environment import SchemaLayout
-from adops.domain.checks import LoadFacts, SourceFacts
+from adops.domain.checks import CheckResult, CheckStatus, LoadFacts, SourceFacts
 from adops.domain.deploy_rerun import DeployState, settings_marker
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_pipeline, load_project_settings
@@ -160,6 +161,11 @@ class InMemorySnapshotStore:
     def applied_record_ids(self, warehouse: ResolvedConnection) -> frozenset[str]:
         return frozenset(self.applied)
 
+    def load_treatments(
+        self, warehouse: ResolvedConnection, pipeline: str, source: str, table: str
+    ) -> None:
+        return None
+
     def save(
         self,
         warehouse: ResolvedConnection,
@@ -169,6 +175,7 @@ class InMemorySnapshotStore:
         shape: TableShape,
         *,
         applied_record_ids: tuple[str, ...] = (),
+        treatments: object = None,
     ) -> None:
         self.shapes[(pipeline, source, table)] = shape
         self.applied.update(applied_record_ids)
@@ -598,7 +605,9 @@ class RealRun:
     def __getattr__(self, name: str) -> object:
         return getattr(self.opened, name)
 
-    def sync(self, pipeline_file: str, rewind: SyncRewind | None = None) -> Sync:
+    def sync(
+        self, pipeline_file: str, rewind: SyncRewind | None = None, *, pii: PiiPlan | None = None
+    ) -> Sync:
         return self.make_sync(self.opened, pipeline_file, rewind)
 
 
@@ -1955,6 +1964,24 @@ def test_a_step_prints_a_dropped_unfinished_load_under_its_status_line():
     lines = run_command.result_lines(RunResult("shop_sync", "stage", (passed,)))
 
     assert lines[:2] == ["step sync_shop: passed", f"  {note}"]
+
+
+def test_a_step_that_failed_a_check_prints_the_likely_pii_note_above_its_checks():
+    note = "Columns that look like personal data have no pii: setting: customers.email"
+    failed = StepReport(
+        "sync_shop",
+        StepStatus.CHECK_FAILED,
+        (CheckResult("not_null(email)", "customers", CheckStatus.FAIL, "2 rows"),),
+        notes=(note,),
+    )
+
+    lines = run_command.result_lines(RunResult("shop_sync", "dev", (failed,)))
+
+    assert lines[:3] == [
+        "step sync_shop: check_failed",
+        f"  {note}",
+        "  check customers not_null(email): fail",
+    ]
 
 
 def test_a_step_that_passed_in_an_earlier_try_says_so():

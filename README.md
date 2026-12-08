@@ -304,6 +304,38 @@ only.
 Passwords never go in `adops.yaml`. Each `*_env` setting names a variable in `.env`, so your files
 can be committed safely.
 
+### Keep personal data out of the Warehouse
+
+Mark the columns that hold personal data with `pii:` on their Sync table. Each row is changed
+before it is loaded, so the raw value never reaches the Warehouse:
+
+```yaml
+        tables:
+          - name: customers
+            mode: incremental
+            primary_key: id
+            cursor: updated_at
+            pii:
+              email: hash        # a salted hash, the same in every Environment, so joins still work
+              phone: drop        # never loaded
+              full_name: keep    # raw in stage and prod, hashed in dev, Branches and the rest
+```
+
+Hashing needs a salt. Name its variable once in `adops.yaml` with `pii_salt_env: PII_SALT` and put
+a long random value in `.env` (`PII_SALT=...`); a run that hashes without it stops before writing
+anything. `pii:` cannot be set on the primary key, the cursor or a MongoDB `_id`. A MongoDB
+Child-table column is written `orders__items.card_number: hash`. `adops validate` and each Sync run
+warn about columns whose names look like personal data (`email`, `phone`, `birth_date`, ...) and
+have no `pii:` entry.
+
+Adding `pii:` to a column that is already loaded reloads that table from the Source, so no old row
+keeps the raw value: when the change shows as a Breaking Change (a `bigint` column now hashed to
+text), once you accept it; when it does not (a text column now hashed), on the next run by itself.
+A table loaded by a release without `pii:` counts as untreated, so this also holds for the first
+run after an upgrade. A reload loses rows the Source has already deleted. Backups and tables `pii:` never
+touched are not scrubbed. The details are in
+[ADR-0022](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0022-pii-column-protection-before-load.md).
+
 ## Upgrade a Project to a new adops release
 
 After `pip install --upgrade adops`, run `adops upgrade` in the Project folder. It replaces the
@@ -345,6 +377,8 @@ update the Server with [Upgrade a Server](https://github.com/Basiliskin/agentic-
   Diff to an existing Postgres table, protected by a max-change guard.
 - **Sources**: Postgres, MySQL/MariaDB, SQL Server or MongoDB (Full Refresh or Incremental).
 - **Warehouse**: Postgres, or DuckDB for a no-setup file.
+- **Personal data**: a per-column `pii:` setting drops or hashes (HMAC-SHA256) a value before it
+  is loaded; `keep` is raw only in stage and prod.
 - **Environments**: dev, stage and prod are fully separate. **Branch Environments** build a pull
   request into `br_<branch>__*` schemas in stage's warehouse, rebuild only changed Steps and read
   stage's results for the rest.

@@ -1,5 +1,5 @@
 import re
-from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -11,6 +11,13 @@ from adops.application.document_step import (
     SnapshotScope,
     load_document_tables,
     records_for,
+)
+from adops.application.pii_cleanup import (
+    RELOADED_NOTE,
+    in_step_order,
+    snapshot_treatments,
+    tables_to_reload,
+    tables_to_reload_for_tightening,
 )
 from adops.application.ports import (
     LOADED,
@@ -90,6 +97,14 @@ from adops.domain.loader import (
     load_pipeline,
     load_project_settings,
 )
+from adops.domain.pii import (
+    EnvironmentKind,
+    environment_kind,
+    first_keep_sync_index,
+    loaded_shape,
+    table_treatments,
+    unmarked_source_pii,
+)
 from adops.domain.pipeline import Pipeline, Step, SyncStep, SyncTable
 from adops.domain.pipeline_dependency import first_transform_index
 from adops.domain.reverse_sync import ReverseSyncStep
@@ -103,6 +118,7 @@ from adops.domain.schema_snapshot import (
 from adops.domain.transform import TransformStep, evaluate_dbt_tests
 
 NOT_IN_SOURCE = SourceFacts(table_exists=False, columns=frozenset())
+LIKELY_PII_NOTE = "Columns that look like personal data have no pii: setting: {columns}"
 URL_PATTERN = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
 SNAPSHOT_STORE = "schema snapshot store"
 CRASHED = TransformResult(tests=(), crashed=True, failed_models=())
@@ -126,6 +142,8 @@ class StepError(Exception):
 
 
 class CheckFailedError(StepError):
+    notes: tuple[str, ...] = ()
+
     def __init__(
         self, step: str, checks: Sequence[CheckResult], rows_loaded: Mapping[str, int]
     ) -> None:
@@ -355,13 +373,28 @@ class PlannedStep:
     records: tuple[AcceptedChangeRecord, ...] = ()
     load_baseline: LoadBaselineReader | None = None
     backfill_table: str | None = None
+    is_branch: bool = False
 
     @property
     def name(self) -> str:
         return self.step.name
 
+    @property
+    def environment_kind(self) -> EnvironmentKind:
+        return environment_kind(self.environment, self.is_branch)
+
     def __call__(self, sync: Sync) -> StepOutcome:
         source_facts = self._guard(lambda: sync.preflight(self.step, self.source, self.warehouse))
+        unmarked = unmarked_source_pii(self.step.tables, source_facts)
+        pii_notes = (LIKELY_PII_NOTE.format(columns=", ".join(unmarked)),) if unmarked else ()
+        try:
+            outcome = self._sync(sync, source_facts)
+        except CheckFailedError as error:
+            error.notes = (*pii_notes, *error.notes)
+            raise
+        return replace(outcome, notes=(*pii_notes, *outcome.notes))
+
+    def _sync(self, sync: Sync, source_facts: Mapping[str, SourceFacts]) -> StepOutcome:
         checks: list[CheckResult] = []
         for table in self.step.tables:
             checks += evaluate_preflight_checks(table, source_facts.get(table.name, NOT_IN_SOURCE))
@@ -370,16 +403,31 @@ class PlannedStep:
         documents = self._document_tables(source_facts)
         if documents is None:
             shapes = {
-                table.name: TableShape(source_facts[table.name].column_types)
+                table.name: loaded_shape(
+                    TableShape(source_facts[table.name].column_types),
+                    table_treatments(table, self.environment_kind),
+                )
                 for table in self.step.tables
             }
-            accepted = self._accept_breaking(self._sql_changes(shapes))
+            found = self._sql_changes(shapes)
+            accepted = self._accept_breaking(found)
             self._relax_dropped(sync, accepted)
+            snapshots: Collection[str] = found
         else:
             verdict = documents.verdict()
             if verdict.problems:
                 raise DocumentShapeError(self.name, verdict.problems)
             accepted = self._accept_breaking(verdict.changes)
+            snapshots = [name for document in documents.tables for name in document.previous]
+        reloaded, reload_notes = self._reload_for_pii(sync, accepted, snapshots)
+        if reloaded:
+            # A Mongo read starts at the saved cursor, which the reload has just cleared.
+            source_facts = self._guard(
+                lambda: sync.preflight(self.step, self.source, self.warehouse)
+            )
+            if documents is not None:
+                documents = self._document_tables(source_facts)
+        if documents is not None:
             shapes = documents.shapes_after({t: found.changes for t, found in accepted.items()})
 
         result = self._guard(lambda: sync.sync(self.step, self.source, self.warehouse))
@@ -397,7 +445,7 @@ class PlannedStep:
                     f"Step {self.name}: no load facts reported for {unreported[0]}"
                 )
             checks += documents.child_checks(result.child_load_facts)
-        checks += self._volume_checks(result.rows_loaded)
+        checks += self._volume_checks(result.rows_loaded, reloaded)
         _raise_if_failed(self.name, checks, result.rows_loaded)
         self._save_shapes(shapes, accepted)
         applied = tuple(
@@ -405,20 +453,59 @@ class PlannedStep:
             for found in accepted.values()
             for record_id in found.record_ids
         )
-        return StepOutcome(tuple(checks), dict(result.rows_loaded), notes=(*applied, *result.notes))
+        notes = (*applied, *reload_notes, *result.notes)
+        return StepOutcome(tuple(checks), dict(result.rows_loaded), notes=notes)
 
-    def _volume_checks(self, rows_loaded: Mapping[str, int]) -> list[CheckResult]:
+    def _reload_for_pii(
+        self, sync: Sync, accepted: Mapping[str, AcceptedChanges], snapshots: Collection[str]
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        found = {table: changes.changes for table, changes in accepted.items()}
+        recorded = {
+            table: self._guard(
+                lambda table=table: self.snapshot_store.load_treatments(
+                    self.warehouse, self.pipeline, self.step.source, table
+                ),
+                SNAPSHOT_STORE,
+            )
+            for table in snapshots
+        }
+        tables = in_step_order(
+            self.step,
+            tables_to_reload(self.step, found, self.environment_kind),
+            tables_to_reload_for_tightening(self.step, recorded, found, self.environment_kind),
+        )
+        if not tables:
+            return (), ()
+        aborted = self._guard(
+            lambda: sync.drop_tables_for_reload(self.step, tables, self.warehouse)
+        )
+        return tables, (*(RELOADED_NOTE.format(table=table) for table in tables), *aborted)
+
+    def _volume_checks(
+        self, rows_loaded: Mapping[str, int], reloaded: Collection[str]
+    ) -> list[CheckResult]:
         if self.load_baseline is None:
             return []
         return [
-            self._volume_check(self.load_baseline, table, rows_loaded.get(table.name))
+            self._volume_check(self.load_baseline, table, rows_loaded.get(table.name), reloaded)
             for table in self.step.tables
         ]
 
     def _volume_check(
-        self, reader: LoadBaselineReader, table: SyncTable, rows_loaded: int | None
+        self,
+        reader: LoadBaselineReader,
+        table: SyncTable,
+        rows_loaded: int | None,
+        reloaded: Collection[str],
     ) -> CheckResult:
         check = CheckName.VOLUME_ANOMALY
+        if table.name in reloaded:
+            return CheckResult(
+                check,
+                table.name,
+                CheckStatus.SKIPPED,
+                f"{table.name}: {check} skipped — a pii change reloads this table",
+            )
         if table.name == self.backfill_table:
             return CheckResult(
                 check,
@@ -452,7 +539,8 @@ class PlannedStep:
                 )
         scope = SnapshotScope(self.snapshot_store, self.warehouse, self.pipeline, self.step.source)
         return self._guard(
-            lambda: load_document_tables(scope, self.step.tables, facts), SNAPSHOT_STORE
+            lambda: load_document_tables(scope, self.step.tables, facts, self.environment_kind),
+            SNAPSHOT_STORE,
         )
 
     def _sql_changes(
@@ -517,17 +605,15 @@ class PlannedStep:
             )
 
     def _save_shape(self, table: str, shape: TableShape, found: AcceptedChanges | None) -> None:
-        if found is None:
-            self.snapshot_store.save(self.warehouse, self.pipeline, self.step.source, table, shape)
-        else:
-            self.snapshot_store.save(
-                self.warehouse,
-                self.pipeline,
-                self.step.source,
-                table,
-                shape,
-                applied_record_ids=found.record_ids,
-            )
+        self.snapshot_store.save(
+            self.warehouse,
+            self.pipeline,
+            self.step.source,
+            table,
+            shape,
+            applied_record_ids=() if found is None else found.record_ids,
+            treatments=snapshot_treatments(self.step, table, self.environment_kind),
+        )
 
     def _guard[T](self, call: Callable[[], T], component: str | None = None) -> T:
         try:
@@ -718,7 +804,12 @@ def run_step(task: StepTask, sync: Sync) -> StepReport:
         outcome = task(sync)
     except CheckFailedError as error:
         return StepReport(
-            task.name, StepStatus.CHECK_FAILED, error.checks, error.rows_loaded, str(error)
+            task.name,
+            StepStatus.CHECK_FAILED,
+            error.checks,
+            error.rows_loaded,
+            str(error),
+            notes=error.notes,
         )
     except StepError as error:
         return StepReport(
@@ -824,6 +915,7 @@ def run_pipeline(
         segment,
         load_baseline,
         backfill_table,
+        is_branch=branch is not None,
     )
     if fingerprinting is not None and saves_stage_fingerprint(environment_name):
         plan = _saving_fingerprints(plan, pipeline, fingerprinting)
@@ -951,10 +1043,17 @@ def plan_branch_run(
     pipeline = load_pipeline(pipeline_text)
     stage = fingerprinting.store.load(pipeline.name)
     current = current_fingerprints(pipeline.steps, fingerprinting.files)
-    first = first_changed_step(current, stage)
+    first = _branch_start(first_changed_step(current, stage), first_keep_sync_index(pipeline.steps))
     if first is not None:
         _ensure_sources_parameterized(pipeline.steps[first:], fingerprinting.files)
     return BranchRun(environment, stage, first)
+
+
+def _branch_start(first_changed: int | None, first_keep: int | None) -> int | None:
+    """A keep column is raw in stage, so a Branch re-syncs its Step rather than read stage's."""
+    if first_changed is None or first_keep is None:
+        return first_changed
+    return min(first_changed, first_keep)
 
 
 def current_fingerprints(
@@ -1071,6 +1170,8 @@ def _build_plan(
     segment: Segment = Segment.WHOLE,
     load_baseline: LoadBaselineReader | None = None,
     backfill_table: str | None = None,
+    *,
+    is_branch: bool = False,
 ) -> RunPlan:
     running = pipeline.steps[first : _segment_end(pipeline, segment)]
     sources = [environment.sources[step.source] for step in running if isinstance(step, SyncStep)]
@@ -1106,6 +1207,7 @@ def _build_plan(
                     owned,
                     baseline,
                     backfill,
+                    is_branch,
                 )
             )
         elif isinstance(step, TransformStep):

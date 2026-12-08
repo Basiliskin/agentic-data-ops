@@ -320,3 +320,33 @@ def test_the_marker_holds_secret_reference_names_not_secret_values(monkeypatch):
         "database: d, user: u, password_env: SHOP_PW2",
     )
     assert marker(renamed, "stage") != before
+
+
+MARKER_SETTINGS = """environments:
+  dev:
+    warehouse: {type: duckdb, path: dev.duckdb}
+    sources: {}
+  stage:
+    warehouse: {type: duckdb, path: stage.duckdb}
+    sources: {}
+alert_webhook_env: ALERT_HOOK
+"""
+# settings_marker(MARKER_SETTINGS, "stage"), computed before adops.yaml had pii_salt_env.
+MARKER_BEFORE_PII_SALT = "90e9569bb4cf5381c5d0d671361432d878320f8353ba20421794efb33557c485"
+
+
+def salt_marker(extra: str = "") -> str:
+    return settings_marker(load_project_settings(MARKER_SETTINGS + extra), "stage")
+
+
+def test_an_adops_yaml_without_a_pii_salt_keeps_its_old_settings_marker():
+    assert salt_marker() == MARKER_BEFORE_PII_SALT
+
+
+def test_adding_or_renaming_the_pii_salt_reference_changes_the_settings_marker(monkeypatch):
+    salted = salt_marker("pii_salt_env: PII_SALT\n")
+    renamed = salt_marker("pii_salt_env: OTHER_SALT\n")
+
+    assert len({MARKER_BEFORE_PII_SALT, salted, renamed}) == 3
+    monkeypatch.setenv("PII_SALT", "a-rotated-value")
+    assert salt_marker("pii_salt_env: PII_SALT\n") == salted

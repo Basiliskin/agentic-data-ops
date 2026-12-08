@@ -115,6 +115,7 @@ from adops.domain.checks import CheckName, CheckResult, CheckStatus, SourceFacts
 from adops.domain.document_shape import ChildLoadFacts
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_pipeline, load_project_settings
+from adops.domain.pii import EnvironmentKind, PiiTreatment
 from adops.domain.pipeline import Pipeline
 from adops.domain.reverse_sync_diff import Diff, PreviewSample, compute_diff, writes_allowed
 from adops.domain.schema_snapshot import TableShape
@@ -2383,7 +2384,9 @@ def test_a_record_covering_the_change_lets_the_step_sync_and_saves_its_id_with_t
     assert store.applied == {"r1"}
     assert store.shapes[("shop", "shop", "order_items")] == TableShape({"id": "integer"})
     assert result.steps[1].notes == ("Applied accepted-change record r1 in stage",)
-    assert result.steps[0].notes == ()
+    assert result.steps[0].notes == (
+        "Columns that look like personal data have no pii: setting: customers.email",
+    )
 
 
 DROPPED_NOTE = (
@@ -4200,3 +4203,744 @@ def test_the_plan_gives_a_mongo_step_the_records_of_its_child_tables_only():
     orders, customers = plan.steps
     assert [r.id for r in orders.records] == ["r-items"]
     assert [r.id for r in customers.records] == ["r-cust"]
+
+
+def keep_pipeline(keep_in: str | None = None) -> str:
+    """orders (Sync), build (Transform), customers (Sync), report (Transform); `keep_in` names
+    the Sync Step whose table has pii: {email: keep}."""
+
+    def sync(name: str) -> str:
+        pii = ", pii: {email: keep}" if name == keep_in else ""
+        return (
+            f"  - name: {name}\n    source: shop\n    tables:\n"
+            f"      - {{name: {name}, mode: full_refresh, primary_key: id{pii}}}\n"
+        )
+
+    return (
+        "name: shop\nsteps:\n"
+        + sync("orders")
+        + "  - {name: build, type: transform, project: dbt}\n"
+        + sync("customers")
+        + "  - {name: report, type: transform, project: dbt}\n"
+    )
+
+
+def plan_keep_branch(
+    keep_in: str | None, files: FakeProjectFiles | None = None, **changed: str
+) -> BranchRun:
+    files = files or dbt_files()
+    pipeline_text = keep_pipeline(keep_in)
+    current = dict(current_fingerprints(load_pipeline(pipeline_text).steps, files))
+    store = FakeFingerprintStore({"shop": {**current, **changed}})
+    return plan_branch_run(pipeline_text, BRANCH, StepFingerprinting(store, files))
+
+
+@pytest.mark.parametrize(
+    ("keep_in", "changed", "first"),
+    [
+        (None, "report", 3),
+        (None, None, None),
+        ("orders", "customers", 0),
+        ("customers", "orders", 0),
+        ("customers", "report", 2),
+        ("customers", "build", 1),
+        ("customers", None, None),
+    ],
+)
+def test_a_branch_starts_no_later_than_the_first_sync_step_with_a_keep_column(
+    keep_in, changed, first
+):
+    branch = plan_keep_branch(keep_in, **({changed: "old"} if changed else {}))
+
+    assert branch.first_changed == first
+
+
+def test_a_hash_only_pii_setting_does_not_make_a_branch_re_sync():
+    pipeline_text = keep_pipeline("orders").replace("keep", "hash")
+    files = dbt_files()
+    current = dict(current_fingerprints(load_pipeline(pipeline_text).steps, files))
+    store = FakeFingerprintStore({"shop": {**current, "report": "old"}})
+
+    branch = plan_branch_run(pipeline_text, BRANCH, StepFingerprinting(store, files))
+
+    assert branch.first_changed == 3
+
+
+def test_a_keep_re_sync_checks_the_dbt_sources_from_the_new_start():
+    files = dbt_files(sources=HARD_CODED_SOURCES)
+    assert plan_keep_branch(None, files, report="old").first_changed == 3
+
+    with pytest.raises(BranchSourcesNotParameterizedError) as raised:
+        plan_keep_branch("orders", files, report="old")
+
+    assert raised.value.source == "shop"
+    assert str(raised.value).startswith("Step build: the Branch rebuilds Source shop")
+
+
+def test_a_keep_re_sync_points_dbt_at_the_branchs_own_raw_schema():
+    branch = plan_keep_branch("orders", build="old")
+    steps = load_pipeline(keep_pipeline("orders")).steps
+
+    assert branch.first_changed is not None
+    reads = read_layout(SchemaLayout.for_branch(BRANCH), branch.first_changed, steps)
+
+    assert reads["build"].raw == {"shop": "br_feat__raw_shop"}
+
+
+def with_pii(table: str, pii: str) -> str:
+    """PIPELINE with `pii: {...}` added to one table's block."""
+    marker = f"      - name: {table}\n"
+    head, tail = PIPELINE.split(marker)
+    first_line, rest = tail.split("\n", 1)
+    return head + marker + first_line + "\n" + f"        pii: {pii}\n" + rest
+
+
+PII_SETTINGS = RECORD_SETTINGS.split("  prod:\n")[0] + "  prod:\n" + STAGE_BLOCK
+
+
+def run_pii(pipeline, store, environment=STAGE, records=(), settings=PII_SETTINGS):
+    return run_pipeline(
+        pipeline,
+        settings,
+        environment,
+        ENV,
+        RecordingSync(),
+        store,
+        FixedClock(),
+        records=records,
+    )
+
+
+def test_adding_drop_to_a_loaded_column_is_its_drop_until_a_record_accepts_it():
+    pipeline = with_pii("customers", "{email: drop}")
+    store = baseline_store()
+
+    halted = run_pii(pipeline, store)
+
+    assert halted.steps[0].error == (
+        "Step customers: Breaking Change in customers: email dropped"
+        " — add an accepted-change record for customers to the PR"
+    )
+    accepted = run_pii(pipeline, store, records=[record("r1", "customers", "email dropped")])
+
+    assert accepted.succeeded
+    assert accepted.steps[0].notes == (
+        "Applied accepted-change record r1 in stage",
+        "customers: reloaded from the Source because a pii change was accepted",
+    )
+    assert store.shapes[("shop", "shop", "customers")] == TableShape({"id": "integer"})
+    assert run_pii(pipeline, store).succeeded
+
+
+def test_adding_hash_to_an_integer_column_is_its_retype_to_text_until_accepted():
+    pipeline = with_pii("order_items", "{order_id: hash}")
+    store = baseline_store()
+
+    halted = run_pii(pipeline, store)
+
+    assert halted.steps[1].error == (
+        "Step orders: Breaking Change in order_items: order_id retyped (integer -> text)"
+        " — add an accepted-change record for order_items to the PR"
+    )
+    change = "order_id retyped (integer -> text)"
+    assert run_pii(pipeline, store, records=[record("r1", "order_items", change)]).succeeded
+    assert store.shapes[("shop", "shop", "order_items")] == TableShape(
+        {"id": "integer", "order_id": "text"}
+    )
+    again = run_pii(pipeline, store)
+    assert again.succeeded
+    assert again.steps[1].notes == ()
+
+
+@pytest.mark.parametrize(
+    ("environment", "error"),
+    [
+        (STAGE, None),
+        ("prod", None),
+        ("dev", "Step customers: Breaking Change in customers: email retyped (varchar -> text)"),
+    ],
+)
+def test_a_kept_column_loads_raw_only_in_stage_and_prod(environment, error):
+    result = run_pii(with_pii("customers", "{email: keep}"), baseline_store(), environment)
+
+    assert result.steps[0].error == error
+
+
+def test_a_branch_hashes_a_kept_column_though_it_runs_with_stage_settings():
+    result = run_pipeline(
+        with_pii("customers", "{email: keep}"),
+        RECORD_SETTINGS,
+        BRANCH,
+        ENV,
+        RecordingSync(),
+        baseline_store(),
+        FixedClock(),
+        branch=BranchRun(BRANCH, {}, 0),
+        records=[record("r1", "customers", "email retyped (varchar -> text)")],
+    )
+
+    assert result.steps[0].notes == (
+        f"Applied accepted-change record r1 in {BRANCH}",
+        "customers: reloaded from the Source because a pii change was accepted",
+    )
+
+
+def test_a_planned_step_takes_its_environment_kind_from_its_environment_and_branch_flag():
+    step = planned_orders_step()
+
+    assert replace(step, environment=STAGE).environment_kind is EnvironmentKind.STAGE
+    assert replace(step, environment=BRANCH, is_branch=True).environment_kind is (
+        EnvironmentKind.BRANCH
+    )
+
+
+RELOADED_CUSTOMERS = "customers: reloaded from the Source because a pii change was accepted"
+DROP_EMAIL = with_pii("customers", "{email: drop}")
+EMAIL_DROPPED = record("r1", "customers", "email dropped")
+
+
+def run_pii_with(sync, pipeline, store, records=(), environment=STAGE, **options):
+    return run_pipeline(
+        pipeline,
+        PII_SETTINGS,
+        environment,
+        ENV,
+        sync,
+        store,
+        FixedClock(),
+        records=records,
+        **options,
+    )
+
+
+def calls_of(sync: RecordingSync, step: str) -> list[str]:
+    return [call for call, name in sync.calls if name == step]
+
+
+def test_an_accepted_pii_drop_reloads_the_table_between_two_preflights():
+    sync = RecordingSync(reload_notes=("Dropped an unfinished load: test",))
+
+    result = run_pii_with(sync, DROP_EMAIL, baseline_store(), [EMAIL_DROPPED])
+
+    assert result.succeeded
+    assert calls_of(sync, "customers") == [
+        "preflight",
+        "make_columns_nullable",
+        "drop_tables_for_reload",
+        "preflight",
+        "sync",
+    ]
+    assert sync.reloaded == [("customers", ("customers",))]
+    assert result.steps[0].notes == (
+        "Applied accepted-change record r1 in stage",
+        RELOADED_CUSTOMERS,
+        "Dropped an unfinished load: test",
+    )
+
+
+def add_pii(pipeline: str, table: str, pii: str) -> str:
+    marker = f"      - name: {table}\n"
+    head, tail = pipeline.split(marker)
+    first_line, rest = tail.split("\n", 1)
+    return head + marker + first_line + "\n" + f"        pii: {pii}\n" + rest
+
+
+def test_a_stage_record_for_a_full_refresh_and_an_incremental_table_reloads_both():
+    with_note = add_pii(PIPELINE, "orders", "{note: drop}")
+    pipeline = add_pii(with_note, "order_items", "{order_id: hash}")
+    orders_types = {**TABLE_TYPES["orders"], "note": "text"}
+    store = baseline_store()
+    store.shapes[("shop", "shop", "orders")] = TableShape(orders_types)
+    sync = RecordingSync(source_facts={"orders": facts_with_types(orders_types)})
+    records = [
+        record("r1", "orders", "note dropped"),
+        record("r2", "order_items", "order_id retyped (integer -> text)"),
+    ]
+
+    result = run_pii_with(sync, pipeline, store, records)
+
+    assert result.succeeded
+    assert sync.reloaded == [("orders", ("orders", "order_items"))]
+    assert result.steps[1].notes[-2:] == (
+        "orders: reloaded from the Source because a pii change was accepted",
+        "order_items: reloaded from the Source because a pii change was accepted",
+    )
+
+
+def test_a_reloaded_table_skips_the_volume_anomaly_check():
+    sync = RecordingSync(load_facts={"customers": healthy_load(5000)})
+    baseline = FakeLoadBaselineReader({"customers": [20, 20, 20, 20, 20]})
+
+    result = run_pii_with(
+        sync, DROP_EMAIL, baseline_store(), [EMAIL_DROPPED], load_baseline=baseline
+    )
+
+    assert result.succeeded
+    volume = checks_of(result, "customers")[CheckName.VOLUME_ANOMALY]
+    assert volume.status is CheckStatus.SKIPPED
+    assert volume.message == "customers: volume_anomaly skipped — a pii change reloads this table"
+    assert [read[2] for read in baseline.reads] == ["orders", "order_items", "products"]
+
+
+def test_a_failed_reload_fails_the_step_before_the_sync():
+    sync = RecordingSync(fail_reload=SyncFailedError("Step customers: reload failed"))
+
+    result = run_pii_with(sync, DROP_EMAIL, baseline_store(), [EMAIL_DROPPED])
+
+    assert statuses(result)[0] == ("customers", StepStatus.FAILED)
+    assert result.steps[0].error == "Step customers: reload failed"
+    assert calls_of(sync, "customers") == [
+        "preflight",
+        "make_columns_nullable",
+        "drop_tables_for_reload",
+    ]
+
+
+def test_a_failed_check_after_a_reload_reloads_again_until_the_record_is_applied():
+    store = baseline_store()
+    failing = RecordingSync(load_facts={"customers": healthy_load(3, duplicate_keys=1)})
+
+    halted = run_pii_with(failing, DROP_EMAIL, store, [EMAIL_DROPPED])
+    saved_before_pass = dict(store.saved_record_ids)
+    sync = RecordingSync()
+    passed = run_pii_with(sync, DROP_EMAIL, store, [EMAIL_DROPPED])
+    store.applied |= set(store.saved_record_ids[("shop", "shop", "customers")])
+    third = RecordingSync()
+    again = run_pii_with(third, DROP_EMAIL, store, [EMAIL_DROPPED])
+
+    assert statuses(halted)[0] == ("customers", StepStatus.CHECK_FAILED)
+    assert failing.reloaded == [("customers", ("customers",))]
+    assert saved_before_pass == {}
+    assert passed.succeeded
+    assert sync.reloaded == [("customers", ("customers",))]
+    assert store.saved_record_ids[("shop", "shop", "customers")] == ("r1",)
+    assert again.succeeded
+    assert third.reloaded == []
+
+
+@pytest.mark.parametrize(
+    ("pipeline", "store"),
+    [
+        (PIPELINE, baseline_store()),
+        (DROP_EMAIL, FakeSnapshotStore()),
+        (DROP_EMAIL, baseline_store()),
+    ],
+    ids=["no-pii", "pii-first-run", "pii-no-change-accepted"],
+)
+def test_a_run_without_an_accepted_pii_change_never_reloads(pipeline, store):
+    if pipeline == DROP_EMAIL and store.shapes:
+        store.shapes[("shop", "shop", "customers")] = TableShape({"id": "integer"})
+        store.treatments[("shop", "shop", "customers")] = {"email": PiiTreatment.DROP}
+    sync = RecordingSync()
+
+    result = run_pii_with(sync, pipeline, store)
+
+    assert result.succeeded
+    assert sync.reloaded == []
+    assert "drop_tables_for_reload" not in [call for call, _ in sync.calls]
+
+
+def test_a_plain_drop_accepted_beside_a_kept_column_in_stage_does_not_reload():
+    store = baseline_store()
+    store.shapes[("shop", "shop", "customers")] = TableShape(
+        {**TABLE_TYPES["customers"], "phone": "text"}
+    )
+    sync = RecordingSync()
+
+    result = run_pii_with(
+        sync,
+        with_pii("customers", "{email: keep}"),
+        store,
+        [record("r1", "customers", "phone dropped")],
+    )
+
+    assert result.succeeded
+    assert sync.reloaded == []
+    assert result.steps[0].notes == ("Applied accepted-change record r1 in stage",)
+
+
+HASHED_ITEMS_QTY = MONGO_PIPELINE.replace(
+    "        columns: {price: decimal}\n",
+    "        columns: {price: decimal}\n        pii: {orders__items.qty: hash}\n",
+)
+
+
+def test_an_accepted_child_table_pii_change_reloads_the_collection_and_reads_it_again():
+    store = snapshots(orders__items={**ITEM_KEYS, "qty": "bigint"})
+    sync = mongo_sync()
+    step = mongo_step(
+        store,
+        [items_record("qty retyped (bigint -> text)")],
+        HASHED_ITEMS_QTY,
+        environment="stage",
+    )
+
+    outcome = step(sync)
+
+    assert sync.calls == [
+        ("preflight", "orders"),
+        ("drop_tables_for_reload", "orders"),
+        ("preflight", "orders"),
+        ("sync", "orders"),
+    ]
+    assert sync.reloaded == [("orders", ("orders",))]
+    assert "orders: reloaded from the Source because a pii change was accepted" in outcome.notes
+    assert store.shapes[("shop", "docs", "orders__items")] == TableShape(
+        {**ITEM_KEYS, "qty": "text"}
+    )
+
+
+@pytest.mark.parametrize(
+    ("documents_read", "status"),
+    [((1, 2), CheckStatus.PASS), ((2, 1), CheckStatus.FAIL)],
+    ids=["whole-collection-after", "fewer-after"],
+)
+def test_a_reloaded_collection_is_checked_against_the_read_after_the_reload(documents_read, status):
+    store = snapshots(orders__items={**ITEM_KEYS, "qty": "bigint"})
+    sync = mongo_sync()
+    reads = iter([document_facts(*[ORDER_DOC] * count) for count in documents_read])
+    sync.preflight = lambda *_: {"orders": next(reads)}
+    step = mongo_step(
+        store,
+        [items_record("qty retyped (bigint -> text)")],
+        HASHED_ITEMS_QTY,
+        environment="stage",
+    )
+
+    if status is CheckStatus.PASS:
+        checks = step(sync).checks
+    else:
+        with pytest.raises(CheckFailedError) as raised:
+            step(sync)
+        checks = raised.value.checks
+
+    child = {c.check: c.status for c in checks if c.table == "orders__items"}
+    assert child[CheckName.ROWS_MATCH_LIST_ITEMS] is status
+
+
+LIKELY_PII_NOTE_START = "Columns that look like personal data have no pii: setting: "
+CUSTOMERS_WITH_AMOUNT = facts_with_types({"id": "integer", "email": "text", "amount": "numeric"})
+
+
+def test_a_sync_step_notes_its_unmarked_likely_pii_source_columns_by_name_only():
+    sync = RecordingSync(source_facts={"customers": CUSTOMERS_WITH_AMOUNT})
+
+    result = run(sync)
+
+    customers = result.steps[0]
+    assert customers.status is StepStatus.PASSED
+    assert customers.notes == (LIKELY_PII_NOTE_START + "customers.email",)
+    assert all(check.table == "customers" for check in customers.checks)
+    assert "pii" not in " ".join(str(check.check) for check in customers.checks)
+
+
+def test_a_table_whose_likely_pii_columns_are_all_marked_adds_no_note():
+    marked = PIPELINE.replace(
+        "      - name: customers\n        mode: full_refresh\n        primary_key: id\n",
+        "      - name: customers\n        mode: full_refresh\n        primary_key: id\n"
+        "        pii: {email: keep}\n",
+    )
+    sync = RecordingSync(source_facts={"customers": CUSTOMERS_WITH_AMOUNT})
+
+    result = run(sync, pipeline=marked)
+
+    assert result.steps[0].notes == ()
+
+
+def test_a_step_that_fails_a_check_still_shows_the_likely_pii_note():
+    facts = {**MEASURED, "customers": healthy_load(null_counts={"email": 2})}
+
+    result = run(RecordingSync(load_facts=facts), pipeline=DECLARED)
+
+    assert result.steps[0].status is StepStatus.CHECK_FAILED
+    assert result.steps[0].notes == (LIKELY_PII_NOTE_START + "customers.email",)
+
+
+def test_a_step_failing_a_preflight_check_still_shows_the_likely_pii_note():
+    empty = SourceFacts(True, frozenset({"id", "email"}), {"id": "integer"}, row_count=0)
+    sync = RecordingSync(source_facts={"customers": empty})
+
+    result = run(sync)
+
+    assert result.steps[0].status is StepStatus.CHECK_FAILED
+    assert result.steps[0].notes == (LIKELY_PII_NOTE_START + "customers.email",)
+
+
+def test_a_mongo_step_names_a_likely_pii_child_table_column_by_its_child_table():
+    document = {**ORDER_DOC, "items": [{"qty": "int64", "email": "string"}]}
+
+    outcome = mongo_step()(mongo_sync(document, document))
+
+    assert outcome.notes == (LIKELY_PII_NOTE_START + "orders__items.email",)
+
+
+def test_a_mongo_main_table_column_under_a_hashed_object_is_covered():
+    document = {**ORDER_DOC, "contact": {"email": "string", "phone": "string"}}
+    hashed = MONGO_PIPELINE.replace(
+        "        columns: {price: decimal}\n",
+        "        columns: {price: decimal}\n        pii: {contact: hash}\n",
+    )
+
+    outcome = mongo_step(pipeline=hashed)(mongo_sync(document, document))
+
+    assert outcome.notes == ()
+
+
+def test_several_tables_share_one_note_in_table_order():
+    sync = RecordingSync(
+        source_facts={
+            "orders": facts_with_types(
+                {"id": "integer", "updated_at": "date", "ship_to_address": "text"}
+            ),
+            "order_items": facts_with_types({"id": "integer", "phone": "text"}),
+        }
+    )
+
+    result = run(sync)
+
+    orders = next(step for step in result.steps if step.name == "orders")
+    assert orders.notes == (LIKELY_PII_NOTE_START + "orders.ship_to_address, order_items.phone",)
+
+
+TEXT_CUSTOMERS = {"id": "integer", "email": "text"}
+HASH_EMAIL = with_pii("customers", "{email: hash}")
+KEEP_EMAIL = with_pii("customers", "{email: keep}")
+QA_SETTINGS = PII_SETTINGS + "  qa:\n" + STAGE_BLOCK
+CUSTOMERS_KEY = ("shop", "shop", "customers")
+
+
+def text_store(recorded=None, *, has_record=True) -> FakeSnapshotStore:
+    store = baseline_store()
+    store.shapes[CUSTOMERS_KEY] = TableShape(TEXT_CUSTOMERS)
+    if has_record:
+        store.treatments[CUSTOMERS_KEY] = recorded or {}
+    return store
+
+
+def text_sync(**fields) -> RecordingSync:
+    return RecordingSync(source_facts={"customers": facts_with_types(TEXT_CUSTOMERS)}, **fields)
+
+
+def test_hashing_a_column_already_loaded_as_text_reloads_its_table_without_a_record():
+    store = text_store()
+    sync = text_sync()
+
+    result = run_pii_with(sync, HASH_EMAIL, store)
+
+    assert result.succeeded
+    assert sync.reloaded == [("customers", ("customers",))]
+    assert calls_of(sync, "customers") == [
+        "preflight",
+        "drop_tables_for_reload",
+        "preflight",
+        "sync",
+    ]
+    assert result.steps[0].notes == (RELOADED_CUSTOMERS,)
+    assert store.treatments[CUSTOMERS_KEY] == {"email": PiiTreatment.HASH}
+    assert store.saved_record_ids == {}
+
+
+@pytest.mark.parametrize(
+    ("environment", "options", "reloads"),
+    [
+        ("dev", {}, True),
+        (BRANCH, {"branch": BranchRun(BRANCH, {}, 0)}, True),
+        ("qa", {}, True),
+        (STAGE, {}, False),
+        ("prod", {}, False),
+    ],
+)
+def test_keeping_a_text_column_reloads_where_keep_hashes(environment, options, reloads):
+    sync = text_sync()
+
+    result = run_pipeline(
+        KEEP_EMAIL, QA_SETTINGS, environment, ENV, sync, text_store(), FixedClock(), **options
+    )
+
+    assert result.succeeded
+    assert sync.reloaded == ([("customers", ("customers",))] if reloads else [])
+
+
+@pytest.mark.parametrize(
+    ("recorded", "pipeline", "shape", "saved"),
+    [
+        ({"email": PiiTreatment.HASH}, KEEP_EMAIL, TEXT_CUSTOMERS, {}),
+        ({"email": PiiTreatment.DROP}, HASH_EMAIL, {"id": "integer"}, {"email": PiiTreatment.HASH}),
+    ],
+    ids=["hash-to-keep-in-stage", "drop-to-hash"],
+)
+def test_loosening_never_reloads_but_records_the_looser_treatment(recorded, pipeline, shape, saved):
+    store = text_store(recorded)
+    store.shapes[CUSTOMERS_KEY] = TableShape(shape)
+    sync = text_sync()
+
+    result = run_pii_with(sync, pipeline, store)
+
+    assert result.succeeded
+    assert sync.reloaded == []
+    assert store.treatments[CUSTOMERS_KEY] == saved
+
+
+def test_tightening_again_after_a_loosening_reloads_once_more():
+    store = text_store({"email": PiiTreatment.HASH})
+    run_pii_with(text_sync(), KEEP_EMAIL, store)
+    sync = text_sync()
+
+    run_pii_with(sync, HASH_EMAIL, store)
+
+    assert sync.reloaded == [("customers", ("customers",))]
+
+
+@pytest.mark.parametrize(("pipeline", "reloads"), [(HASH_EMAIL, True), (PIPELINE, False)])
+def test_a_snapshot_saved_before_pii_records_counts_as_no_treatment(pipeline, reloads):
+    store = text_store(has_record=False)
+    sync = text_sync()
+
+    result = run_pii_with(sync, pipeline, store)
+
+    assert result.succeeded
+    assert sync.reloaded == ([("customers", ("customers",))] if reloads else [])
+
+
+@pytest.mark.parametrize(
+    ("environment", "options"),
+    [(STAGE, {}), (BRANCH, {"branch": BranchRun(BRANCH, {}, 0)})],
+    ids=["first-load", "fresh-branch"],
+)
+def test_a_table_with_no_saved_snapshot_is_never_reloaded(environment, options):
+    sync = text_sync()
+
+    result = run_pipeline(
+        HASH_EMAIL,
+        QA_SETTINGS,
+        environment,
+        ENV,
+        sync,
+        FakeSnapshotStore(),
+        FixedClock(),
+        **options,
+    )
+
+    assert result.succeeded
+    assert "drop_tables_for_reload" not in [call for call, _ in sync.calls]
+    assert RELOADED_CUSTOMERS not in result.steps[0].notes
+
+
+def test_a_second_run_after_a_tightening_reload_reloads_nothing():
+    store = text_store()
+    run_pii_with(text_sync(), HASH_EMAIL, store)
+    sync = text_sync()
+
+    result = run_pii_with(sync, HASH_EMAIL, store)
+
+    assert result.succeeded
+    assert "drop_tables_for_reload" not in [call for call, _ in sync.calls]
+
+
+def test_a_tightening_reload_skips_the_volume_anomaly_check():
+    sync = text_sync(load_facts={"customers": healthy_load(5000)})
+    baseline = FakeLoadBaselineReader({"customers": [20, 20, 20, 20, 20]})
+
+    result = run_pii_with(sync, HASH_EMAIL, text_store(), load_baseline=baseline)
+
+    assert result.succeeded
+    volume = checks_of(result, "customers")[CheckName.VOLUME_ANOMALY]
+    assert volume.status is CheckStatus.SKIPPED
+    assert volume.message == "customers: volume_anomaly skipped — a pii change reloads this table"
+    assert result.steps[0].notes == (RELOADED_CUSTOMERS,)
+
+
+@pytest.mark.parametrize(
+    ("recorded", "pii"),
+    [({}, "{email: drop}"), ({"email": PiiTreatment.HASH}, "{email: drop}")],
+    ids=["raw-to-drop", "hash-to-drop"],
+)
+def test_dropping_a_loaded_column_still_needs_a_record_before_any_reload(recorded, pii):
+    store = text_store(recorded)
+    sync = text_sync()
+
+    halted = run_pii_with(sync, with_pii("customers", pii), store)
+
+    assert halted.steps[0].error == (
+        "Step customers: Breaking Change in customers: email dropped"
+        " — add an accepted-change record for customers to the PR"
+    )
+    assert sync.reloaded == []
+    accepted = text_sync()
+    records = [record("r1", "customers", "email dropped")]
+    assert run_pii_with(accepted, with_pii("customers", pii), store, records).succeeded
+    assert accepted.reloaded == [("customers", ("customers",))]
+
+
+def test_hashing_a_bigint_column_still_needs_a_record_before_any_reload():
+    sync = RecordingSync()
+
+    halted = run_pii_with(sync, with_pii("order_items", "{order_id: hash}"), baseline_store())
+
+    assert halted.steps[1].error == (
+        "Step orders: Breaking Change in order_items: order_id retyped (integer -> text)"
+        " — add an accepted-change record for order_items to the PR"
+    )
+    assert sync.reloaded == []
+
+
+def test_a_tightened_column_beside_an_unaccepted_change_fails_before_any_reload():
+    store = text_store()
+    store.shapes[CUSTOMERS_KEY] = TableShape({**TEXT_CUSTOMERS, "phone": "text"})
+    sync = text_sync()
+
+    halted = run_pii_with(sync, HASH_EMAIL, store)
+
+    assert halted.steps[0].error == (
+        "Step customers: Breaking Change in customers: phone dropped"
+        " — add an accepted-change record for customers to the PR"
+    )
+    assert "drop_tables_for_reload" not in [call for call, _ in sync.calls]
+
+
+STRING_DOC = {
+    "_id": "objectid",
+    "price": "decimal128",
+    "email": "string",
+    "items": [{"qty": "int64", "sku": "string"}],
+}
+STRING_ITEMS = {"orders__items": ChildLoadFacts(rows_written=2, duplicate_keys=0, null_keys=0)}
+
+
+def mongo_pii(pii: str) -> str:
+    return MONGO_PIPELINE.replace(
+        "        columns: {price: decimal}\n",
+        f"        columns: {{price: decimal}}\n        pii: {pii}\n",
+    )
+
+
+@pytest.mark.parametrize("pii", ["{email: hash}", "{orders__items.sku: hash}"])
+def test_hashing_a_mongo_string_field_reloads_the_collection_once(pii):
+    store = FakeSnapshotStore()
+    mongo_step(store)(mongo_sync(STRING_DOC, STRING_DOC, child_load_facts=STRING_ITEMS))
+    sync = mongo_sync(STRING_DOC, STRING_DOC, child_load_facts=STRING_ITEMS)
+
+    outcome = mongo_step(store, pipeline=mongo_pii(pii))(sync)
+
+    assert sync.reloaded == [("orders", ("orders",))]
+    assert [call for call, _ in sync.calls] == [
+        "preflight",
+        "drop_tables_for_reload",
+        "preflight",
+        "sync",
+    ]
+    assert outcome.notes[-1] == "orders: reloaded from the Source because a pii change was accepted"
+    again = mongo_sync(STRING_DOC, STRING_DOC, child_load_facts=STRING_ITEMS)
+    mongo_step(store, pipeline=mongo_pii(pii))(again)
+    assert again.reloaded == []
+
+
+def test_a_mongo_child_table_saves_its_own_treatments():
+    store = FakeSnapshotStore()
+
+    mongo_step(store, pipeline=mongo_pii("{email: hash, orders__items.sku: hash}"))(
+        mongo_sync(STRING_DOC, STRING_DOC, child_load_facts=STRING_ITEMS)
+    )
+
+    assert store.treatments[("shop", "docs", "orders")] == {"email": PiiTreatment.HASH}
+    assert store.treatments[("shop", "docs", "orders__items")] == {"sku": PiiTreatment.HASH}

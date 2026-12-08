@@ -223,6 +223,7 @@ class ValidateReply(TypedDict):
     problems: list[str]
     skipped: list[str]
     schedules: list[str]
+    warnings: list[str]
 
 
 class StepViewReply(TypedDict):
@@ -248,6 +249,7 @@ class ProjectViewReply(TypedDict):
     pipelines: list[PipelineViewReply]
     environments: list[EnvironmentViewReply]
     alert_webhook: dict[str, str]
+    pii_salt: dict[str, str]
     problems: list[str]
 
 
@@ -384,6 +386,7 @@ def build_server(project: Path) -> FastMCP:
                 "problems": report.problems,
                 "skipped": report.skipped,
                 "schedules": report.schedules,
+                "warnings": report.warnings,
             }
 
     @server.tool()
@@ -826,6 +829,7 @@ def project_view_reply(
     env: Mapping[str, str],
 ) -> ProjectViewReply:
     alert_webhook = [settings.alert_webhook_env] if settings.alert_webhook_env else []
+    pii_salt = [settings.pii_salt_env] if settings.pii_salt_env else []
     return {
         "pipelines": [_pipeline_view(pipeline, settings.timezone) for pipeline in pipelines],
         "environments": [
@@ -833,6 +837,7 @@ def project_view_reply(
             for name, environment in sorted(settings.environments.items())
         ],
         "alert_webhook": secret_reference_status(env, alert_webhook),
+        "pii_salt": secret_reference_status(env, pii_salt),
         "problems": list(problems),
     }
 

@@ -284,3 +284,16 @@
 - 2026-12-07 | horizon 39 | Release h32-h38 as adops 0.9.0 (minor bump: MongoDB Source + volume_anomaly + pymongo dependency) — user choice
 - 2026-12-07 | horizon 39 | e2e set_schedule retries a few seconds on failure, then fails showing Dagster's stdout/stderr + daemon log tail; no skip/xfail of the killed-CLI case — user choice
 - 2026-12-07 | horizon 39 | Flake-fix proof = the Postgres killed-CLI-backfill case passes 5 times in a row locally, then all CI jobs green on main before tag v0.9.0 — user choice
+- 2026-12-08 | horizon 40 | pii: per Sync table column is drop | hash | keep; drop never loads, hash is salted everywhere, keep is raw only in stage/prod and hashed in dev, Branch and any other Environment — user choice
+- 2026-12-08 | horizon 40 | PII hash is HMAC-SHA256 hex keyed by one salt Secret (top-level pii_salt_env), the same in every Environment so joins match; a missing salt stops the run before any row is written — user choice
+- 2026-12-08 | horizon 40 | A Branch run always re-syncs every Sync Step with a keep column (and later Steps) instead of deferring to stage's raw tables — user choice
+- 2026-12-08 | horizon 40 | Likely-PII column names only warn (adops validate on YAML names, offline; each Sync run on Source columns, names only); never a failing Check, never changes the exit code — user choice
+- 2026-12-08 | horizon 40 | A pii change is a dropped/retyped Breaking Change on the loaded shape; keep hashed in dev is accepted once by hand with accept-schema, never automatically — user choice
+- 2026-12-08 | horizon 40 | pii: is refused on the primary key, the Incremental cursor and Mongo _id, because hashing them breaks merge and Incremental reads
+- 2026-12-08 | horizon 40 | h40 is done on 100% unit coverage plus real MySQL, SQL Server and Mongo connector cases on a draft PR; no release, no AWS trial — user choice
+- 2026-12-08 | horizon 40 | When pii: changes on a loaded table, the run removes the old dropped/hashed Warehouse column and reloads an Incremental table from the start, so no raw value stays — user choice (added as a fix phase)
+- 2026-12-08 | horizon 40 | pii cleanup is one phase (drop table + dlt schema/cursor, reload from Source) at both acceptance points (run record, accept-schema), keeping h40 at 7 phases — user choice
+- 2026-12-08 | horizon 40 | A pii: hash added to a column already loaded as text must also reload the table (detect the changed pii: setting, not only a type change); added as a fix step via REPLAN — user choice
+- 2026-12-08 | horizon 40 | A column whose effective pii treatment tightens (raw -> hash, raw/hash -> drop) with no type change reloads its table automatically, no record or accept-schema; narrows :291 to type changes — user choice
+- 2026-12-08 | horizon 40 | Loosening a pii treatment (hash -> raw, drop -> hash) never reloads; old rows stay as loaded. A missing/NULL saved pii record means no treatment — user choice
+- 2026-12-08 | horizon 40 | h40 runs as 8 phases: the tightening reload is its own phase, one user-approved exception to the 7-phase ceiling (supersedes 'keeping h40 at 7 phases') — user choice

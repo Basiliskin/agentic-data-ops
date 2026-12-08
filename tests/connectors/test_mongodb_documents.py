@@ -1,5 +1,8 @@
-"""Real MongoDB 8 documents: flattening, Child tables, types, pins, kinds, Incremental, backfill."""
+"""Real MongoDB 8 documents: flattening, Child tables, types, pins, kinds, Incremental, backfill,
+pii."""
 
+import hashlib
+import hmac
 import json
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -9,7 +12,7 @@ from typing import Any
 import duckdb
 import pytest
 from bson import Decimal128, ObjectId
-from conftest import SOURCE, ConnectorProject, SourceDatabase
+from conftest import PII_SALT, SOURCE, ConnectorProject, SourceDatabase
 from dialects.mongodb import (
     database,
     insert_objectid_orders,
@@ -372,3 +375,64 @@ def test_a_backfill_from_a_date_rereads_objectid_keys_minted_from_there(source, 
         (str(id_), 1 if index < 2 else 2) for index, id_ in enumerate(ids)
     )
     assert project.warehouse_count("orders") == distinct_ids(project) == 4
+
+
+PII_RELOADED = "orders: reloaded from the Source because a pii change was accepted"
+
+
+def digest(value: Any) -> str:
+    return hmac.new(PII_SALT.encode(), str(value).encode(), hashlib.sha256).hexdigest()
+
+
+def sync_orders(mode: str = "full_refresh", **pii: str) -> dict[str, Any]:
+    spec: dict[str, Any] = {"name": "orders", "mode": mode, "primary_key": "_id", "pii": pii}
+    if mode == "incremental":
+        spec["cursor"] = "updated_at"
+    return {"name": "sync_orders", "source": SOURCE, "tables": [spec]}
+
+
+def passed_report(result: RunResult) -> Any:
+    [report] = passed(result).steps
+    return report
+
+
+def test_pii_hashes_a_child_table_column_and_drops_a_top_level_field(source, project_on_disk):
+    insert(
+        source,
+        "orders",
+        {"_id": 1, "email": "ann@example.com", "items": [{"sku": "a", "x": "s1"}, {"x": "s2"}]},
+        {"_id": 2, "email": "bob@example.com", "items": [{"sku": "c", "x": None}]},
+    )
+    step = sync_orders(email="drop", **{"orders__items.x": "hash"})
+
+    passed(project_on_disk.run(step, environment="stage"))
+
+    assert "email" not in project_on_disk.columns("stage", "orders")
+    assert project_on_disk.columns("stage", "orders__items")["x"] == "VARCHAR"
+    found = project_on_disk.rows("stage", "orders__items", "_adops_parent_id", "sku", "x")
+    assert sorted(found, key=lambda row: (row[0], str(row[1]))) == [
+        (1, None, digest("s2")),
+        (1, "a", digest("s1")),
+        (2, "c", None),
+    ]
+
+
+def test_a_hash_added_to_a_loaded_string_field_reloads_the_collection(source, project_on_disk):
+    insert(
+        source,
+        "orders",
+        *({"_id": id_, "updated_at": at(id_), "note": f"note {id_}"} for id_ in (1, 2, 3)),
+    )
+    passed(project_on_disk.run(sync_orders("incremental"), environment="stage"))
+    hashed = sync_orders("incremental", note="hash")
+
+    report = passed_report(project_on_disk.run(hashed, environment="stage"))
+    again = passed_report(project_on_disk.run(hashed, environment="stage"))
+
+    assert not project_on_disk.has_records()
+    assert PII_RELOADED in report.notes
+    assert report.rows_loaded == {"orders": 3}
+    assert project_on_disk.rows("stage", "orders", "_id", "note") == [
+        (id_, digest(f"note {id_}")) for id_ in (1, 2, 3)
+    ]
+    assert not any(PII_RELOADED in note for note in again.notes)

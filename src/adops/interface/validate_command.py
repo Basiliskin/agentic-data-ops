@@ -1,5 +1,5 @@
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated
 
@@ -15,6 +15,7 @@ from adops.domain.loader import (
     load_pipeline,
     load_project_settings,
 )
+from adops.domain.pii import unmarked_likely_pii, written_column_names
 from adops.domain.pipeline import MONGODB_SOURCE_TYPE, Pipeline, SyncStep
 from adops.domain.pipeline_dependency import synced_tables
 from adops.domain.reverse_sync import ReverseSyncStep
@@ -25,6 +26,10 @@ from adops.interface.run_command import ACCEPTED_RECORDS_DIR, accepted_record_fi
 SETTINGS_FILE = "adops.yaml"
 PIPELINES_DIR = "pipelines"
 DBT_PROJECT_FILE = "dbt_project.yml"
+LIKELY_PII_WARNING = (
+    "{file}: Step {step}, table {table}: {column} looks like personal data "
+    "and has no pii: setting (drop, hash or keep)"
+)
 
 
 @dataclass(frozen=True)
@@ -32,6 +37,7 @@ class Report:
     problems: list[str]
     skipped: list[str]
     schedules: list[str]
+    warnings: list[str] = field(default_factory=list)
 
 
 def validate(
@@ -43,6 +49,9 @@ def validate(
 ) -> None:
     """Check adops.yaml and Pipelines without connecting to anything.
 
+    A column name written in the YAML that looks like personal data and has no pii: setting is
+    printed to stderr as `Warning: ...`; warnings never change the exit code.
+
     Skipped Checks are listed as `table: check skipped — reason`, or `step: check skipped — reason`
     for a Reverse Sync Step. When everything is valid, each Pipeline's Schedule is listed as
     `pipeline: schedule (cron <cron>, <time zone>)` or `pipeline: no schedule`.
@@ -51,6 +60,8 @@ def validate(
     report = validate_project(project, pipeline)
     for line in report.skipped:
         typer.echo(line)
+    for line in report.warnings:
+        typer.echo(f"Warning: {line}", err=True)
     if report.problems:
         for line in report.problems:
             typer.echo(line, err=True)
@@ -84,6 +95,7 @@ def validate_project(project: Path, pipeline: str | None) -> Report:
             report.schedules.append(_schedule_line(loaded, settings.timezone))
         _check_dbt_projects(project, relative, loaded, report)
         report.skipped.extend(_skipped_checks(loaded))
+        report.warnings.extend(_likely_pii_warnings(relative, loaded))
     _check_records(
         project, pipelines, _mongodb_sources(settings), _cross_checked(pipeline, unloadable), report
     )
@@ -222,6 +234,16 @@ def schedule_text(pipeline: Pipeline, timezone: str) -> str | None:
     if pipeline.schedule is None:
         return None
     return f"{pipeline.schedule.text} (cron {pipeline.schedule.cron}, {timezone})"
+
+
+def _likely_pii_warnings(relative: Path, pipeline: Pipeline) -> list[str]:
+    return [
+        LIKELY_PII_WARNING.format(file=relative, step=step.name, table=table.name, column=column)
+        for step in pipeline.steps
+        if isinstance(step, SyncStep)
+        for table in step.tables
+        for column in unmarked_likely_pii(table, written_column_names(table))
+    ]
 
 
 def _skipped_checks(pipeline: Pipeline) -> list[str]:

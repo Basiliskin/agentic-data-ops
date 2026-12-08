@@ -10,8 +10,10 @@ import pytest
 from conftest import PostgresWarehouse
 
 from adops.application.environment_warehouse import Opener, SyncRewind
+from adops.application.pii_plan import PiiPlan
 from adops.application.ports import (
     ResolvedConnection,
+    ResolvedDuckDb,
     WarehouseBusy,
     WarehouseLocked,
     WarehouseUnreachable,
@@ -21,6 +23,7 @@ from adops.domain.deploy_rerun import DeployState
 from adops.domain.environment import ProjectSettings
 from adops.domain.freshness import AlertedState
 from adops.domain.loader import load_pipeline
+from adops.domain.pii import PiiTreatment
 from adops.domain.schema_snapshot import TableShape
 from adops.infrastructure import environment_warehouse as module
 from adops.infrastructure.adops_store import ReadOnlySnapshotStoreError
@@ -430,6 +433,8 @@ def test_a_read_while_another_process_holds_the_lock_is_busy(duckdb_opening, tmp
             read.snapshots.applied_record_ids(read.warehouse)
         with pytest.raises(WarehouseBusy):
             read.snapshots.table_names(read.warehouse, "shop_sync", "shop")
+        with pytest.raises(WarehouseBusy):
+            read.snapshots.load_treatments(read.warehouse, "shop_sync", "shop", "customers")
 
 
 def test_each_snapshot_read_tries_the_lock_again(duckdb_opening):
@@ -613,6 +618,7 @@ def test_a_run_builds_its_sync_for_this_project_environment_and_kind(
                 "warehouse_kind": "duckdb",
                 "layout": SchemaLayout.default(),
                 "rewind": None,
+                "pii": None,
             },
         )
     ]
@@ -659,6 +665,19 @@ def test_a_rewind_reaches_the_sync_as_the_cursor_rewind_backfill_builds(
     assert SyncRewind("orders", start).table == "orders"
 
 
+def test_the_pii_plan_reaches_the_sync_on_a_normal_and_a_rewind_call(duckdb_opening, monkeypatch):
+    calls = built(monkeypatch, "DltSync")
+    plan = PiiPlan({("shop_sync", "orders"): {"email": PiiTreatment.HASH}}, "pepper")
+    start = datetime(2026, 1, 2, tzinfo=UTC)
+
+    with duckdb_opening("stage").for_run(sync_only()) as run:
+        run.sync("shop_sync", pii=plan)
+        run.sync("shop_sync", SyncRewind("orders", start), pii=plan)
+
+    assert [kwargs["pii"] for _, kwargs in calls] == [plan, plan]
+    assert calls[1][1]["rewind"] == CursorRewind("orders", start)
+
+
 def test_a_read_builds_a_sync_with_no_rewind(duckdb_opening, tmp_path, monkeypatch):
     calls = built(monkeypatch, "DltSync")
 
@@ -673,6 +692,7 @@ def test_a_read_builds_a_sync_with_no_rewind(duckdb_opening, tmp_path, monkeypat
                 "warehouse_kind": "duckdb",
                 "layout": SchemaLayout.default(),
                 "rewind": None,
+                "pii": None,
             },
         )
     ]
@@ -826,3 +846,34 @@ def test_a_run_hands_out_its_fingerprinting_over_the_project_files(duckdb_openin
     with duckdb_opening("stage").for_run(sync_only()) as run:
         assert run.fingerprinting.store is run.fingerprints
         assert run.fingerprinting.files.read_tree(Path("dbt")) == {"model.sql": b"select 1"}
+
+
+class TreatmentsStore:
+    def __init__(self) -> None:
+        self.treatments: dict[str, PiiTreatment] | None = None
+
+    def load_treatments(self, warehouse, pipeline, source, table):
+        return self.treatments
+
+    def save(self, warehouse, pipeline, source, table, shape, *, applied_record_ids, treatments):
+        self.treatments = dict(treatments)
+
+
+def test_try_lock_snapshots_try_the_lock_once_per_treatments_read_and_pass_saves_through():
+    store = TreatmentsStore()
+    tries: list[str] = []
+
+    @contextmanager
+    def try_lock():
+        tries.append("try")
+        yield
+
+    snapshots = module._TryLockSnapshots(store, try_lock)
+    warehouse = ResolvedDuckDb("stage.duckdb")
+    treatments = {"email": PiiTreatment.HASH}
+
+    snapshots.save(warehouse, "shop_sync", "shop", "customers", SHAPE, treatments=treatments)
+    read = snapshots.load_treatments(warehouse, "shop_sync", "shop", "customers")
+
+    assert read == treatments
+    assert tries == ["try"]

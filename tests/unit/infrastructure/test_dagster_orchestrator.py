@@ -1,6 +1,6 @@
 import ast
 import os
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -176,6 +176,11 @@ class FakeSnapshotStore:
     ) -> TableShape | None:
         return self.shapes.get((pipeline, source, table))
 
+    def load_treatments(
+        self, warehouse: ResolvedConnection, pipeline: str, source: str, table: str
+    ) -> None:
+        return None
+
     def save(
         self,
         warehouse: ResolvedConnection,
@@ -183,6 +188,9 @@ class FakeSnapshotStore:
         source: str,
         table: str,
         shape: TableShape,
+        *,
+        applied_record_ids: Sequence[str] = (),
+        treatments: object = None,
     ) -> None:
         self.shapes[(pipeline, source, table)] = shape
 

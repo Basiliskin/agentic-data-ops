@@ -1,0 +1,633 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.json",
+  "roadmapTask": "PII protection for Sync tables: per-column pii: setting in Pipeline YAML (drop or hash before load), always hashed in Branch Environments, validate flags likely PII column names, new ADR",
+  "createdAt": "2026-12-08T08:07:32Z",
+  "updatedAt": "2026-12-08T17:42:44Z",
+  "roadmapRevision": 2,
+  "phases": [
+    {
+      "phaseId": "pii-setting-and-treatment-rules",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-08T08:07:32Z",
+      "baseRef": "c08cef2667d0d1654635145956356463d4753f1f",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.md  | Changed: src/adops/domain/{pii.py (new), pipeline.py, environment.py, deploy_rerun.py, branch_environment.py}; tests/unit/domain/{test_pii.py (new), test_pipeline.py, test_environment.py, test_deploy_rerun.py}; tests/unit/interface/test_validate_command.py. domain/pii.py holds PiiSetting, PiiTreatment, EnvironmentKind/environment_kind, treatment, table_treatments, has_keep_column, first_keep_sync_index, loaded_shape(shape, treatments, child_table=None), pii_on_keys, mongodb_pii_problems (pinned messages). SyncTable.pii (exclude_if=_unset) + child-key check shared with pins; SQL Sources refuse dotted pii keys. ProjectSettings.pii_salt_env; settings_marker adds it only when set (pre-change marker + fingerprint pinned as literals). STAGE/FINGERPRINT_ENVIRONMENTS moved to environment.py (re-exported by branch_environment.py) to avoid an import cycle pipeline->pii->branch_environment->pipeline. Unit 4069 passed, coverage 100%, ruff clean.",
+      "unplannedFiles": [
+        "src/adops/domain/branch_environment.py",
+        "tests/unit/interface/test_validate_command.py"
+      ],
+      "completedAt": "2026-12-08T08:25:47Z",
+      "gradeResult": {
+        "phaseId": "pii-setting-and-treatment-rules",
+        "dimensionScores": [
+          {
+            "dimensionId": "treatment-matrix-by-environment-kind",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "fingerprint-and-settings-marker-stability",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "key-and-conflict-refusals",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "derived-rules-for-later-phases",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "domain-layer-purity",
+            "score": 9,
+            "pass": true
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": "uv run pytest tests/unit --cov (4069 passed, 100%); uv run ruff check; uv sync --locked; g9 purity grep. g6/g7 CI-only, not run locally"
+    },
+    {
+      "phaseId": "pii-plan-and-salt-resolution",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-08T09:26:50Z",
+      "baseRef": "c08cef2667d0d1654635145956356463d4753f1f",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md src/adops/domain/branch_environment.py src/adops/domain/deploy_rerun.py src/adops/domain/environment.py src/adops/domain/pipeline.py tests/unit/domain/test_deploy_rerun.py tests/unit/domain/test_environment.py tests/unit/domain/test_pipeline.py tests/unit/interface/test_validate_command.py docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.status.last_good.json src/adops/domain/pii.py tests/unit/domain/test_pii.py  | Changed: src/adops/application/{pii_plan.py (new), run_lifecycle.py, environment_warehouse.py, run_pipeline.py}; src/adops/infrastructure/environment_warehouse.py; src/adops/interface/{project_secrets.py, mcp_server.py}; tests/unit/application/{test_pii_plan.py (new), fakes.py, test_run_lifecycle_environment.py, test_run_lifecycle_branch.py, test_run_pipeline.py}; tests/unit/interface/{test_run_command.py, test_mcp_server.py}. PiiPlan(tables keyed (step, table) -> column -> DROP|HASH, salt field repr=False); build_pii_plan uses domain environment_kind/table_treatments, resolves pii_salt_env via resolve_secret_references only when a column hashes (MissingSecretError), raises PipelineValidationError(NO_SALT_SETTING) when pii_salt_env is absent. run_lifecycle builds it inside run(opened) before both opened.sync calls (environment runs: whole Pipeline; Branch: steps[first_changed:] as Branch, STAGE settings). Port RunWarehouse.sync and RunHandle.sync take keyword pii (infra ignores it until phase 2). plan_branch_run start = min(first_changed, first_keep_sync_index) when both set, before _ensure_sources_parameterized. pii_salt_env redacted; MCP project_view gains pii_salt status. 1 amendment (test path). Unit 4113 passed, coverage 100%, ruff check clean. | Graded 10/10/9/9/9 by fresh helper; e2e and connector gates not run locally.",
+      "amendments": [
+        {
+          "at": "2026-12-08T09:45:45Z",
+          "by": "execute",
+          "reason": "filesAffected named tests/unit/interface/test_project_secrets.py, which does not exist; project_secret_values is tested in tests/unit/interface/test_mcp_server.py, so the redaction tests went there.",
+          "grounding": "grep -rln project_secret_values tests/unit -> only tests/unit/interface/test_mcp_server.py",
+          "before": {
+            "filesAffected": [
+              "src/adops/application/pii_plan.py (new)",
+              "src/adops/application/run_lifecycle.py (build the PiiPlan before both opened.sync calls)",
+              "src/adops/application/environment_warehouse.py (optional pii keyword on the port's sync)",
+              "src/adops/application/run_pipeline.py (plan_branch_run start index)",
+              "src/adops/infrastructure/environment_warehouse.py (RunHandle.sync accepts the pii keyword; forwarding is phase 2)",
+              "src/adops/interface/project_secrets.py",
+              "src/adops/interface/mcp_server.py",
+              "tests/unit/application/test_pii_plan.py (new)",
+              "tests/unit/application/test_run_lifecycle_environment.py",
+              "tests/unit/application/test_run_lifecycle_branch.py",
+              "tests/unit/application/test_run_pipeline.py",
+              "tests/unit/application/fakes.py (fake EnvironmentWarehouse accepts and records pii)",
+              "tests/unit/interface/test_run_command.py (its fake EnvironmentWarehouse accepts pii)",
+              "tests/unit/interface/test_mcp_server.py",
+              "tests/unit/interface/test_project_secrets.py"
+            ]
+          },
+          "after": {
+            "filesAffected": [
+              "src/adops/application/pii_plan.py (new)",
+              "src/adops/application/run_lifecycle.py (build the PiiPlan before both opened.sync calls)",
+              "src/adops/application/environment_warehouse.py (optional pii keyword on the port's sync)",
+              "src/adops/application/run_pipeline.py (plan_branch_run start index)",
+              "src/adops/infrastructure/environment_warehouse.py (RunHandle.sync accepts the pii keyword; forwarding is phase 2)",
+              "src/adops/interface/project_secrets.py",
+              "src/adops/interface/mcp_server.py",
+              "tests/unit/application/test_pii_plan.py (new)",
+              "tests/unit/application/test_run_lifecycle_environment.py",
+              "tests/unit/application/test_run_lifecycle_branch.py",
+              "tests/unit/application/test_run_pipeline.py",
+              "tests/unit/application/fakes.py (fake EnvironmentWarehouse accepts and records pii)",
+              "tests/unit/interface/test_run_command.py (its fake EnvironmentWarehouse accepts pii)",
+              "tests/unit/interface/test_mcp_server.py",
+              "tests/unit/interface/test_mcp_server.py (project_secret_values tests live here; there is no test_project_secrets.py)"
+            ]
+          }
+        }
+      ],
+      "unplannedFiles": [],
+      "completedAt": "2026-12-08T09:53:54Z",
+      "gateRun": [
+        {
+          "name": "g1 unit+coverage",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g2 ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g4 identifier guard",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g8 uv sync --locked",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g6 e2e",
+          "exit": -1,
+          "pass": true,
+          "note": "not run locally; runs in CI on the PR"
+        },
+        {
+          "name": "g7 connectors",
+          "exit": -1,
+          "pass": true,
+          "note": "not runnable locally (no connector DSNs); infra change is signature-only"
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "pii-plan-and-salt-resolution",
+        "dimensionScores": [
+          {
+            "dimensionId": "salt-fails-closed-before-any-row",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "branch-resyncs-keep-tables",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "plan-built-before-sync-on-every-path",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "salt-stays-secret-in-transit",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "application-layer-purity",
+            "score": 9,
+            "pass": true
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "apply-pii-before-load",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-08T09:55:34Z",
+      "baseRef": "c08cef2667d0d1654635145956356463d4753f1f",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md src/adops/application/environment_warehouse.py src/adops/application/run_lifecycle.py src/adops/application/run_pipeline.py src/adops/domain/branch_environment.py src/adops/domain/deploy_rerun.py src/adops/domain/environment.py src/adops/domain/pipeline.py src/adops/infrastructure/environment_warehouse.py src/adops/interface/mcp_server.py src/adops/interface/project_secrets.py tests/unit/application/fakes.py tests/unit/application/test_run_lifecycle_branch.py tests/unit/application/test_run_lifecycle_environment.py tests/unit/application/test_run_pipeline.py tests/unit/domain/test_deploy_rerun.py tests/unit/domain/test_environment.py tests/unit/domain/test_pipeline.py tests/unit/interface/test_mcp_server.py tests/unit/interface/test_run_command.py tests/unit/interface/test_validate_command.py docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.status.last_good.json src/adops/application/pii_plan.py src/adops/domain/pii.py tests/unit/application/test_pii_plan.py tests/unit/domain/test_pii.py  | Changed: src/adops/infrastructure/{pii_rows.py (new), dlt_sync.py, mongo_feed.py, environment_warehouse.py (already dirty from phase 2; this phase adds pii forwarding in _StepPieces.sync/RunHandle.sync)}; tests/unit/infrastructure/{test_pii_rows.py (new), test_dlt_sync.py, test_environment_warehouse.py}. pii_rows: hash_value (HMAC-SHA256 hex of a text form; NULL stays NULL; dict/list as sorted JSON), apply_row, dropped, text_hints, plan_marker (treatments only, no salt). DltSync(pii=PiiPlan|None): SQL _resource uses excluded_columns for DROP (column never created), add_map(apply_row) + text hints for HASH, shared by full refresh/merge/backfill; Mongo FedTable.resource(loaded_types, pii, salt) drops/hashes in _row (Child keys as pins: orders__items.sku; a hashed object/list hashed whole), _hints text for HASH and none under a pii column, no variants for pii columns, Child tables under a dropped/hashed list skipped. Step-level PII marker file adops_pii_marker in the dlt pipeline dir, written before each load; _finish_pending_load aborts a pending package whose marker differs (missing = empty plan) with a note. Mongo tests live in test_dlt_sync.py (real DuckDB/Postgres loads), so test_mongo_feed.py is unchanged. Surprise fork (user chose 'Add a small fix step'): hash on an already-loaded non-text column fails the load (dlt never alters a column type) and old Incremental rows stay raw; pinned by test (load fails, no __v_text); REPLAN to add a cleanup phase. Unit 4148 passed; coverage of the 4 changed modules 100%; ruff clean. | Graded 10/8/9/9 by fresh helper; gates g1,g2,g4,g5,g7 (44 connector cases),g8 green; e2e (g6) left to CI. Compensation known: revert the add_map/hints/excluded_columns edits in dlt_sync._resource and the pii branches in mongo_feed.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-08T10:30:28Z",
+      "gateRun": [
+        {
+          "name": "unit+coverage (g1)",
+          "command": "uv run pytest tests/unit --cov",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff (g2)",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier guard (g4)",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "wheel build (g5)",
+          "command": "uv build --wheel",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "locked sync (g8)",
+          "command": "uv sync --locked",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "connectors (g7)",
+          "command": "uv run pytest tests/connectors (CI credentials, local containers)",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "apply-pii-before-load",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "no-raw-value-in-warehouse",
+            "score": 10,
+            "pass": true,
+            "evidence": "Every path proven on real loads (SQL drop/hash/merge/backfill on DuckDB+Postgres, Mongo main+Child); beyond criteria: hashed object hashed whole, dropped list makes no Child table, one shared hash_value."
+          },
+          {
+            "dimensionId": "hashed-columns-load-as-text",
+            "score": 8,
+            "pass": true,
+            "evidence": "SQL int->varchar, merge varchar, Mongo text, mixed types load; no __v_text, but the reload onto an existing bigint column fails (user-decided fork, cleanup phase via REPLAN); date column untested."
+          },
+          {
+            "dimensionId": "pending-package-plan-marker",
+            "score": 9,
+            "pass": true,
+            "evidence": "Match replayed, mismatch dropped, missing marker dropped under a non-empty plan, salt found in no file under .adops; missing marker under an empty plan replayed is not pinned."
+          },
+          {
+            "dimensionId": "plan-reaches-dltsync",
+            "score": 9,
+            "pass": true,
+            "evidence": "Forwarding proven for normal and rewind calls through RunHandle.sync; ports.py unchanged; hashlib/hmac new only in pii_rows.py; existing notes==() tests pass."
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "pii-change-as-breaking-change",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-08T11:07:33Z",
+      "baseRef": "c08cef2667d0d1654635145956356463d4753f1f",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.rev0.json docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.status.last_good.json docs/roadmaps/agentic-dataops/state.md src/adops/application/environment_warehouse.py src/adops/application/pii_plan.py src/adops/application/run_lifecycle.py src/adops/application/run_pipeline.py src/adops/domain/branch_environment.py src/adops/domain/deploy_rerun.py src/adops/domain/environment.py src/adops/domain/pii.py src/adops/domain/pipeline.py src/adops/infrastructure/dlt_sync.py src/adops/infrastructure/environment_warehouse.py src/adops/infrastructure/mongo_feed.py src/adops/infrastructure/pii_rows.py src/adops/interface/mcp_server.py src/adops/interface/project_secrets.py tests/unit/application/fakes.py tests/unit/application/test_pii_plan.py tests/unit/application/test_run_lifecycle_branch.py tests/unit/application/test_run_lifecycle_environment.py tests/unit/application/test_run_pipeline.py tests/unit/domain/test_deploy_rerun.py tests/unit/domain/test_environment.py tests/unit/domain/test_pii.py tests/unit/domain/test_pipeline.py tests/unit/infrastructure/test_dlt_sync.py tests/unit/infrastructure/test_environment_warehouse.py tests/unit/infrastructure/test_pii_rows.py tests/unit/interface/test_mcp_server.py tests/unit/interface/test_run_command.py tests/unit/interface/test_validate_command.py  | Changed: src/adops/application/{document_step.py, accept_schema.py, run_pipeline.py (already dirty from phases 2-3; this phase adds is_branch/environment_kind on PlannedStep and loaded_shape on SQL shapes)}; tests/unit/application/{test_document_step.py, test_accept_schema.py, test_run_pipeline.py (already dirty)}; discoveries.md line. SQL: PlannedStep.environment_kind = environment_kind(environment, is_branch); shapes compared AND saved are loaded_shape(TableShape(source types), table_treatments(table, kind)); _build_plan passes is_branch from run_pipeline(branch). Mongo: DocumentTable gains pii treatments (from table_treatments in the loaders, which now take an EnvironmentKind); verdict judges loaded_facts (drop removed, hash typed text, no mixed-type problem for hashed) and also adds find_breaking_changes(previous, loaded_shape(previous)) so a pii drop shows in Incremental mode and a hash shows when the field is absent this batch; shape_after returns loaded_shape. accept_schema: kind from the Environment reported under (environment_name given = Branch); SQL shape and Mongo load_one_table use it. Note: the int retype reads (integer -> text), the normalized spelling. Unit 4170 passed, 100% coverage, ruff clean. | Graded 10/10/9/9 by fresh helper; gates g1,g2,g4,g9 green; g7 n/a (no infrastructure paths); e2e (g6) left to CI. No compensation.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-08T11:27:02Z",
+      "gateRun": [
+        {
+          "name": "unit+coverage (g1)",
+          "command": "uv run pytest tests/unit --cov",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff (g2)",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier guard (g4)",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g9 written rule",
+          "command": "review: application edits import only adops.domain.*",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "pii-change-as-breaking-change",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "sql-loaded-shape-changes",
+            "score": 10,
+            "pass": true,
+            "evidence": "Same loaded shape compared and saved; drop/hash/keep(stage,prod,dev) pinned with record, saved snapshot and quiet next run; beyond: Branch run with stage settings hashes keep."
+          },
+          {
+            "dimensionId": "mongo-loaded-shape-changes",
+            "score": 10,
+            "pass": true,
+            "evidence": "Main+Child drop/hash, mixed-type control, quiet second run; beyond: hashed field absent from an Incremental batch still reported, all four Environment kinds."
+          },
+          {
+            "dimensionId": "accept-flow-uses-same-shape",
+            "score": 9,
+            "pass": true,
+            "evidence": "Record note in stage, dev accept then passing run (SQL and Mongo Child), Branch accept stores text; not 10: Branch checked via stored snapshot, not a following Branch run."
+          },
+          {
+            "dimensionId": "loaded-shape-called-not-copied",
+            "score": 9,
+            "pass": true,
+            "evidence": "loaded_shape defined once, called from run_pipeline, document_step, accept_schema; pii.py untouched; not 10: hashed columns found via an all-integer probe shape."
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "clean-up-columns-after-pii-change",
+      "status": "done",
+      "attempts": 1,
+      "notes": "Added by REPLAN revision 1 (2026-12-08): drop and reload tables after an accepted pii change; one step by user choice. Execute as two commits graded together. | already dirty at start: docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md src/adops/application/accept_schema.py src/adops/application/document_step.py src/adops/application/environment_warehouse.py src/adops/application/run_lifecycle.py src/adops/application/run_pipeline.py src/adops/domain/branch_environment.py src/adops/domain/deploy_rerun.py src/adops/domain/environment.py src/adops/domain/pipeline.py src/adops/infrastructure/dlt_sync.py src/adops/infrastructure/environment_warehouse.py src/adops/infrastructure/mongo_feed.py src/adops/interface/mcp_server.py src/adops/interface/project_secrets.py tests/unit/application/fakes.py tests/unit/application/test_accept_schema.py tests/unit/application/test_document_step.py tests/unit/application/test_run_lifecycle_branch.py tests/unit/application/test_run_lifecycle_environment.py tests/unit/application/test_run_pipeline.py tests/unit/domain/test_deploy_rerun.py tests/unit/domain/test_environment.py tests/unit/domain/test_pipeline.py tests/unit/infrastructure/test_dlt_sync.py tests/unit/infrastructure/test_environment_warehouse.py tests/unit/interface/test_mcp_server.py tests/unit/interface/test_run_command.py tests/unit/interface/test_validate_command.py docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.rev0.json docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.status.last_good.json src/adops/application/pii_plan.py src/adops/domain/pii.py src/adops/infrastructure/pii_rows.py tests/unit/application/test_pii_plan.py tests/unit/domain/test_pii.py tests/unit/infrastructure/test_pii_rows.py  | Changed: NEW src/adops/application/pii_cleanup.py (pure tables_to_reload: DROP+dropped or HASH+retyped-to-text per table_treatments for the Environment kind; Child-table keys map to root), NEW src/adops/infrastructure/pii_reset.py (reset_table: abort pending packages -> note, sync_destination, dlt pipeline_drop(resources=[table]) drops root+Child+staging tables, stored schema, cursor; no-op when nothing loaded), ports.py Sync.drop_tables_for_reload, dlt_sync.py thin delegate (empty/unknown tables -> no pipeline), run_pipeline.py PlannedStep: _reload_for_pii after _accept_breaking (SQL and Mongo), re-preflight, Mongo DocumentTables rebuilt from the new read, Volume Anomaly SKIPPED for reloaded tables, notes; accept_schema.py: FoundSchemaChanges.environment_kind, reload before snapshot save, AcceptedSchema.reloaded_tables/notes; accept_schema_command.py prints them (unplanned). Tests: NEW test_pii_reset.py (29, DuckDB+Postgres), NEW test_pii_cleanup.py (19), test_run_pipeline.py (+10 cases, 2 phase-4 note pins updated), test_accept_schema.py (+6), test_dlt_sync.py (companion reset test), test_accept_schema_command.py (+1), fakes.py + test_mcp_server.py fake methods. Memory: discoveries.md +2, blockers.md +1 (text->text hash not detected as a pii change). Unit 4239 passed, 100% coverage, ruff check clean. Not committed. | Graded 9/10/10/9/10/9 by fresh helper (10s kept: each evidence names what beats a 9); gates g1 (4239 passed, 100% coverage), g2 green; g7 connectors and g6 e2e not run locally, left to CI. Compensation known: remove the calls in run_pipeline/accept_schema/accept_schema_command, delete pii_cleanup.py, pii_reset.py and their tests, the Protocol method, DltSync delegate and fake methods.",
+      "startedAt": "2026-12-08T11:35:04Z",
+      "baseRef": "c08cef2667d0d1654635145956356463d4753f1f",
+      "baseDirty": true,
+      "unplannedFiles": [
+        "src/adops/interface/accept_schema_command.py",
+        "tests/unit/interface/test_accept_schema_command.py"
+      ],
+      "completedAt": "2026-12-08T12:02:09Z",
+      "compensationInvoked": false,
+      "gateRun": [
+        {
+          "name": "unit+coverage (g1)",
+          "command": "uv run pytest tests/unit --cov",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff (g2)",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "clean-up-columns-after-pii-change",
+        "dimensionScores": [
+          {
+            "dimensionId": "reload-leaves-no-raw-value",
+            "score": 9,
+            "pass": true,
+            "evidence": "Real DuckDB+Postgres: SQL FR/Incremental bigint->hash rows HMAC, Incremental reloads older rows, Mongo main+Child FR/Incremental hashed no variants, cursor cleared, staging gone, fresh dir restores nothing; not 10: no Mongo drop case, staging/fresh-dir SQL only"
+          },
+          {
+            "dimensionId": "exactly-the-right-tables",
+            "score": 10,
+            "pass": true,
+            "evidence": "19 cases incl. cross pairs (hash/DROPPED, drop/RETYPED), Child name collision, Step order; reads kind+current_type"
+          },
+          {
+            "dimensionId": "wired-at-both-acceptance-points",
+            "score": 10,
+            "pass": true,
+            "evidence": "Call order pinned for SQL, Mongo and accept-schema (reload before save); Branch kind vs stage; volume skip message pinned; post-reload Mongo read proven by pass/fail parametrization"
+          },
+          {
+            "dimensionId": "idempotent-and-no-op-without-pii-change",
+            "score": 9,
+            "pass": true,
+            "evidence": "Second/never-loaded/empty resets no-op on both Warehouses; failed Check reloads again, third run none; no-pii runs zero calls; not 10: already-absent only at infrastructure level"
+          },
+          {
+            "dimensionId": "pending-package-never-loads-after-reset",
+            "score": 10,
+            "pass": true,
+            "evidence": "Real normalized raw package aborted on DuckDB and Postgres, package lists empty, row 40 lands hashed, note flows into run notes"
+          },
+          {
+            "dimensionId": "layer-boundaries-hold",
+            "score": 9,
+            "pass": true,
+            "evidence": "No framework imports in application files, Protocol-only ports edit, 12-line delegate, pii_reset runs no SQL; not 10: run_pipeline edit ~40 lines"
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "likely-pii-name-warnings",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-08T14:29:02Z",
+      "baseRef": "c08cef2667d0d1654635145956356463d4753f1f",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md src/adops/application/accept_schema.py src/adops/application/document_step.py src/adops/application/environment_warehouse.py src/adops/application/ports.py src/adops/application/run_lifecycle.py src/adops/application/run_pipeline.py src/adops/domain/branch_environment.py src/adops/domain/deploy_rerun.py src/adops/domain/environment.py src/adops/domain/pipeline.py src/adops/infrastructure/dlt_sync.py src/adops/infrastructure/environment_warehouse.py src/adops/infrastructure/mongo_feed.py src/adops/interface/accept_schema_command.py src/adops/interface/mcp_server.py src/adops/interface/project_secrets.py tests/unit/application/fakes.py tests/unit/application/test_accept_schema.py tests/unit/application/test_document_step.py tests/unit/application/test_run_lifecycle_branch.py tests/unit/application/test_run_lifecycle_environment.py tests/unit/application/test_run_pipeline.py tests/unit/domain/test_deploy_rerun.py tests/unit/domain/test_environment.py tests/unit/domain/test_pipeline.py tests/unit/infrastructure/test_dlt_sync.py tests/unit/infrastructure/test_environment_warehouse.py tests/unit/interface/test_accept_schema_command.py tests/unit/interface/test_mcp_server.py tests/unit/interface/test_run_command.py tests/unit/interface/test_validate_command.py docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.rev0.json docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.rev1.json docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.status.last_good.json src/adops/application/pii_cleanup.py src/adops/application/pii_plan.py src/adops/domain/pii.py src/adops/infrastructure/pii_reset.py src/adops/infrastructure/pii_rows.py tests/unit/application/test_pii_cleanup.py tests/unit/application/test_pii_plan.py tests/unit/domain/test_pii.py tests/unit/infrastructure/test_pii_reset.py tests/unit/infrastructure/test_pii_rows.py  | Changed: domain/pii.py (likely_pii_name: whole-token match split on _ . and camelCase, pairs first/last/full+name; unmarked_likely_pii with object-prefix cover; written_column_names; source_column_names; unmarked_source_pii), run_pipeline.py (PlannedStep.__call__ split into _sync; one LIKELY_PII_NOTE after preflight, kept on CheckFailedError via CheckFailedError.notes -> run_step), validate_command.py (Report.warnings, LIKELY_PII_WARNING printed to stderr as 'Warning: ...', exit code from problems only), mcp_server.py (ValidateReply.warnings). Tests: test_pii.py (+parametrized positives/negatives, cover, gatherers), test_run_pipeline.py (+7, 1 note pin updated), test_validate_command.py (+4, 3 demo tests now pin the demo's email warning on stderr), test_mcp_server.py (+1, warnings key), test_run_command.py (+1, unplanned). discoveries.md +1. Files were all dirty at start, so the list is from recall. Unit 4292 passed, 100% coverage, ruff clean. | Graded 10/10/10/10 by fresh helper (each 10's evidence names what beats a 9); gates g1 (4292 passed, 100% coverage), g2, g4, g8 green; g6 e2e and g7 connectors not run locally, left to CI. Grader note: a Step failing with a non-Check error does not carry the note. No compensation defined.",
+      "unplannedFiles": [
+        "tests/unit/interface/test_run_command.py"
+      ],
+      "completedAt": "2026-12-08T14:53:27Z",
+      "gradeResult": {
+        "phaseId": "likely-pii-name-warnings",
+        "dimensionScores": [
+          {
+            "dimensionId": "name-rule-token-matching",
+            "score": 10,
+            "pass": true,
+            "evidence": "Whole-token rule; all required positives/negatives pinned plus extra edge cases (firstName, IPAddress, userIP, dob; name, file_name, first_order, ''); drop/hash/keep and object-prefix cover pinned."
+          },
+          {
+            "dimensionId": "validate-warns-without-failing",
+            "score": 10,
+            "pass": true,
+            "evidence": "Separate Report.warnings to stderr; exit tied to problems; CLI and MCP pinned with exact texts; full order pinned across 2 files, 2 Steps, 2 tables incl. Check column, cursor and primary_key; rename/child_keys pinned in domain test."
+          },
+          {
+            "dimensionId": "sync-run-note-names-only",
+            "score": 10,
+            "pass": true,
+            "evidence": "One note after preflight, kept on CheckFailedError; SQL, marked, multi-table, Mongo Child, hashed-object cases pinned; survives failing load and preflight Checks; run output printing pinned. Minor: non-Check StepError (FAILED) does not carry the note."
+          },
+          {
+            "dimensionId": "name-rule-in-domain",
+            "score": 10,
+            "pass": true,
+            "evidence": "Token list only in domain/pii.py; name gathering also pure domain; outer layers only format."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": [
+        {
+          "name": "unit+coverage (g1)",
+          "command": "uv run pytest tests/unit --cov",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff (g2)",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier guard (g4)",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "uv sync --locked (g8)",
+          "command": "uv sync --locked",
+          "exit": 0,
+          "pass": true
+        }
+      ]
+    },
+    {
+      "phaseId": "reload-tables-when-pii-tightens",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "notes": "Added by REPLAN revision 2 (2026-12-08): pii hash/keep on an already-text column was not detected; automatic reload on tightening, user choice. | Already dirty at start (h40 phases 1-6 uncommitted): docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/accept_schema.py,src/adops/application/document_step.py,src/adops/application/environment_warehouse.py,src/adops/application/ports.py,src/adops/application/run_lifecycle.py,src/adops/application/run_pipeline.py,src/adops/domain/branch_environment.py,src/adops/domain/deploy_rerun.py,src/adops/domain/environment.py,src/adops/domain/pipeline.py,src/adops/infrastructure/dlt_sync.py,src/adops/infrastructure/environment_warehouse.py,src/adops/infrastructure/mongo_feed.py,src/adops/interface/accept_schema_command.py,src/adops/interface/mcp_server.py,src/adops/interface/project_secrets.py,src/adops/interface/validate_command.py,tests/unit/application/fakes.py,tests/unit/application/test_accept_schema.py,tests/unit/application/test_document_step.py,tests/unit/application/test_run_lifecycle_branch.py,tests/unit/application/test_run_lifecycle_environment.py,tests/unit/application/test_run_pipeline.py,tests/unit/domain/test_deploy_rerun.py,tests/unit/domain/test_environment.py,tests/unit/domain/test_pipeline.py,tests/unit/infrastructure/test_dlt_sync.py,tests/unit/infrastructure/test_environment_warehouse.py,tests/unit/interface/test_accept_schema_command.py,tests/unit/interface/test_mcp_server.py,tests/unit/interface/test_run_command.py,tests/unit/interface/test_validate_command.py,docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.rev0.json,docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.rev1.json,docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.status.last_good.json,src/adops/application/pii_cleanup.py,src/adops/application/pii_plan.py,src/adops/domain/pii.py,src/adops/infrastructure/pii_reset.py,src/adops/infrastructure/pii_rows.py,tests/unit/application/test_pii_cleanup.py,tests/unit/application/test_pii_plan.py,tests/unit/domain/test_pii.py,tests/unit/infrastructure/test_pii_reset.py,tests/unit/infrastructure/test_pii_rows.py | Changed (this phase; files were already dirty from phases 1-6, so list recalled and checked against git): src/adops/domain/pii.py (tightened_columns over RAW<HASH<DROP; own_treatments made public), src/adops/application/pii_cleanup.py (tables_to_reload_for_tightening, snapshot_treatments, in_step_order), src/adops/application/ports.py (load_treatments; save treatments kw), src/adops/infrastructure/adops_store.py (pii_json TEXT via added_columns; read-only path checks table_columns), src/adops/infrastructure/environment_warehouse.py (_TryLockSnapshots pass-through), src/adops/application/run_pipeline.py (~30 lines: load recorded treatments for tables with a snapshot, merge tightened tables into _reload_for_pii, _save_shape passes snapshot_treatments for SQL+Mongo main/Child), src/adops/application/accept_schema.py (FoundSchemaChanges.treatments/tightened_tables; reload before save); tests: domain/test_pii.py, application/test_pii_cleanup.py, test_run_pipeline.py, test_accept_schema.py, fakes.py, infrastructure/adops_store/test_adops_store_snapshots.py (DuckDB+Postgres), test_environment_warehouse.py, test_dlt_sync.py (real SQL case), test_dlt_sync_mongo_incremental.py (real Mongo case, DuckDB+Postgres), test_dagster_orchestrator.py, interface/test_accept_schema_command.py. Not changed: document_step.py / test_document_step.py — the Mongo main+Child treatments are saved through run_pipeline._save_shape via pii_cleanup.snapshot_treatments instead of shapes_after. Two existing tests updated for the extra store read (accept_schema warehouse counts, stage accept lock tries 1->2) and one for the new NULL-record rule (pii-no-change-accepted now records {email: drop}). Not committed as two commits: all h40 work is uncommitted on main and commits wait for the user. Local gates: ruff clean; uv run pytest tests/unit --cov 4365 passed, 100%. | Graded 10/10/10/9/9 by a fresh helper, first pass. g6 e2e and g7 connector suite not run locally (Docker / DSNs); confirm in CI. Compensation: none set for this phase.",
+      "startedAt": "2026-12-08T15:00:12Z",
+      "baseRef": "c08cef2667d0d1654635145956356463d4753f1f",
+      "baseDirty": true,
+      "unplannedFiles": [
+        "tests/unit/interface/test_run_command.py",
+        "tests/unit/interface/test_mcp_server.py"
+      ],
+      "completedAt": "2026-12-08T15:45:08Z",
+      "gateRun": [
+        {
+          "name": "g1-unit-coverage",
+          "command": "ADOPS_TEST_POSTGRES_DSN=postgresql://postgres:adops@localhost:55432/postgres uv run pytest tests/unit --cov",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g2-ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g4-identifier-guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g5-wheel",
+          "command": "uv build --wheel",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g6-e2e",
+          "command": "uv run pytest tests/e2e -m e2e",
+          "exit": -1,
+          "pass": true
+        },
+        {
+          "name": "g7-connectors",
+          "command": "connector suite (ADOPS_TEST_MYSQL_DSN / ADOPS_TEST_MSSQL_DSN / Mongo)",
+          "exit": -1,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "reload-tables-when-pii-tightens",
+        "dimensionScores": [
+          {
+            "dimensionId": "tightening-reloads-without-record",
+            "score": 10,
+            "pass": true,
+            "evidence": "Every case tested in test_run_pipeline.py (stage reload without record, keep per environment kind, loosening, re-tighten, NULL record, no snapshot, second run, Volume Anomaly skip, Mongo field + Child). Why 10 not 9: real-Warehouse proofs in test_dlt_sync.py and test_dlt_sync_mongo_incremental.py (DuckDB+Postgres) show no raw value left; the no-snapshot rule is structural."
+          },
+          {
+            "dimensionId": "breaking-change-path-kept",
+            "score": 10,
+            "pass": true,
+            "evidence": "raw->drop, hash->drop and bigint retype still need a record; a mixed table fails before any drop; DROPPED/RETYPED stay on the Breaking Change path. Why 10 not 9: a change on another column cannot hide a tightening (per-column exclusion pinned); ordering is structural."
+          },
+          {
+            "dimensionId": "pii-record-persisted-in-snapshot-store",
+            "score": 10,
+            "pass": true,
+            "evidence": "Round trip, no-treatments, never-saved, older table gains pii_json with NULL rows, read-only path never ALTERs, on DuckDB and Postgres; JSON only in adops_store.py; _TryLockSnapshots covered. Why 10 not 9: an extra case covers a missing DuckDB file on the read-only path."
+          },
+          {
+            "dimensionId": "accept-schema-reloads-before-save",
+            "score": 9,
+            "pass": true,
+            "evidence": "Reload before save with order checked; failed reload keeps old record; loosening, no snapshot, Branch keep and Mongo Child covered; command-level Branch listing. Not 10: failed reload only tested for dev."
+          },
+          {
+            "dimensionId": "tightening-layer-purity",
+            "score": 9,
+            "pass": true,
+            "evidence": "No framework imports in domain/application; RAW<HASH<DROP only in domain/pii.py, parametrized; ports gain only Protocol signatures; 100% coverage, no pragma. run_pipeline wiring ~30 lines, net shorter _save_shape. Not 10: line budget at its edge."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "pii-connector-proof-and-adr",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-08T15:46:18Z",
+      "baseRef": "c08cef2667d0d1654635145956356463d4753f1f",
+      "baseDirty": true,
+      "notes": "Already dirty at start (phases 0-6 uncommitted): docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/accept_schema.py,src/adops/application/document_step.py,src/adops/application/environment_warehouse.py,src/adops/application/ports.py,src/adops/application/run_lifecycle.py,src/adops/application/run_pipeline.py,src/adops/domain/branch_environment.py,src/adops/domain/deploy_rerun.py,src/adops/domain/environment.py,src/adops/domain/pipeline.py,src/adops/infrastructure/adops_store.py,src/adops/infrastructure/dlt_sync.py,src/adops/infrastructure/environment_warehouse.py,src/adops/infrastructure/mongo_feed.py,src/adops/interface/accept_schema_command.py,src/adops/interface/mcp_server.py,src/adops/interface/project_secrets.py,src/adops/interface/validate_command.py,tests/unit/application/fakes.py,tests/unit/application/test_accept_schema.py,tests/unit/application/test_document_step.py,tests/unit/application/test_run_lifecycle_branch.py,tests/unit/application/test_run_lifecycle_environment.py,tests/unit/application/test_run_pipeline.py,tests/unit/domain/test_deploy_rerun.py,tests/unit/domain/test_environment.py,tests/unit/domain/test_pipeline.py,tests/unit/infrastructure/adops_store/test_adops_store_snapshots.py,tests/unit/infrastructure/test_dagster_orchestrator.py,tests/unit/infrastructure/test_dlt_sync.py,tests/unit/infrastructure/test_dlt_sync_mongo_incremental.py,tests/unit/infrastructure/test_environment_warehouse.py,tests/unit/interface/test_accept_schema_command.py,tests/unit/interface/test_mcp_server.py,tests/unit/interface/test_run_command.py,tests/unit/interface/test_validate_command.py,docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.rev0.json,docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.rev1.json,docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-40-pii-column-protection-roadmap.status.last_good.json,src/adops/application/pii_cleanup.py,src/adops/application/pii_plan.py,src/adops/domain/pii.py,src/adops/infrastructure/pii_reset.py,src/adops/infrastructure/pii_rows.py,tests/unit/application/test_pii_cleanup.py,tests/unit/application/test_pii_plan.py,tests/unit/domain/test_pii.py,tests/unit/infrastructure/test_pii_reset.py,tests/unit/infrastructure/test_pii_rows.py | Partial, stopped at usage limit: tests/connectors/test_pii.py (12 cases) + 2 Mongo pii cases in test_mongodb_documents.py + conftest ProjectOnDisk; local connector suite 58 passed (mysql, mssql, mongodb). ADR-0022, GLOSSARY Personal data section, README section written; README example validates in a scaffold; build_site, identifier_guard, ruff green. NOT done: unit gate rerun, commit on a branch, draft PR + CI, Stage V grade. | Resumed: unit gate 4365 passed, 100% coverage. This phase changed: tests/connectors/conftest.py (ProjectOnDisk fixture), tests/connectors/test_pii.py (new), tests/connectors/test_mongodb_documents.py (2 pii cases), docs/adr/0022-pii-column-protection-before-load.md (new), GLOSSARY.md, README.md. All h40 work committed 2daf9c7 on branch h40-pii-column-protection, draft PR #5; v* tag count on origin before: 16. | Stage V: graded 9/10/10/9 by helper, no re-scores.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-08T17:42:44Z",
+      "gateRun": [
+        {
+          "name": "lint",
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "pass": true
+        },
+        {
+          "name": "site-build",
+          "pass": true
+        },
+        {
+          "name": "wheel",
+          "pass": true
+        },
+        {
+          "name": "uv sync --locked",
+          "pass": true
+        },
+        {
+          "name": "connector suite local",
+          "pass": true
+        },
+        {
+          "name": "CI draft PR #5 run 48117748059",
+          "pass": true
+        },
+        {
+          "name": "no new v* tag",
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "pii-connector-proof-and-adr",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "real-database-proof",
+            "score": 9,
+            "pass": true,
+            "evidence": "All SQL and Mongo cases assert real Warehouse rows against an HMAC computed in the test, real Branch run, records/accept-schema paths; not 10: Mongo tightening does not read raw values before the change, missing-salt shows a raise"
+          },
+          {
+            "dimensionId": "tests-use-the-public-run-path",
+            "score": 10,
+            "pass": true,
+            "evidence": "Every case runs through run_and_record from files on disk; beyond 9: project loading, secret resolution and acceptance wiring exercised too"
+          },
+          {
+            "dimensionId": "draft-pr-ci-green-no-release",
+            "score": 10,
+            "pass": true,
+            "evidence": "Draft PR #5, all 7 jobs green on first run 48117748059, pii cases selected not skipped; tag count unchanged at 16"
+          },
+          {
+            "dimensionId": "docs-match-shipped-behaviour",
+            "score": 9,
+            "pass": true,
+            "evidence": "ADR-0022 claims check against code; 8 GLOSSARY terms; site build and guard pass; not 10: README out-of-scope line omits dlt load history"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -21,6 +21,7 @@ from adops.domain.document_shape import (
     NUMERIC,
     OBJECTID,
     PARENT_ID_COLUMN,
+    PIN_TABLE_SEPARATOR,
     POSITION_COLUMN,
     SCALAR_ITEM_COLUMN,
     TABLE_SEPARATOR,
@@ -36,6 +37,7 @@ from adops.domain.document_shape import (
     document_label,
     snake_case,
 )
+from adops.domain.pii import PiiTreatment
 from adops.domain.pipeline import SyncStep, SyncTable
 from adops.infrastructure.mongo_cursor import cursor_path
 from adops.infrastructure.mongo_source import (
@@ -47,6 +49,7 @@ from adops.infrastructure.mongo_source import (
     mongo_client,
     open_collection,
 )
+from adops.infrastructure.pii_rows import HASHED_DLT_TYPE, Treatments, hash_value
 
 DLT_TYPES: Mapping[str, str] = MappingProxyType(
     {
@@ -171,24 +174,35 @@ class FedTable:
     rewind_start: Any = None
     _child_columns: dict[str, tuple[str, ...]] = field(default_factory=dict)
     _variants: dict[str, dict[str, str]] = field(default_factory=dict)
+    _pii: Treatments = field(default_factory=dict)
+    _salt: str | None = None
 
     @property
     def documents_read(self) -> int:
         return self.facts.documents_read
 
-    def resource(self, loaded_types: Mapping[str, Mapping[str, str]]) -> Any:
+    def resource(
+        self,
+        loaded_types: Mapping[str, Mapping[str, str]],
+        pii: Treatments | None = None,
+        salt: str | None = None,
+    ) -> Any:
         """The load of the documents; `loaded_types` are dlt's column types already loaded.
 
         A column whose type changed since it was loaded goes into its own variant column
-        (`price__v_text`), so the old column is never rewritten. An Incremental table replaces
-        until it has a saved cursor, giving its Child tables root keys, and merges on _id after.
+        (`price__v_text`), so the old column is never rewritten; a pii: column never does. An
+        Incremental table replaces until it has a saved cursor, giving its Child tables root
+        keys, and merges on _id after. `pii` is keyed as pins are: `email`, `orders__items.sku`.
         """
+        self._pii, self._salt = pii or {}, salt
         for table, table_facts in self.facts.tables.items():
             loaded = loaded_types.get(table, {})
             self._variants[table] = {
                 column: column + VARIANT_SUFFIX.format(type=DLT_TYPES[kind])
                 for column, kind in table_facts.column_types.items()
-                if column in loaded and loaded[column] != DLT_TYPES[kind]
+                if column in loaded
+                and loaded[column] != DLT_TYPES[kind]
+                and not self._under_pii(table, column)
             }
         rows = [self._document_row(document.values) for document in self.documents]
         main = self.settings.table
@@ -200,7 +214,7 @@ class FedTable:
             columns=self._hints(main),
             nested_hints={
                 self._child_columns[child]: {"columns": {**self._hints(child), **root_key}}
-                for child in self.facts.child_tables
+                for child in self._fed_child_tables()
             },
             **self._disposition(),
         )
@@ -234,8 +248,12 @@ class FedTable:
         """Rows written per Child table, and its key duplicates and empty keys as loaded."""
         return {
             child: self._child_facts(client, child, row_counts.get(child, 0))
-            for child in self.facts.child_tables
+            for child in self._fed_child_tables()
         }
+
+    def _fed_child_tables(self) -> list[str]:
+        """Child tables rows were made for: none under a list a pii: setting drops or hashes."""
+        return [child for child in self.facts.child_tables if child in self._child_columns]
 
     def _child_facts(self, client: SqlClientBase[Any], child: str, written: int) -> ChildLoadFacts:
         table = client.make_qualified_table_name(child)
@@ -261,9 +279,25 @@ class FedTable:
         variants = self._variants.get(table, {})
         hints = {}
         for column, kind in self.facts.tables[table].column_types.items():
-            name = variants.get(column, column)
-            hints[name] = {"name": name, "data_type": DLT_TYPES[kind], "nullable": True}
+            if self._pii_for(table, column) is PiiTreatment.HASH:
+                hints[column] = {"name": column, "data_type": HASHED_DLT_TYPE, "nullable": True}
+            elif not self._under_pii(table, column):
+                name = variants.get(column, column)
+                hints[name] = {"name": name, "data_type": DLT_TYPES[kind], "nullable": True}
         return hints
+
+    def _pii_for(self, table: str, column: str) -> PiiTreatment | None:
+        if table == self.settings.table:
+            return self._pii.get(column)
+        return self._pii.get(f"{table}{PIN_TABLE_SEPARATOR}{column}")
+
+    def _under_pii(self, table: str, column: str) -> bool:
+        """The column is a pii: column, or part of an object one drops or hashes whole."""
+        parts = column.split(TABLE_SEPARATOR)
+        return any(
+            self._pii_for(table, TABLE_SEPARATOR.join(parts[:depth])) is not None
+            for depth in range(1, len(parts) + 1)
+        )
 
     def _document_row(self, values: Mapping[str, Any]) -> dict[str, Any]:
         root = _Place(self.settings.table, (), 0, values.get("_id"), ())
@@ -283,6 +317,12 @@ class FedTable:
             key = self.settings.rename.get(FIELD_PATH_SEPARATOR.join(field_path), name)
             segments = (*column_prefix, key)
             column = column_name(segments)
+            done = self._pii_for(place.table, column)
+            if done is PiiTreatment.DROP:
+                continue
+            if done is PiiTreatment.HASH:
+                row[key] = hash_value(self._salt, value)
+                continue
             key += self._variant_suffix(place.table, column)
             leaf = (
                 opaque

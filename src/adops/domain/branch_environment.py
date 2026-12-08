@@ -4,12 +4,12 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from adops.domain.environment import FINGERPRINT_ENVIRONMENTS
+from adops.domain.environment import STAGE as STAGE
 from adops.domain.errors import PipelineValidationError
 from adops.domain.pipeline import Step, SyncStep
 from adops.domain.transform import TransformStep
 
-STAGE = "stage"
-FINGERPRINT_ENVIRONMENTS = frozenset({STAGE, "prod"})
 BRANCH_PREFIX = "br_"
 # Postgres silently truncates identifiers longer than 63 bytes.
 MAX_IDENTIFIER_BYTES = 63
