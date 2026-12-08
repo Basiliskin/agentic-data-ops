@@ -1,4 +1,7 @@
+import hashlib
+import hmac
 import logging
+import re
 import shutil
 import sqlite3
 from collections.abc import Callable
@@ -22,6 +25,7 @@ from pymongo.errors import (
     ServerSelectionTimeoutError,
 )
 
+from adops.application.pii_plan import PiiPlan
 from adops.application.ports import (
     ResolvedConnection,
     ResolvedDuckDb,
@@ -45,6 +49,7 @@ from adops.domain.branch_environment import SchemaLayout
 from adops.domain.checks import CheckName, CheckStatus
 from adops.domain.document_shape import ChildLoadFacts
 from adops.domain.environment import DuckDbConnection
+from adops.domain.pii import PiiTreatment
 from adops.domain.pipeline import SyncStep
 from adops.domain.schema_snapshot import (
     TableShape,
@@ -135,13 +140,16 @@ class Shop:
             for statement in statements:
                 connection.execute(statement)
 
-    def adapter(self, environment: str = "dev", **layout: SchemaLayout) -> DltSync:
+    def adapter(
+        self, environment: str = "dev", pii: PiiPlan | None = None, **layout: SchemaLayout
+    ) -> DltSync:
         return DltSync(
             self.project,
             "shop",
             environment=environment,
             source_kind="sqlite",
             warehouse_kind="duckdb",
+            pii=pii,
             **layout,
         )
 
@@ -625,7 +633,7 @@ class NoSnapshots:
     def load(self, *args: object) -> None:
         return None
 
-    def save(self, *args: object) -> None:
+    def save(self, *args: object, **kwargs: object) -> None:
         pass
 
 
@@ -792,17 +800,18 @@ class MongoShop:
     rows: Callable[[str], list[tuple]]
     mongo: FakeMongo
 
-    def adapter(self) -> DltSync:
+    def adapter(self, pii: PiiPlan | None = None) -> DltSync:
         return DltSync(
             self.project,
             "shop",
             environment="dev",
             warehouse_kind=self.kind,
             documents=MongoFeed(self.mongo.factory),
+            pii=pii,
         )
 
-    def run(self, sync_step: SyncStep, adapter: DltSync | None = None):
-        adapter = adapter or self.adapter()
+    def run(self, sync_step: SyncStep, adapter: DltSync | None = None, pii: PiiPlan | None = None):
+        adapter = adapter or self.adapter(pii)
         facts = adapter.preflight(sync_step, MONGO_SOURCE, self.warehouse)
         return facts, adapter.sync(sync_step, MONGO_SOURCE, self.warehouse)
 
@@ -1806,7 +1815,7 @@ class RewindWarehouse:
     rows: Callable[[str], list[tuple]]
     shop: Shop
 
-    def adapter(self, rewind: CursorRewind | None = None) -> DltSync:
+    def adapter(self, rewind: CursorRewind | None = None, pii: PiiPlan | None = None) -> DltSync:
         return DltSync(
             self.shop.project,
             "shop",
@@ -1814,10 +1823,13 @@ class RewindWarehouse:
             source_kind="sqlite",
             warehouse_kind=self.kind,
             rewind=rewind,
+            pii=pii,
         )
 
-    def sync(self, sync_step: SyncStep, rewind: CursorRewind | None = None):
-        return self.adapter(rewind).sync(sync_step, self.shop.source, self.connection)
+    def sync(
+        self, sync_step: SyncStep, rewind: CursorRewind | None = None, pii: PiiPlan | None = None
+    ):
+        return self.adapter(rewind, pii).sync(sync_step, self.shop.source, self.connection)
 
     def saved_cursor(self, sync_step: SyncStep, table: str) -> datetime:
         state = self.adapter()._warehouse_pipeline(sync_step, self.connection).state
@@ -2059,3 +2071,367 @@ def test_a_load_failure_that_is_not_a_lost_schema_race_is_raised(outcomes, calls
         _run(pipeline, data=[])
 
     assert pipeline.calls == calls
+
+
+PII_SALT = "pepper-for-tests"
+HEX = re.compile(r"^[0-9a-f]{64}$")
+PII_DROPPED = (
+    "Dropped an unfinished load: it was read under different pii: settings; "
+    "the rows will be read again",
+)
+
+
+def pii_plan(step_name: str, table: str, **columns: str) -> PiiPlan:
+    treatments = {column: PiiTreatment(setting) for column, setting in columns.items()}
+    return PiiPlan({(step_name, table): treatments}, PII_SALT)
+
+
+def hmac_hex(value: object) -> str:
+    return hmac.new(PII_SALT.encode(), str(value).encode(), hashlib.sha256).hexdigest()
+
+
+def warehouse_columns(rows: Callable[[str], list[tuple]], schema: str, table: str) -> dict:
+    found = rows(
+        "SELECT column_name, data_type FROM information_schema.columns "
+        f"WHERE table_schema = '{schema}' AND table_name = '{table}'"  # noqa: S608
+    )
+    return {name: kind.lower() for name, kind in found if not name.startswith("_dlt")}
+
+
+CUSTOMERS_STEP = step(FULL_REFRESH_CUSTOMERS, name="customers")
+
+
+def test_a_dropped_sql_column_is_never_created_in_the_warehouse(shop):
+    shop.adapter(pii=pii_plan("customers", "customers", email="drop")).sync(
+        CUSTOMERS_STEP, shop.source, shop.warehouse
+    )
+
+    assert warehouse_columns(shop.warehouse_rows, "raw_shop", "customers") == {"id": "bigint"}
+    assert shop.warehouse_rows("SELECT count(*) FROM raw_shop.customers") == [(3,)]
+
+
+def test_a_hashed_sql_column_holds_only_its_hmac_and_null_stays_null(shop):
+    shop.execute("INSERT INTO customers VALUES (4, NULL)")
+
+    shop.adapter(pii=pii_plan("customers", "customers", email="hash")).sync(
+        CUSTOMERS_STEP, shop.source, shop.warehouse
+    )
+
+    rows = shop.warehouse_rows("SELECT id, email FROM raw_shop.customers ORDER BY id")
+    assert rows == [(1, hmac_hex("a@x")), (2, hmac_hex("b@x")), (3, hmac_hex("c@x")), (4, None)]
+    assert all(HEX.match(email) for _, email in rows[:3])
+
+
+def test_a_hashed_integer_sql_column_loads_as_text(shop):
+    orders = step({**INCREMENTAL_ORDERS, "mode": "full_refresh", "cursor": None})
+
+    shop.adapter(pii=pii_plan("orders", "orders", amount="hash")).sync(
+        orders, shop.source, shop.warehouse
+    )
+
+    assert warehouse_columns(shop.warehouse_rows, "raw_shop", "orders")["amount"] == "varchar"
+    assert shop.warehouse_rows("SELECT amount FROM raw_shop.orders ORDER BY id") == [
+        (hmac_hex(10),),
+        (hmac_hex(20),),
+        (hmac_hex(30),),
+    ]
+
+
+def test_an_incremental_merge_hashes_every_batch(shop):
+    orders, plan = step(INCREMENTAL_ORDERS), pii_plan("orders", "orders", amount="hash")
+    shop.adapter(pii=plan).sync(orders, shop.source, shop.warehouse)
+    shop.execute(
+        "INSERT INTO orders VALUES (4, 4, 40)",
+        "UPDATE orders SET amount = 33, updated_at = 5 WHERE id = 3",
+    )
+
+    result = shop.adapter(pii=plan).sync(orders, shop.source, shop.warehouse)
+
+    assert result.rows_loaded == {"orders": 2}
+    assert warehouse_columns(shop.warehouse_rows, "raw_shop", "orders")["amount"] == "varchar"
+    assert shop.warehouse_rows("SELECT id, amount FROM raw_shop.orders ORDER BY id") == [
+        (1, hmac_hex(10)),
+        (2, hmac_hex(20)),
+        (3, hmac_hex(33)),
+        (4, hmac_hex(40)),
+    ]
+
+
+def test_a_backfill_hashes_the_rows_it_reloads(rewind_warehouse):
+    warehouse, orders = rewind_warehouse, step(TIMED_ORDERS, name="timed")
+    plan = pii_plan("timed", "timed_orders", amount="hash")
+    warehouse.sync(orders, pii=plan)
+    warehouse.shop.execute("UPDATE timed_orders SET amount = 22 WHERE id = 2")
+
+    result = warehouse.sync(orders, CursorRewind("timed_orders", BACKFILL_START), pii=plan)
+
+    assert result.rows_loaded == {"timed_orders": 2}
+    assert warehouse.duplicate_keys("timed_orders") == []
+    assert warehouse.amounts("timed_orders") == [
+        (1, hmac_hex(10)),
+        (2, hmac_hex(22)),
+        (3, hmac_hex(30)),
+    ]
+
+
+def test_a_hash_is_the_same_in_dev_and_in_a_branch_so_joins_match(shop):
+    plan = pii_plan("customers", "customers", email="hash")
+    shop.adapter(pii=plan).sync(CUSTOMERS_STEP, shop.source, shop.warehouse)
+
+    shop.adapter("br_x", pii=plan, layout=BRANCH).sync(CUSTOMERS_STEP, shop.source, shop.warehouse)
+
+    dev = shop.warehouse_rows("SELECT id, email FROM raw_shop.customers ORDER BY id")
+    branch = shop.warehouse_rows(
+        f"SELECT id, email FROM {BRANCH.raw('shop')}.customers ORDER BY id"
+    )
+    assert dev == branch
+    assert dev[0] == (1, hmac_hex("a@x"))
+
+
+def with_contacts(shop: Shop) -> SyncStep:
+    shop.execute(
+        "CREATE TABLE contacts (id INTEGER PRIMARY KEY, updated_at INTEGER, email TEXT)",
+        "INSERT INTO contacts VALUES (1, 1, 'a@x'), (2, 2, 'b@x')",
+    )
+    return step({**INCREMENTAL_ORDERS, "name": "contacts"}, name="contacts")
+
+
+def leave_an_unfinished_pii_load(shop: Shop, contacts: SyncStep, plan: PiiPlan | None) -> None:
+    """A killed run's package, extracted under `plan`; None is a package with no marker."""
+    adapter = shop.adapter(pii=plan)
+    pipeline = adapter._warehouse_pipeline(contacts, shop.warehouse)
+    table = contacts.tables[0]
+    engine = source_engine("sqlite", shop.source)
+    pii = dlt_sync.NO_TABLE_PII
+    if plan is not None:
+        treatments = plan.treatments(contacts.name, table.name)
+        pii = dlt_sync._TablePii(treatments, plan.salt, adapter._marker(contacts))
+        dlt_sync._save_marker(pipeline, pii.marker)
+    try:
+        pipeline.extract(_resource(engine, table, pii))
+        pipeline.normalize()
+    finally:
+        engine.dispose()
+    assert pipeline.has_pending_data
+
+
+def contact_emails(shop: Shop) -> list[tuple]:
+    return shop.warehouse_rows("SELECT id, email FROM raw_shop.contacts ORDER BY id")
+
+
+HASHED_CONTACTS = [(1, hmac_hex("a@x")), (2, hmac_hex("b@x")), (3, hmac_hex("c@x"))]
+
+
+def test_a_pending_load_from_before_pii_was_added_is_dropped_and_read_again(shop):
+    contacts = with_contacts(shop)
+    plan = pii_plan("contacts", "contacts", email="hash")
+    shop.adapter(pii=plan).sync(contacts, shop.source, shop.warehouse)
+    shop.execute("INSERT INTO contacts VALUES (3, 3, 'c@x')")
+    leave_an_unfinished_pii_load(shop, contacts, PiiPlan())
+
+    result = shop.adapter(pii=plan).sync(contacts, shop.source, shop.warehouse)
+
+    assert result.notes == PII_DROPPED
+    assert result.rows_loaded == {"contacts": 1}
+    assert contact_emails(shop) == HASHED_CONTACTS
+
+
+def test_a_pending_load_left_by_an_older_adops_counts_as_made_with_no_pii(shop):
+    contacts = with_contacts(shop)
+    shop.adapter().sync(contacts, shop.source, shop.warehouse)
+    pipeline_dir = shop.project / ".adops" / "dlt" / "dev" / "adops_shop_contacts"
+    (pipeline_dir / dlt_sync.PII_MARKER_FILE).unlink()
+    shop.execute("INSERT INTO contacts VALUES (3, 3, 'c@x')")
+    leave_an_unfinished_pii_load(shop, contacts, None)
+
+    result = shop.adapter(pii=pii_plan("contacts", "contacts", email="hash")).sync(
+        contacts, shop.source, shop.warehouse
+    )
+
+    assert result.notes == PII_DROPPED
+    assert shop.warehouse_rows("SELECT email FROM raw_shop.contacts WHERE id = 3") == [
+        (hmac_hex("c@x"),)
+    ]
+
+
+def test_a_pending_load_under_the_same_pii_plan_is_replayed(shop):
+    contacts = with_contacts(shop)
+    plan = pii_plan("contacts", "contacts", email="hash")
+    shop.adapter(pii=plan).sync(contacts, shop.source, shop.warehouse)
+    shop.execute("INSERT INTO contacts VALUES (3, 3, 'c@x')")
+    leave_an_unfinished_pii_load(shop, contacts, plan)
+
+    result = shop.adapter(pii=plan).sync(contacts, shop.source, shop.warehouse)
+
+    assert result.notes == ()
+    assert result.rows_loaded == {"contacts": 0}
+    assert contact_emails(shop) == HASHED_CONTACTS
+
+
+def test_a_pending_load_under_another_pii_plan_is_dropped(shop):
+    contacts = with_contacts(shop)
+    shop.adapter().sync(contacts, shop.source, shop.warehouse)
+    shop.execute("INSERT INTO contacts VALUES (3, 3, 'c@x')")
+    leave_an_unfinished_pii_load(shop, contacts, pii_plan("contacts", "contacts", email="hash"))
+
+    result = shop.adapter().sync(contacts, shop.source, shop.warehouse)
+
+    assert result.notes == PII_DROPPED
+    assert contact_emails(shop) == [(1, "a@x"), (2, "b@x"), (3, "c@x")]
+
+
+def test_the_salt_is_written_nowhere_under_the_state_folder(shop):
+    contacts = with_contacts(shop)
+    plan = pii_plan("contacts", "contacts", email="hash")
+    shop.adapter(pii=plan).sync(contacts, shop.source, shop.warehouse)
+    shop.execute("INSERT INTO contacts VALUES (3, 3, 'c@x')")
+    leave_an_unfinished_pii_load(shop, contacts, plan)
+    shop.adapter(pii=plan).sync(contacts, shop.source, shop.warehouse)
+
+    state = shop.project / ".adops"
+    files = [path for path in state.rglob("*") if path.is_file()]
+    assert any(path.name == dlt_sync.PII_MARKER_FILE for path in files)
+    assert not [path for path in files if PII_SALT.encode() in path.read_bytes()]
+
+
+def test_a_dltsync_without_a_plan_writes_the_empty_plan_marker(shop):
+    shop.sync(CUSTOMERS_STEP)
+
+    marker = shop.project / ".adops" / "dlt" / "dev" / "adops_shop_customers"
+    assert (marker / dlt_sync.PII_MARKER_FILE).read_text() == dlt_sync.NO_PII
+
+
+def mongo_pii(**columns: str) -> PiiPlan:
+    return PiiPlan(
+        {
+            ("orders", "orders"): {
+                key.replace("_dot_", "."): PiiTreatment(v) for key, v in columns.items()
+            }
+        },
+        PII_SALT,
+    )
+
+
+def test_mongo_main_and_child_columns_are_hashed_and_dropped_before_load(mongo_shop):
+    mongo_shop.mongo.add("orders", [first_order(email="a@x"), second_order(email=None)])
+    plan = mongo_pii(email="hash", qty="drop", orders__items_dot_sku="hash")
+
+    _, result = mongo_shop.run(step(FULL_REFRESH_DOCUMENTS), pii=plan)
+
+    main, child = mongo_shop.column_types("orders"), mongo_shop.column_types("orders__items")
+    assert "qty" not in main
+    assert main["email"] == WAREHOUSE_TYPES[mongo_shop.kind]["text"]
+    assert mongo_shop.rows("SELECT email FROM raw_shop.orders ORDER BY _id") == [
+        (hmac_hex("a@x"),),
+        (None,),
+    ]
+    assert child["sku"] == WAREHOUSE_TYPES[mongo_shop.kind]["text"]
+    assert mongo_shop.rows(
+        "SELECT sku, n FROM raw_shop.orders__items ORDER BY _adops_parent_id, _adops_position_1"
+    ) == [(hmac_hex("a"), 1), (hmac_hex("b"), 2), (hmac_hex("c"), None)]
+    assert result.child_load_facts == {"orders__items": ChildLoadFacts(3, 0, 0)}
+
+
+def test_a_hashed_mongo_object_is_hashed_whole_and_never_split_into_columns(duckdb_mongo_shop):
+    address = {"street": "Main", "city": "Haifa"}
+    duckdb_mongo_shop.mongo.add("orders", [first_order(address=address)])
+
+    duckdb_mongo_shop.run(step(FULL_REFRESH_DOCUMENTS), pii=mongo_pii(address="hash"))
+
+    columns = duckdb_mongo_shop.column_types("orders")
+    assert not [column for column in columns if column.startswith("address__")]
+    assert duckdb_mongo_shop.rows("SELECT address FROM raw_shop.orders") == [
+        (hmac_hex('{"city":"Haifa","street":"Main"}'),)
+    ]
+
+
+def test_a_dropped_mongo_list_makes_no_child_table(duckdb_mongo_shop):
+    duckdb_mongo_shop.mongo.add("orders", [first_order(), second_order()])
+
+    _, result = duckdb_mongo_shop.run(step(FULL_REFRESH_DOCUMENTS), pii=mongo_pii(items="drop"))
+
+    tables = duckdb_mongo_shop.rows(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'raw_shop'"
+    )
+    assert ("orders__items",) not in tables
+    assert result.child_load_facts == {}
+
+
+def test_a_mongo_field_hashed_after_it_loaded_as_bigint_gets_no_variant_column(mongo_shop):
+    mongo_shop.mongo.add("orders", [first_order()])
+    mongo_shop.run(step(FULL_REFRESH_DOCUMENTS))
+    mongo_shop.mongo.add("orders", [first_order()])
+
+    with pytest.raises(SyncFailedError, match="load failed"):
+        mongo_shop.run(step(FULL_REFRESH_DOCUMENTS), pii=mongo_pii(qty="hash"))
+
+    assert "qty__v_text" not in mongo_shop.column_types("orders")
+    assert mongo_shop.column_types("orders")["qty"] == "bigint"
+
+
+def test_a_mongo_field_hashed_after_a_reset_loads_as_text_with_no_variant_column(mongo_shop):
+    mongo_shop.mongo.add("orders", [first_order()])
+    mongo_shop.run(step(FULL_REFRESH_DOCUMENTS))
+    mongo_shop.mongo.add("orders", [first_order()])
+
+    mongo_shop.adapter().drop_tables_for_reload(
+        step(FULL_REFRESH_DOCUMENTS), ("orders",), mongo_shop.warehouse
+    )
+    mongo_shop.run(step(FULL_REFRESH_DOCUMENTS), pii=mongo_pii(qty="hash"))
+
+    assert "qty__v_text" not in mongo_shop.column_types("orders")
+    assert mongo_shop.column_types("orders")["qty"] == "varchar"
+    assert mongo_shop.rows("SELECT qty FROM raw_shop.orders") == [(hmac_hex(3),)]
+
+
+def test_a_hashed_mongo_field_of_mixed_types_loads_as_text(duckdb_mongo_shop):
+    duckdb_mongo_shop.mongo.add("orders", [first_order(code=7), second_order(code="x7")])
+
+    duckdb_mongo_shop.run(step(FULL_REFRESH_DOCUMENTS), pii=mongo_pii(code="hash"))
+
+    assert duckdb_mongo_shop.column_types("orders")["code"] == "varchar"
+    assert duckdb_mongo_shop.rows("SELECT code FROM raw_shop.orders ORDER BY _id") == [
+        (hmac_hex(7),),
+        (hmac_hex("x7"),),
+    ]
+
+
+class CountingReloads:
+    def __init__(self, sync: DltSync) -> None:
+        self.inner = sync
+        self.reloads: list[tuple[str, ...]] = []
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self.inner, name)
+
+    def drop_tables_for_reload(self, sync_step, tables, warehouse):
+        self.reloads.append(tuple(tables))
+        return self.inner.drop_tables_for_reload(sync_step, tables, warehouse)
+
+
+def test_hashing_a_text_column_already_loaded_raw_reloads_it_once_with_no_raw_value_left(shop):
+    contacts = with_contacts(shop)
+    hashed = contacts.model_copy(
+        update={"tables": [contacts.tables[0].model_copy(update={"pii": {"email": "hash"}})]}
+    )
+    store = WarehouseSnapshotStore(shop.project, "duckdb", environment="dev")
+
+    def run(sync_step: SyncStep, plan: PiiPlan | None) -> CountingReloads:
+        sync = CountingReloads(shop.adapter(pii=plan))
+        PlannedStep(sync_step, shop.source, shop.warehouse, "shop", store, FixedNow())(sync)
+        return sync
+
+    raw = run(contacts, None)
+    shop.execute("INSERT INTO contacts VALUES (3, 3, 'c@x')")
+    plan = pii_plan("contacts", "contacts", email="hash")
+    tightened = run(hashed, plan)
+    third = run(hashed, plan)
+
+    assert raw.reloads == []
+    assert tightened.reloads == [("contacts",)]
+    assert third.reloads == []
+    assert shop.warehouse_rows("SELECT id, email FROM raw_shop.contacts ORDER BY id") == [
+        (1, hmac_hex("a@x")),
+        (2, hmac_hex("b@x")),
+        (3, hmac_hex("c@x")),
+    ]

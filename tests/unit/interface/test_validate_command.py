@@ -35,6 +35,12 @@ def skip_yaml(checks, reason="kept for audit"):
     return f"        skip_checks:\n          checks: [{listed}]\n          reason: {reason}\n"
 
 
+DEMO_EMAIL_WARNING = (
+    "Warning: pipelines/shop_sync.yaml: Step sync_shop, table customers: email looks like "
+    "personal data and has no pii: setting (drop, hash or keep)"
+)
+
+
 @pytest.fixture
 def project(tmp_path):
     (tmp_path / "adops.yaml").write_text(SETTINGS)
@@ -67,7 +73,8 @@ def test_demo_project_validates_offline_without_env_file(tmp_path, monkeypatch, 
     result = validate("--project", str(tmp_path))
 
     assert result.exit_code == 0, result.output
-    assert result.output == "shop_sync: no schedule\nok\n"
+    assert result.stdout == "shop_sync: no schedule\nok\n"
+    assert result.stderr == DEMO_EMAIL_WARNING + "\n"
 
 
 TRANSFORM_STEP = "  - name: transform_shop\n    type: transform\n    project: dbt\n"
@@ -89,7 +96,8 @@ def test_demo_with_its_dbt_project_validates_without_running_dbt(tmp_path):
     result = validate("--project", str(tmp_path))
 
     assert result.exit_code == 0, result.output
-    assert result.output == "shop_sync: no schedule\nok\n"
+    assert result.stdout == "shop_sync: no schedule\nok\n"
+    assert result.stderr == DEMO_EMAIL_WARNING + "\n"
 
 
 @pytest.mark.usefixtures("dbt_never_runs")
@@ -100,8 +108,9 @@ def test_missing_dbt_project_file_names_the_step_and_the_relative_path(tmp_path)
     result = validate("--project", str(tmp_path))
 
     assert result.exit_code == 1
-    assert result.output.splitlines() == [
-        "pipelines/shop_sync.yaml: Step transform_shop: dbt/dbt_project.yml not found"
+    assert result.stderr.splitlines() == [
+        DEMO_EMAIL_WARNING,
+        "pipelines/shop_sync.yaml: Step transform_shop: dbt/dbt_project.yml not found",
     ]
     assert str(tmp_path) not in result.output
 
@@ -864,3 +873,84 @@ def test_child_table_records_are_unknown_when_settings_do_not_load(documents):
     (documents / "adops.yaml").write_text("environments: [\n")
 
     assert record_problems(documents) == [f"pipelines/accepted/r0.yaml: {UNKNOWN_TABLE}"]
+
+
+def test_pii_on_the_primary_key_is_a_validate_problem(project):
+    pii = "        pii: {id: hash, email: drop}\n"
+    write_pipeline(project, "p", pipeline_yaml("p", table_yaml("orders", pii)))
+
+    result = validate("--project", str(project))
+
+    assert result.exit_code == 1
+    assert result.output.splitlines() == [
+        "pipelines/p.yaml: steps[0].tables[0].pii.id: "
+        "is the primary key; merge loads need it as it is, so pii cannot be set on it"
+    ]
+
+
+def email_check_table(name="customers", extra=""):
+    return (
+        table_yaml(name) + "        checks:\n          - {type: not_null, column: email}\n" + extra
+    )
+
+
+def pii_warning(file, table, column, step="sync"):
+    return (
+        f"Warning: pipelines/{file}.yaml: Step {step}, table {table}: {column} looks like "
+        "personal data and has no pii: setting (drop, hash or keep)"
+    )
+
+
+def test_an_unmarked_likely_pii_check_column_warns_on_stderr_and_still_passes(project):
+    write_pipeline(project, "shop_sync", pipeline_yaml("shop_sync", email_check_table()))
+
+    result = validate("--project", str(project))
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.endswith("ok\n")
+    assert result.stderr == pii_warning("shop_sync", "customers", "email") + "\n"
+
+
+def test_a_problem_still_fails_validate_and_the_warning_is_printed_too(project):
+    write_pipeline(
+        project, "shop_sync", pipeline_yaml("shop_sync", email_check_table(), source="crm")
+    )
+
+    result = validate("--project", str(project))
+
+    assert result.exit_code == 1
+    assert result.stderr.splitlines() == [
+        pii_warning("shop_sync", "customers", "email"),
+        "pipelines/shop_sync.yaml: steps[0].source: no Source with this name in the Environment "
+        "(Environment dev)",
+    ]
+
+
+def test_marking_the_column_with_pii_removes_the_warning(project):
+    marked = email_check_table(extra="        pii: {email: keep}\n")
+    write_pipeline(project, "shop_sync", pipeline_yaml("shop_sync", marked))
+
+    result = validate("--project", str(project))
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""
+
+
+def test_warnings_come_in_pipeline_step_table_column_order(project):
+    two_steps = (
+        pipeline_yaml("b_sync", email_check_table("people", "        cursor: phone\n"))
+        + "  - name: more\n    source: shop\n    tables:\n"
+        + table_yaml("addresses").replace("primary_key: id", "primary_key: home_address")
+    )
+    write_pipeline(project, "b_sync", two_steps)
+    write_pipeline(project, "a_sync", pipeline_yaml("a_sync", email_check_table("leads")))
+
+    result = validate("--project", str(project))
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == [
+        pii_warning("a_sync", "leads", "email"),
+        pii_warning("b_sync", "people", "email"),
+        pii_warning("b_sync", "people", "phone"),
+        pii_warning("b_sync", "addresses", "home_address", step="more"),
+    ]

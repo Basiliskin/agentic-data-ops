@@ -17,6 +17,7 @@ from adops.domain.checks import CHECKS_BY_MODE, CheckName, SkipChecks, SyncMode
 from adops.domain.document_shape import DOCUMENT_TYPES, PIN_TABLE_SEPARATOR, is_child_table
 from adops.domain.errors import RuleViolation
 from adops.domain.names import IDENTIFIER
+from adops.domain.pii import PiiSetting, mongodb_pii_problems, pii_on_keys
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.schedule import Schedule
 from adops.domain.schema_snapshot import normalize_column_type
@@ -148,6 +149,7 @@ class SyncTable(BaseModel):
     child_keys: dict[str, Annotated[list[str], Field(min_length=1)]] | None = Field(
         default=None, exclude_if=_unset
     )
+    pii: dict[str, PiiSetting] | None = Field(default=None, exclude_if=_unset)
 
     @field_validator("columns")
     @classmethod
@@ -182,7 +184,9 @@ class SyncTable(BaseModel):
             problems.append((("cursor",), "required for an incremental table"))
         problems.extend(self._duplicate_declared_checks())
         problems.extend(self._unknown_skipped_checks())
-        problems.extend(self._pins_outside_child_tables())
+        problems.extend(self._outside_child_tables("columns", self.columns))
+        problems.extend(self._outside_child_tables("pii", self.pii))
+        problems.extend(pii_on_keys(self))
         problems.extend(self._child_keys_outside_child_tables())
         if problems:
             raise RuleViolation(problems)
@@ -225,16 +229,16 @@ class SyncTable(BaseModel):
     def _skippable_document_check(self, check: str) -> bool:
         return self.mode is SyncMode.INCREMENTAL and check == CheckName.CURSOR_FIELD_PRESENT
 
-    def _pins_outside_child_tables(self) -> Problems:
+    def _outside_child_tables(self, setting: str, keys: dict[str, str] | None) -> Problems:
         problems: Problems = []
-        for pin in self.columns or {}:
-            if PIN_TABLE_SEPARATOR not in pin:
+        for key in keys or {}:
+            if PIN_TABLE_SEPARATOR not in key:
                 continue
-            table, column = pin.split(PIN_TABLE_SEPARATOR, 1)
+            table, column = key.split(PIN_TABLE_SEPARATOR, 1)
             if not is_child_table(table, self.name):
-                problems.append((("columns", pin), NOT_A_CHILD_TABLE.format(table=self.name)))
+                problems.append(((setting, key), NOT_A_CHILD_TABLE.format(table=self.name)))
             elif not column or PIN_TABLE_SEPARATOR in column:
-                problems.append((("columns", pin), "must look like <Child table>.<column>"))
+                problems.append(((setting, key), "must look like <Child table>.<column>"))
         return problems
 
     def _child_keys_outside_child_tables(self) -> Problems:
@@ -293,11 +297,20 @@ class SyncStep(BaseModel):
                     )
                 if _nested_or_renamed_cursor(table):
                     problems.append((("tables", index, "cursor"), MONGODB_CURSOR_NOT_TOP_LEVEL))
+                problems.extend(
+                    (("tables", index, *location), message)
+                    for location, message in mongodb_pii_problems(table)
+                )
                 continue
             not_mongodb = f"only for mongodb Sources; Source {self.source} is {source_type}"
             problems.extend(
                 (("tables", index, setting), not_mongodb)
                 for setting in table.document_settings_set()
+            )
+            problems.extend(
+                (("tables", index, "pii", key), not_mongodb)
+                for key in table.pii or {}
+                if PIN_TABLE_SEPARATOR in key
             )
             skipped = table.skip_checks.checks if table.skip_checks else []
             problems.extend(

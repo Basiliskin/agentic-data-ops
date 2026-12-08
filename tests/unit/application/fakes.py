@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from adops.application.environment_warehouse import Opener, SyncRewind
+from adops.application.pii_plan import PiiPlan
 from adops.application.ports import (
     LoadRecord,
     ResolvedConnection,
@@ -29,6 +30,7 @@ from adops.domain.document_shape import (
     document_label,
 )
 from adops.domain.freshness import AlertedState
+from adops.domain.pii import PiiTreatment
 from adops.domain.pipeline import Pipeline, SyncStep, SyncTable
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.reverse_sync_diff import Diff, Row
@@ -223,6 +225,9 @@ class RecordingSync:
     nullable: list[tuple[str, str, tuple[str, ...]]] = field(default_factory=list)
     notes: tuple[str, ...] = ()
     child_load_facts: dict[str, ChildLoadFacts] = field(default_factory=dict)
+    reloaded: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
+    reload_notes: tuple[str, ...] = ()
+    fail_reload: Exception | None = None
 
     def preflight(
         self, step: SyncStep, source: ResolvedConnection, warehouse: ResolvedWarehouse
@@ -270,6 +275,16 @@ class RecordingSync:
         self.connections.append(warehouse)
         self.nullable.append((step.name, table.name, tuple(columns)))
 
+    def drop_tables_for_reload(
+        self, step: SyncStep, tables: Collection[str], warehouse: ResolvedWarehouse
+    ) -> tuple[str, ...]:
+        self.calls.append(("drop_tables_for_reload", step.name))
+        self.connections.append(warehouse)
+        self.reloaded.append((step.name, tuple(tables)))
+        if self.fail_reload is not None:
+            raise self.fail_reload
+        return self.reload_notes
+
 
 SnapshotKey = tuple[str, str, str]
 
@@ -287,6 +302,7 @@ class FakeSnapshotStore:
     applied: set[str] = field(default_factory=set)
     applied_reads: int = 0
     saved_record_ids: dict[SnapshotKey, tuple[str, ...]] = field(default_factory=dict)
+    treatments: dict[SnapshotKey, Mapping[str, PiiTreatment] | None] = field(default_factory=dict)
 
     def load(
         self, warehouse: ResolvedWarehouse, pipeline: str, source: str, table: str
@@ -304,6 +320,14 @@ class FakeSnapshotStore:
             raise self.fail_load
         return frozenset(t for p, s, t in self.shapes if (p, s) == (pipeline, source))
 
+    def load_treatments(
+        self, warehouse: ResolvedWarehouse, pipeline: str, source: str, table: str
+    ) -> Mapping[str, PiiTreatment] | None:
+        self.warehouses.append(warehouse)
+        if self.fail_load is not None:
+            raise self.fail_load
+        return self.treatments.get((pipeline, source, table))
+
     def applied_record_ids(self, warehouse: ResolvedWarehouse) -> frozenset[str]:
         self.warehouses.append(warehouse)
         self.applied_reads += 1
@@ -320,6 +344,7 @@ class FakeSnapshotStore:
         shape: TableShape,
         *,
         applied_record_ids: Sequence[str] = (),
+        treatments: Mapping[str, PiiTreatment] | None = None,
     ) -> None:
         self.warehouses.append(warehouse)
         if self.fail_save is not None:
@@ -327,6 +352,7 @@ class FakeSnapshotStore:
         key = (pipeline, source, table)
         self.saves.append(key)
         self.shapes[key] = shape
+        self.treatments[key] = dict(treatments or {})
         if applied_record_ids:
             self.saved_record_ids[key] = tuple(applied_record_ids)
             self.applied.update(applied_record_ids)
@@ -844,6 +870,7 @@ class FakeEnvironmentWarehouse:
     busy: bool = False
     locks: FakeLocks = field(default_factory=FakeLocks)
     sync_calls: list[tuple[str, SyncRewind | None]] = field(default_factory=list)
+    pii_plans: list[PiiPlan | None] = field(default_factory=list)
     first_changed: list[int | None] = field(default_factory=list)
 
     @contextmanager
@@ -919,8 +946,11 @@ class FakeRunHandle(_FakeOpening):
     def state_folder_message(self) -> str | None:
         return self._opened.state_folder_message
 
-    def sync(self, pipeline_file: str, rewind: SyncRewind | None = None) -> RecordingSync:
+    def sync(
+        self, pipeline_file: str, rewind: SyncRewind | None = None, *, pii: PiiPlan | None = None
+    ) -> RecordingSync:
         self._opened.sync_calls.append((pipeline_file, rewind))
+        self._opened.pii_plans.append(pii)
         return self._opened.sync
 
     def transform(self, first_changed: int | None = None) -> FakeTransform:

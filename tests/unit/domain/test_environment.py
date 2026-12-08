@@ -393,6 +393,21 @@ def test_alerts_are_off_unless_a_webhook_secret_reference_is_set():
     assert loaded.alert_webhook_env == SecretReference(name="ALERT_WEBHOOK_URL")
 
 
+def test_the_pii_salt_is_unset_unless_a_secret_reference_is_given():
+    assert load_project_settings(settings()).pii_salt_env is None
+
+    loaded = load_project_settings(settings() + "pii_salt_env: PII_SALT\n")
+
+    assert loaded.pii_salt_env == SecretReference(name="PII_SALT")
+
+
+@pytest.mark.parametrize("value", ["not a var name!", "SENTINEL salt value", "sentinel_lower"])
+def test_a_salt_pasted_in_place_of_its_variable_name_is_refused(value):
+    problems = problems_of(settings() + f"pii_salt_env: '{value}'\n")
+
+    assert problems == ("pii_salt_env: must be an environment variable name in UPPER_SNAKE_CASE",)
+
+
 @pytest.mark.parametrize(
     "value", ["https://hooks.example/SENTINEL_hook", "sentinel_lower", "{name: SENTINEL_lower}"]
 )

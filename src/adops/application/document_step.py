@@ -1,7 +1,7 @@
 """How a Step that reads MongoDB judges, keeps and checks its main and Child table shapes."""
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 from adops.application.ports import ResolvedWarehouse, SchemaSnapshotStore
 from adops.domain.accepted_change_record import AcceptedChangeRecord
@@ -11,9 +11,26 @@ from adops.domain.document_rules import (
     evaluate_child_table_checks,
     judge_document_shape,
 )
-from adops.domain.document_shape import ChildLoadFacts, DocumentFacts, is_child_table
+from adops.domain.document_shape import (
+    ChildLoadFacts,
+    DocumentFacts,
+    TableFacts,
+    is_child_table,
+)
+from adops.domain.pii import (
+    HASHED_COLUMN_TYPE,
+    EnvironmentKind,
+    PiiTreatment,
+    loaded_shape,
+    table_treatments,
+)
 from adops.domain.pipeline import SyncTable
-from adops.domain.schema_snapshot import BreakingChange, BreakingChangeKind, TableShape
+from adops.domain.schema_snapshot import (
+    BreakingChange,
+    BreakingChangeKind,
+    TableShape,
+    find_breaking_changes,
+)
 
 
 @dataclass(frozen=True)
@@ -35,15 +52,55 @@ class SnapshotScope:
 
 @dataclass(frozen=True)
 class DocumentTable:
-    """One collection a Step reads: its measured shape and its last accepted table shapes."""
+    """One collection a Step reads: its measured shape and its last accepted table shapes.
+
+    Both are judged as the tables load: without the columns pii: drops, and with the
+    columns it hashes typed text, keyed as pii: writes them (`email`, `orders__items.sku`).
+    """
 
     table: SyncTable
     facts: DocumentFacts
     previous: Mapping[str, TableShape]
+    pii: Mapping[str, PiiTreatment] = field(default_factory=dict)
 
     @property
     def verdict(self) -> DocumentVerdict:
-        return judge_document_shape(self.previous, self.facts, self.table.mode)
+        judged = judge_document_shape(self.previous, self.loaded_facts, self.table.mode)
+        changes = dict(judged.changes)
+        for name, shape in self.previous.items():
+            found = set(changes.get(name, ())) | set(
+                find_breaking_changes(shape, self._loaded(name, shape))
+            )
+            if found:
+                changes[name] = tuple(sorted(found, key=lambda c: (c.column, c.kind)))
+        return DocumentVerdict(dict(sorted(changes.items())), judged.problems)
+
+    @property
+    def loaded_facts(self) -> DocumentFacts:
+        """The measured facts as the tables load; a hashed column is never a mixed type."""
+        if not self.pii:
+            return self.facts
+        tables = {
+            name: self._loaded_table(name, found) for name, found in self.facts.tables.items()
+        }
+        return replace(self.facts, tables=tables)
+
+    def _loaded_table(self, name: str, found: TableFacts) -> TableFacts:
+        probe = self._loaded(name, TableShape(dict.fromkeys(found.column_types, "integer")))
+        hashed = {c for c, kind in probe.columns.items() if kind == HASHED_COLUMN_TYPE}
+        return TableFacts(
+            found.rows,
+            self._loaded(name, TableShape(found.column_types)).columns,
+            {c: rows for c, rows in found.presence.items() if c in probe.columns},
+            {
+                c: kinds
+                for c, kinds in found.mixed_types.items()
+                if c in probe.columns and c not in hashed
+            },
+        )
+
+    def _loaded(self, name: str, shape: TableShape) -> TableShape:
+        return loaded_shape(shape, self.pii, None if name == self.table.name else name)
 
     @property
     def child_tables(self) -> tuple[str, ...]:
@@ -63,13 +120,13 @@ class DocumentTable:
     def shape_after(self, name: str, accepted: Iterable[BreakingChange]) -> TableShape:
         previous = self.previous.get(name)
         columns = dict(previous.columns) if previous is not None else {}
-        measured = self.facts.tables.get(name)
+        measured = self.loaded_facts.tables.get(name)
         if measured is not None:
             columns.update(measured.column_types)
         for change in accepted:
             if change.kind is BreakingChangeKind.DROPPED:
                 columns.pop(change.column, None)
-        return TableShape(columns)
+        return self._loaded(name, TableShape(columns))
 
     def unreported_children(self, loads: Mapping[str, ChildLoadFacts]) -> tuple[str, ...]:
         return tuple(child for child in self.child_tables if child not in loads)
@@ -117,13 +174,16 @@ class DocumentTables:
 
 
 def load_document_tables(
-    scope: SnapshotScope, tables: Iterable[SyncTable], facts: Mapping[str, DocumentFacts]
+    scope: SnapshotScope,
+    tables: Iterable[SyncTable],
+    facts: Mapping[str, DocumentFacts],
+    kind: EnvironmentKind,
 ) -> DocumentTables:
-    return DocumentTables(tuple(load_document_table(scope, t, facts[t.name]) for t in tables))
+    return DocumentTables(tuple(load_document_table(scope, t, facts[t.name], kind) for t in tables))
 
 
 def load_document_table(
-    scope: SnapshotScope, table: SyncTable, facts: DocumentFacts
+    scope: SnapshotScope, table: SyncTable, facts: DocumentFacts, kind: EnvironmentKind
 ) -> DocumentTable:
     """Read the main table's snapshot and every Child table snapshot saved for it."""
     names = (table.name, *scope.child_tables_of(table.name))
@@ -132,15 +192,20 @@ def load_document_table(
         shape = scope.load(name)
         if shape is not None:
             previous[name] = shape
-    return DocumentTable(table, facts, previous)
+    return DocumentTable(table, facts, previous, table_treatments(table, kind))
 
 
 def load_one_table(
-    scope: SnapshotScope, table: SyncTable, facts: DocumentFacts, name: str
+    scope: SnapshotScope,
+    table: SyncTable,
+    facts: DocumentFacts,
+    name: str,
+    kind: EnvironmentKind,
 ) -> DocumentTable:
     """Like load_document_table, but only for `name`: the main table or one Child table."""
     shape = scope.load(name)
-    return DocumentTable(table, facts, {} if shape is None else {name: shape})
+    previous = {} if shape is None else {name: shape}
+    return DocumentTable(table, facts, previous, table_treatments(table, kind))
 
 
 def owning_table(tables: Iterable[str], name: str) -> str | None:

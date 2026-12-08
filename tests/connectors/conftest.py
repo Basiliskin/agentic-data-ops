@@ -1,5 +1,5 @@
 import os
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,12 +13,15 @@ import yaml
 from dialects import mongodb, mssql, mysql
 
 from adops.application.ports import ResolvedDuckDb, ResolvedSource, RunResult
-from adops.application.run_pipeline import PlannedStep, run_pipeline
+from adops.application.run_lifecycle import run_and_record
+from adops.application.run_pipeline import InOrderOrchestrator, PlannedStep, run_pipeline
 from adops.domain.environment import Environment
 from adops.domain.loader import load_project_settings
 from adops.domain.pipeline import SyncStep
 from adops.infrastructure.adops_store import WarehouseSnapshotStore
 from adops.infrastructure.dlt_sync import CursorRewind, DltSync
+from adops.interface.accept_schema_command import SchemaAcceptance, accept_project_schema
+from adops.interface.run_command import run_context
 
 PIPELINE = "shop"
 SOURCE = "shop"
@@ -161,3 +164,92 @@ class ConnectorProject:
 def project(tmp_path: Path, source: SourceDatabase) -> ConnectorProject:
     source.dialect.create_tables(source.connection)
     return ConnectorProject(tmp_path, source.connection)
+
+
+PII_SALT_ENV = "SHOP_PII_SALT"
+PII_SALT = "placeholder-pii-salt"
+BRANCH = "pii-check"
+BRANCH_RAW_SCHEMA = f"br_pii_check__raw_{SOURCE}"
+
+
+@dataclass(frozen=True)
+class ProjectOnDisk:
+    """A Project folder with dev and stage on DuckDB, run through the same run path as adops run.
+
+    Each run first writes adops.yaml, the Pipeline and .env, so a test changes the Pipeline by
+    passing different Steps. stage's Warehouse also holds the Branch's schemas.
+    """
+
+    directory: Path
+    source: ResolvedSource
+
+    @property
+    def dialect(self) -> ModuleType:
+        return DIALECTS[self.source.kind]
+
+    def write(self, steps: Sequence[dict[str, Any]], *, salt: str | None = PII_SALT) -> None:
+        warehouses = {
+            name: {"warehouse": {"type": "duckdb", "path": f"{name}.duckdb"}, "sources": {}}
+            for name in ("dev", "stage")
+        }
+        for environment in warehouses.values():
+            environment["sources"][SOURCE] = self.dialect.source_block(self.source)
+        settings = {"pii_salt_env": PII_SALT_ENV, "environments": warehouses}
+        (self.directory / "adops.yaml").write_text(yaml.safe_dump(settings))
+        pipelines = self.directory / "pipelines"
+        pipelines.mkdir(exist_ok=True)
+        pipeline = {"name": PIPELINE, "steps": list(steps)}
+        (pipelines / f"{PIPELINE}.yaml").write_text(yaml.safe_dump(pipeline))
+        env = dict(self.dialect.source_secrets(self.source))
+        if salt is not None:
+            env[PII_SALT_ENV] = salt
+        (self.directory / ".env").write_text("".join(f"{k}={v}\n" for k, v in env.items()))
+
+    def run(
+        self,
+        *steps: dict[str, Any],
+        environment: str = "dev",
+        branch: str | None = None,
+        salt: str | None = PII_SALT,
+    ) -> RunResult:
+        self.write(steps, salt=salt)
+        context = run_context(self.directory, InOrderOrchestrator(), lock_timeout=30)
+        return run_and_record(context, PIPELINE, environment, branch)
+
+    def accept_in_dev(self, table: str) -> SchemaAcceptance:
+        return accept_project_schema(self.directory, PIPELINE, table, "dev")
+
+    def record(self, record_id: str, table: str, *changes: str) -> None:
+        folder = self.directory / "pipelines" / "accepted"
+        folder.mkdir(parents=True, exist_ok=True)
+        record = {"pipeline": PIPELINE, "table": table, "changes": list(changes)}
+        (folder / f"{record_id}.yaml").write_text(yaml.safe_dump(record))
+
+    def has_records(self) -> bool:
+        return any((self.directory / "pipelines" / "accepted").glob("*.yaml"))
+
+    def query(self, environment: str, sql: str) -> list[tuple[Any, ...]]:
+        path = self.directory / f"{environment}.duckdb"
+        if not path.exists():
+            return []
+        with duckdb.connect(str(path), read_only=True) as connection:
+            return connection.execute(sql).fetchall()
+
+    def columns(self, environment: str, table: str, schema: str = f"raw_{SOURCE}") -> dict:
+        found = self.query(
+            environment,
+            "SELECT column_name, data_type FROM information_schema.columns"
+            f" WHERE table_schema = '{schema}' AND table_name = '{table}'",
+        )
+        return {name: kind for name, kind in found if not name.startswith("_dlt_")}
+
+    def rows(
+        self, environment: str, table: str, *columns: str, schema: str = f"raw_{SOURCE}"
+    ) -> list[tuple[Any, ...]]:
+        listed = ", ".join(columns)
+        return self.query(environment, f"SELECT {listed} FROM {schema}.{table} ORDER BY {listed}")
+
+
+@pytest.fixture
+def project_on_disk(tmp_path: Path, source: SourceDatabase) -> ProjectOnDisk:
+    return ProjectOnDisk(tmp_path, source.connection)

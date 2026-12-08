@@ -16,6 +16,7 @@ from dlt.pipeline.exceptions import PipelineStepFailed
 from dlt.pipeline.helpers import retry_schema_update
 from dlt.sources.sql_database import sql_table
 
+from adops.application.pii_plan import PiiPlan
 from adops.application.ports import (
     CollectionKindRefused,
     ResolvedConnection,
@@ -44,11 +45,21 @@ from adops.domain.schema_snapshot import DLT_COLUMN_PREFIX, normalize_column_typ
 from adops.infrastructure.mongo_cursor import cursor_bound, cursor_path, rewind_start
 from adops.infrastructure.mongo_feed import FedTable, MongoFeed
 from adops.infrastructure.mongo_source import CursorBound
+from adops.infrastructure.pii_reset import reset_table
+from adops.infrastructure.pii_rows import (
+    Treatments,
+    apply_row,
+    dropped,
+    plan_marker,
+    text_hints,
+)
 
 NAMING = NamingConvention()
 SOURCE_CONNECT_TIMEOUT_SECONDS = 10
 DUCKDB_FILE_LOCKED = "Could not set lock on file"
 DLT_TABLE_PREFIX = "_dlt_"
+PII_MARKER_FILE = "adops_pii_marker"
+NO_PII = plan_marker({})
 DEFAULT_LAYOUT = SchemaLayout.default()
 # Pipelines loading into one raw schema at once race to create it and its tables; dlt documents
 # a retried load as safe, since it re-reads the Warehouse and applies only what is missing.
@@ -215,8 +226,10 @@ class DltSync:
         layout: SchemaLayout = DEFAULT_LAYOUT,
         rewind: CursorRewind | None = None,
         documents: MongoFeed | None = None,
+        pii: PiiPlan | None = None,
     ) -> None:
         self._project_dir = project_dir
+        self._pii = PiiPlan() if pii is None else pii
         self._documents = MongoFeed() if documents is None else documents
         self._layout = layout
         self._rewind = rewind
@@ -252,13 +265,15 @@ class DltSync:
         rows_loaded: dict[str, int] = {}
         load_facts: dict[str, LoadFacts] = {}
         notes: list[str] = []
+        marker = self._marker(step)
         try:
             for table in step.tables:
+                pii = _TablePii(self._pii.treatments(step.name, table.name), self._pii.salt, marker)
                 rewind = self._rewind_for(table)
-                rows_loaded[table.name], load_facts[table.name], dropped = self._guarded(
-                    step, table, "load failed", _load_table, pipeline, engine, table, rewind
+                rows_loaded[table.name], load_facts[table.name], aborted = self._guarded(
+                    step, table, "load failed", _load_table, pipeline, engine, table, rewind, pii
                 )
-                notes += dropped
+                notes += aborted
         finally:
             engine.dispose()
         return SyncResult(rows_loaded, load_facts, tuple(notes))
@@ -274,6 +289,19 @@ class DltSync:
         self._guarded(
             step, table, "making columns nullable failed", _drop_not_null, pipeline, table, columns
         )
+
+    def drop_tables_for_reload(
+        self, step: SyncStep, tables: Collection[str], warehouse: ResolvedWarehouse
+    ) -> tuple[str, ...]:
+        chosen = [table for table in step.tables if table.name in tables]
+        if not chosen:
+            return ()
+        pipeline = self._warehouse_pipeline(step, warehouse)
+        failed = "reloading it for a pii change failed"
+        notes: tuple[str, ...] = ()
+        for table in chosen:
+            notes += self._guarded(step, table, failed, reset_table, pipeline, table.name)
+        return notes
 
     def _preflight_documents(
         self, step: SyncStep, source: ResolvedMongo, warehouse: ResolvedWarehouse
@@ -305,7 +333,8 @@ class DltSync:
         # An unfinished load is settled before the cursor is read: an aborted one moves the
         # cursor back, and its rows are only read again if the read starts from there.
         pipeline = self._warehouse_pipeline(step, warehouse)
-        self._settled[step.name] = self._settled.get(step.name, ()) + _finish_pending_load(pipeline)
+        settled = _finish_pending_load(pipeline, self._marker(step))
+        self._settled[step.name] = self._settled.get(step.name, ()) + settled
         after = cursor_bound(pipeline, table)
         if rewind is not None and after is None:
             raise SyncFailedError(
@@ -323,14 +352,27 @@ class DltSync:
         child_load_facts: dict[str, ChildLoadFacts] = {}
         settled = self._settled.pop(step.name, None)
         notes = list(settled or ())
+        marker = self._marker(step)
         for table in step.tables:
+            pii = _TablePii(self._pii.treatments(step.name, table.name), self._pii.salt, marker)
             fed = self._guarded(step, table, "load failed", self._documents.take, step, table)
-            rows_loaded[table.name], load_facts[table.name], children, dropped = self._guarded(
-                step, table, "load failed", _load_documents, pipeline, table, fed, settled is None
+            rows_loaded[table.name], load_facts[table.name], children, aborted = self._guarded(
+                step,
+                table,
+                "load failed",
+                _load_documents,
+                pipeline,
+                table,
+                fed,
+                pii,
+                settled is None,
             )
             child_load_facts.update(children)
-            notes += dropped
+            notes += aborted
         return SyncResult(rows_loaded, load_facts, tuple(notes), child_load_facts)
+
+    def _marker(self, step: SyncStep) -> str:
+        return plan_marker({t.name: self._pii.treatments(step.name, t.name) for t in step.tables})
 
     def _rewind_for(self, table: SyncTable) -> CursorRewind | None:
         if self._rewind is not None and self._rewind.table == table.name:
@@ -372,32 +414,48 @@ class DltSync:
         return pipeline
 
 
+@dataclass(frozen=True)
+class _TablePii:
+    columns: Treatments
+    salt: str | None
+    marker: str
+
+
+NO_TABLE_PII = _TablePii({}, None, NO_PII)
+
+
 def _load_table(
-    pipeline: dlt.Pipeline, engine: sa.Engine, table: SyncTable, rewind: CursorRewind | None
+    pipeline: dlt.Pipeline,
+    engine: sa.Engine,
+    table: SyncTable,
+    rewind: CursorRewind | None,
+    pii: _TablePii,
 ) -> tuple[int, LoadFacts, tuple[str, ...]]:
     _reach_source(engine, table)
     source_rows = None
     if table.mode is SyncMode.FULL_REFRESH:
         source_rows = _source_row_count(engine, table.name)
-    dropped = _finish_pending_load(pipeline)
+    aborted = _finish_pending_load(pipeline, pii.marker)
     if rewind is not None:
         _save_cursor(pipeline, table, _cursor_start(engine, table, rewind.start))
     before = _measure_warehouse(pipeline, table)
-    row_counts = _run(pipeline, _resource(engine, table))
+    _save_marker(pipeline, pii.marker)
+    row_counts = _run(pipeline, _resource(engine, table, pii))
     _remove_loaded_packages(pipeline)
     after = _measure_warehouse(pipeline, table, table.checks)
     facts = _load_facts(before, after, source_rows)
-    return row_counts.get(NAMING.normalize_table_identifier(table.name), 0), facts, dropped
+    return row_counts.get(NAMING.normalize_table_identifier(table.name), 0), facts, aborted
 
 
 def _load_documents(
-    pipeline: dlt.Pipeline, table: SyncTable, fed: FedTable, settle: bool
+    pipeline: dlt.Pipeline, table: SyncTable, fed: FedTable, pii: _TablePii, settle: bool
 ) -> tuple[int, LoadFacts, Mapping[str, ChildLoadFacts], tuple[str, ...]]:
-    dropped = _finish_pending_load(pipeline) if settle else ()
+    aborted = _finish_pending_load(pipeline, pii.marker) if settle else ()
     if fed.rewind_start is not None:
         _save_cursor(pipeline, table, fed.rewind_start)
     before = _measure_warehouse(pipeline, table)
-    row_counts = _run(pipeline, fed.resource(_loaded_types(pipeline)))
+    _save_marker(pipeline, pii.marker)
+    row_counts = _run(pipeline, fed.resource(_loaded_types(pipeline), pii.columns, pii.salt))
     _remove_loaded_packages(pipeline)
     after = _measure_warehouse(pipeline, table, table.checks)
     with warehouse_client(pipeline) as client:
@@ -407,7 +465,7 @@ def _load_documents(
         row_counts.get(NAMING.normalize_table_identifier(table.name), 0),
         facts,
         children,
-        dropped,
+        aborted,
     )
 
 
@@ -482,13 +540,20 @@ def should_replay(package_tables: Collection[str], existing: Collection[str]) ->
     return all(name in existing for name in package_tables if not name.startswith(DLT_TABLE_PREFIX))
 
 
-def _finish_pending_load(pipeline: dlt.Pipeline) -> tuple[str, ...]:
+def _finish_pending_load(pipeline: dlt.Pipeline, marker: str) -> tuple[str, ...]:
     # A run killed mid-load leaves its package behind, and pipeline.run would then load only that
     # package and skip this run's data. Into a Warehouse that has its tables it is finished: the
     # incremental cursor in the local state has already moved past its rows. Otherwise (a new
-    # Warehouse) it is aborted, which also moves the cursor back, so this run reads them again.
+    # Warehouse, or rows extracted under other pii: settings, possibly raw) it is aborted, which
+    # also moves the cursor back, so this run reads them again.
     if not pipeline.has_pending_data:
         return ()
+    if _saved_marker(pipeline) != marker:
+        pipeline.abort_packages()
+        return (
+            "Dropped an unfinished load: it was read under different pii: settings; "
+            "the rows will be read again",
+        )
     tables = _pending_tables(pipeline)
     existing = _existing_tables(pipeline)
     if should_replay(tables, existing):
@@ -503,6 +568,20 @@ def _finish_pending_load(pipeline: dlt.Pipeline) -> tuple[str, ...]:
         f"Dropped an unfinished load for {', '.join(missing)}: its tables are not in this "
         "Warehouse; the rows will be read again",
     )
+
+
+def _marker_file(pipeline: dlt.Pipeline) -> Path:
+    return Path(pipeline.working_dir) / PII_MARKER_FILE
+
+
+def _save_marker(pipeline: dlt.Pipeline, marker: str) -> None:
+    _marker_file(pipeline).write_text(marker)
+
+
+def _saved_marker(pipeline: dlt.Pipeline) -> str:
+    """A load extracted before adops kept markers was made with no pii: settings."""
+    path = _marker_file(pipeline)
+    return path.read_text() if path.exists() else NO_PII
 
 
 def _pending_tables(pipeline: dlt.Pipeline) -> set[str]:
@@ -556,21 +635,30 @@ def _cursor_start(engine: sa.Engine, table: SyncTable, start: datetime) -> date 
     )
 
 
-def _resource(engine: sa.Engine, table: SyncTable) -> Any:
-    if table.mode is SyncMode.INCREMENTAL:
-        return sql_table(
-            credentials=engine,
-            table=table.name,
-            incremental=dlt.sources.incremental(table.cursor),
-            write_disposition="merge",
-            primary_key=table.primary_key,
-        )
-    return sql_table(
+def _resource(engine: sa.Engine, table: SyncTable, pii: _TablePii = NO_TABLE_PII) -> Any:
+    # A dropped column is left out of the select, so dlt never sees a hint that would create it.
+    resource = sql_table(
         credentials=engine,
         table=table.name,
-        write_disposition="replace",
+        excluded_columns=dropped(pii.columns) or None,
         primary_key=table.primary_key,
+        **_disposition(table),
     )
+    if pii.columns:
+        resource.add_map(lambda row: apply_row(row, pii.columns, pii.salt))
+    hints = text_hints(pii.columns)
+    if hints:
+        resource.apply_hints(columns=hints)
+    return resource
+
+
+def _disposition(table: SyncTable) -> dict[str, Any]:
+    if table.mode is SyncMode.INCREMENTAL:
+        return {
+            "incremental": dlt.sources.incremental(table.cursor),
+            "write_disposition": "merge",
+        }
+    return {"write_disposition": "replace"}
 
 
 def _reach_source(engine: sa.Engine, table: SyncTable) -> None:

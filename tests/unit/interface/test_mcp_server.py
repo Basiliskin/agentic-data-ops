@@ -191,6 +191,9 @@ class AcceptSync:
     def make_columns_nullable(self, step, table, warehouse, columns) -> None:
         self.nullable.extend(columns)
 
+    def drop_tables_for_reload(self, step, tables, warehouse) -> tuple[str, ...]:
+        return ()
+
 
 @dataclass
 class InMemorySnapshots:
@@ -202,7 +205,21 @@ class InMemorySnapshots:
             raise self.error
         return self.shapes.get((pipeline, source, table))
 
-    def save(self, warehouse, pipeline: str, source: str, table: str, shape: TableShape) -> None:
+    def load_treatments(self, warehouse, pipeline: str, source: str, table: str) -> None:
+        if self.error is not None:
+            raise self.error
+        return None
+
+    def save(
+        self,
+        warehouse,
+        pipeline: str,
+        source: str,
+        table: str,
+        shape: TableShape,
+        *,
+        treatments: object = None,
+    ) -> None:
         self.shapes[(pipeline, source, table)] = shape
 
 
@@ -1078,7 +1095,23 @@ async def test_validate_passes_a_valid_project_without_connecting(project, seams
         "problems": [],
         "skipped": [],
         "schedules": ["shop_sync: no schedule"],
+        "warnings": [],
     }
+    assert_nothing_touched(seams, locks)
+
+
+async def test_validate_returns_likely_pii_warnings_and_stays_valid(project, seams, locks):
+    (project / "pipelines" / "shop_sync.yaml").write_text(PIPELINE_WITH_UNMARKED_EMAIL)
+
+    result = await validate_tool(project)
+
+    reply = result.structuredContent
+    assert reply["valid"] is True
+    assert reply["problems"] == []
+    assert reply["warnings"] == [
+        "pipelines/shop_sync.yaml: Step sync_shop, table customers: email looks like personal "
+        "data and has no pii: setting (drop, hash or keep)"
+    ]
     assert_nothing_touched(seams, locks)
 
 
@@ -1152,6 +1185,19 @@ steps:
       - name: customers
         mode: full_refresh
         primary_key: id
+"""
+
+PIPELINE_WITH_UNMARKED_EMAIL = """
+name: shop_sync
+steps:
+  - name: sync_shop
+    source: shop
+    tables:
+      - name: customers
+        mode: full_refresh
+        primary_key: id
+        checks:
+          - {type: not_null, column: email}
 """
 
 ROW_VALUE = "ROWVALUE-zz9"
@@ -1956,6 +2002,45 @@ async def test_project_view_without_an_alert_webhook_shows_none(project):
     assert list(dev["secret_references"]) == list(DEV_REFERENCES)
 
 
+PII_SALT_SETTINGS = "pii_salt_env: ADOPS_MCP_PII_SALT\n" + SETTINGS
+PII_SALT = "s3cr3t-pii-salt-value"
+
+
+@pytest.mark.parametrize(
+    ("env", "shown"),
+    [
+        ({"ADOPS_MCP_PII_SALT": PII_SALT}, "set"),
+        ({"ADOPS_MCP_PII_SALT": ""}, "missing"),
+        ({}, "missing"),
+    ],
+)
+def test_project_view_shows_only_whether_the_pii_salt_is_set(env, shown):
+    settings = load_project_settings(PII_SALT_SETTINGS)
+
+    reply = mcp_server.project_view_reply(settings, [], [], env)
+
+    assert reply["pii_salt"] == {"ADOPS_MCP_PII_SALT": shown}
+    assert PII_SALT not in json.dumps(reply)
+
+
+def test_project_view_without_a_pii_salt_shows_none():
+    reply = mcp_server.project_view_reply(load_project_settings(SETTINGS), [], [], {})
+
+    assert reply["pii_salt"] == {}
+
+
+async def test_project_view_tool_never_shows_the_pii_salt(project, monkeypatch):
+    (project / "adops.yaml").write_text(PII_SALT_SETTINGS)
+    monkeypatch.delenv("ADOPS_MCP_PII_SALT", raising=False)
+    with (project / ".env").open("a") as env:
+        env.write(f"ADOPS_MCP_PII_SALT={PII_SALT}\n")
+
+    result = await project_view_tool(project)
+
+    assert result.structuredContent["pii_salt"] == {"ADOPS_MCP_PII_SALT": "set"}
+    assert PII_SALT not in json.dumps(result.structuredContent)
+
+
 async def test_project_view_without_a_pipelines_folder_lists_only_environments(
     view_project, seams, locks
 ):
@@ -2032,7 +2117,7 @@ def test_project_view_reply_builds_from_explicit_fields_only():
 
     reply = mcp_server.project_view_reply(settings, [], ["p: problem"], {})
 
-    assert set(reply) == {"pipelines", "environments", "alert_webhook", "problems"}
+    assert set(reply) == {"pipelines", "environments", "alert_webhook", "pii_salt", "problems"}
     assert set(reply["environments"][0]) == {
         "name",
         "warehouse_type",
@@ -2337,6 +2422,24 @@ def test_project_secret_values_without_an_alert_webhook(tmp_path, monkeypatch):
 
     assert set(mcp_server.project_secret_values(tmp_path)) == set(secrets.values())
     assert "ADOPS_MCP_ALERT_WEBHOOK" not in secrets
+
+
+def test_project_secret_values_include_the_pii_salt(tmp_path, monkeypatch):
+    secrets = write_project(tmp_path, PII_SALT_SETTINGS)
+    for name in [*secrets, "ADOPS_MCP_PII_SALT"]:
+        monkeypatch.delenv(name, raising=False)
+    with (tmp_path / ".env").open("a") as env:
+        env.write(f"ADOPS_MCP_PII_SALT={PII_SALT}\n")
+
+    assert set(mcp_server.project_secret_values(tmp_path)) == {*secrets.values(), PII_SALT}
+
+
+def test_project_secret_values_skip_an_unset_pii_salt(tmp_path, monkeypatch):
+    secrets = write_project(tmp_path, PII_SALT_SETTINGS)
+    for name in [*secrets, "ADOPS_MCP_PII_SALT"]:
+        monkeypatch.delenv(name, raising=False)
+
+    assert set(mcp_server.project_secret_values(tmp_path)) == set(secrets.values())
 
 
 HEARTBEAT_URL = "https://hooks.example/ping/SENTINEL_HEARTBEAT_TOKEN"

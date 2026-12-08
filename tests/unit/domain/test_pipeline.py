@@ -246,6 +246,7 @@ def test_listing_volume_anomaly_changes_no_sync_step_fingerprint():
         "rename",
         "max_depth",
         "child_keys",
+        "pii",
     }
     assert step_fingerprint(canonical_step_json(step), {}) == (
         "3ce9727214fefb8b90922223d5b63da547caf5a864cb9a7a700a665876e40ff6"

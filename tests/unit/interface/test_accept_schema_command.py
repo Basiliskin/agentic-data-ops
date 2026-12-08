@@ -1,5 +1,5 @@
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -17,6 +17,7 @@ from adops.application.ports import (
     WarehouseUnreachable,
 )
 from adops.domain.checks import SourceFacts
+from adops.domain.pii import PiiTreatment
 from adops.domain.schema_snapshot import TableShape
 from adops.infrastructure import environment_warehouse
 from adops.infrastructure.adops_store import WarehouseSnapshotStore
@@ -70,6 +71,7 @@ class InMemorySnapshotStore:
     shapes: dict[tuple[str, str, str], TableShape] = field(default_factory=dict)
     warehouses: list[ResolvedConnection] = field(default_factory=list)
     saved_record_ids: list[str] = field(default_factory=list)
+    treatments: dict[tuple[str, str, str], Mapping[str, PiiTreatment]] = field(default_factory=dict)
 
     def load(
         self, warehouse: ResolvedConnection, pipeline: str, source: str, table: str
@@ -78,6 +80,11 @@ class InMemorySnapshotStore:
 
     def applied_record_ids(self, warehouse: ResolvedConnection) -> frozenset[str]:
         return frozenset()
+
+    def load_treatments(
+        self, warehouse: ResolvedConnection, pipeline: str, source: str, table: str
+    ) -> Mapping[str, PiiTreatment] | None:
+        return self.treatments.get((pipeline, source, table))
 
     def save(
         self,
@@ -88,10 +95,12 @@ class InMemorySnapshotStore:
         shape: TableShape,
         *,
         applied_record_ids: Sequence[str] = (),
+        treatments: Mapping[str, PiiTreatment] | None = None,
     ) -> None:
         self.warehouses.append(warehouse)
         self.saved_record_ids.extend(applied_record_ids)
         self.shapes[(pipeline, source, table)] = shape
+        self.treatments[(pipeline, source, table)] = dict(treatments or {})
 
 
 @dataclass(frozen=True)
@@ -573,7 +582,7 @@ def test_accept_schema_in_stage_releases_an_existing_lock_after_reading(stage_du
 
 
 @pytest.mark.usefixtures("real_warehouse")
-@pytest.mark.parametrize(("args", "lock_calls"), [((), 0), (("--env", "stage"), 1)])
+@pytest.mark.parametrize(("args", "lock_calls"), [((), 0), (("--env", "stage"), 2)])
 def test_only_a_non_dev_accept_schema_tries_the_warehouse_lock(
     project, monkeypatch, args, lock_calls
 ):
@@ -631,9 +640,11 @@ BRANCH = "br_feat"
 class MarkingSnapshotStore(InMemorySnapshotStore):
     locks: object = None
 
-    def save(self, warehouse, pipeline, source, table, shape, *, applied_record_ids=()):
+    def save(
+        self, warehouse, pipeline, source, table, shape, *, applied_record_ids=(), treatments=None
+    ):
         self.locks.mark("save")
-        super().save(warehouse, pipeline, source, table, shape)
+        super().save(warehouse, pipeline, source, table, shape, treatments=treatments)
 
 
 @dataclass
@@ -758,3 +769,65 @@ def test_env_with_branch_is_refused_with_runs_message(project):
     assert _error_text(BRANCH_WITH_ENV) in _error_text(result.output)
     assert _error_text(BRANCH_WITH_ENV) in _error_text(run.output)
     assert record_files(project) == []
+
+
+def test_success_names_each_table_reloaded_for_a_pii_change(project, sync, store):
+    hashed = PIPELINE.replace("cursor: updated_at}", "cursor: updated_at, pii: {amount: hash}}")
+    (project / "pipelines" / "shop_sync.yaml").write_text(hashed)
+    store.shapes[KEY] = TableShape(ORDERS)
+    sync.reload_notes = ("Dropped an unfinished load: test",)
+
+    result = invoke(project)
+
+    assert result.exit_code == 0, result.output
+    assert sync.reloaded == [("sync_shop", ("orders",))]
+    assert result.output.splitlines() == [
+        "Accepted the current shape of orders (3 columns, Step sync_shop) "
+        "for Pipeline shop_sync in Environment dev.",
+        "orders: reloaded from the Source because a pii change was accepted",
+        "Dropped an unfinished load: test",
+        f"Wrote accepted-change record {RECORD_PATH} (amount retyped (numeric(10, 2) -> text)). "
+        "Commit it so stage and prod accept the change on their next run.",
+    ]
+
+
+HASHED_NOTE_PIPELINE = PIPELINE.replace(
+    "      - {name: orders, mode: incremental, primary_key: id, cursor: updated_at}\n",
+    "      - {name: orders, mode: incremental, primary_key: id, cursor: updated_at,\n"
+    "         pii: {note: hash}}\n",
+)
+WITH_NOTE = {**ORDERS, "note": "text"}
+
+
+def test_a_branch_accept_lists_a_table_reloaded_for_a_newly_hashed_text_column(project, branch):
+    (project / "pipelines" / "shop_sync.yaml").write_text(HASHED_NOTE_PIPELINE)
+    branch.sync.source_facts["orders"] = facts_with_types(WITH_NOTE)
+    branch.store.shapes[KEY] = TableShape(WITH_NOTE)
+    branch.store.treatments[KEY] = {}
+
+    result = invoke(project, "--branch", "feat")
+
+    assert result.exit_code == 0, result.output
+    assert branch.sync.reloaded == [("sync_shop", ("orders",))]
+    assert result.output.splitlines()[1:] == [
+        "orders: reloaded from the Source because a pii change was accepted"
+    ]
+    assert branch.store.treatments[KEY] == {"note": PiiTreatment.HASH}
+
+
+@pytest.mark.usefixtures("real_warehouse")
+def test_a_stage_accept_of_a_newly_hashed_text_column_writes_nothing(project, sync):
+    (project / "adops.yaml").write_text(STAGE_DUCKDB_SETTINGS)
+    (project / "pipelines" / "shop_sync.yaml").write_text(HASHED_NOTE_PIPELINE)
+    sync.source_facts["orders"] = facts_with_types(WITH_NOTE)
+    snapshot_store(project, "stage").save(
+        ResolvedDuckDb(str(project / "stage.duckdb")), *KEY, TableShape(WITH_NOTE)
+    )
+    stage_bytes = (project / "stage.duckdb").read_bytes()
+
+    result = invoke(project, "--env", "stage")
+
+    assert result.exit_code == 0, result.output
+    assert sync.reloaded == []
+    assert record_files(project) == []
+    assert (project / "stage.duckdb").read_bytes() == stage_bytes

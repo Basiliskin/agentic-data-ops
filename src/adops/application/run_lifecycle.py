@@ -9,6 +9,7 @@ from adops.application.environment_warehouse import (
     RunWarehouse,
     SyncRewind,
 )
+from adops.application.pii_plan import build_pii_plan
 from adops.application.ports import (
     Clock,
     DeployStateStore,
@@ -307,16 +308,19 @@ def run_on_branch(
     if sees_own_environment_only(opener):
         env = own_environment_env(settings, STAGE, env)
     warehouse = context.open_warehouse(settings, STAGE, branch, opener, env)
+    steps = load_pipeline(pipeline_text).steps
 
     def run(opened: RunWarehouse) -> RunResult:
         fingerprinting = opened.fingerprinting
         plan = plan_branch_run(pipeline_text, opened.environment, fingerprinting)
+        running = () if plan.first_changed is None else steps[plan.first_changed :]
+        pii = build_pii_plan(running, STAGE, True, settings.pii_salt_env, env)
         return run_pipeline(
             pipeline_text,
             settings_text,
             opened.environment,
             env,
-            opened.sync(pipeline),
+            opened.sync(pipeline, pii=pii),
             opened.snapshots,
             context.clock,
             context.orchestrator,
@@ -380,12 +384,15 @@ def run_in_environment(
                 fingerprinting,
                 records,
             )
+        pii = build_pii_plan(
+            load_pipeline(pipeline_text).steps, environment, False, settings.pii_salt_env, env
+        )
         return run_pipeline(
             pipeline_text,
             settings_text,
             environment,
             env,
-            opened.sync(pipeline, rewind),
+            opened.sync(pipeline, rewind, pii=pii),
             opened.snapshots,
             context.clock,
             context.orchestrator,

@@ -288,6 +288,41 @@ _Avoid_: shrink, data loss (that is the `no_row_loss` Check)
 The load of the one table an `adops backfill` rewound. It skips the Volume Anomaly Check, and its Load Record is marked `is_backfill`, so it never enters the Load Baseline. Every other table in the same backfill run is checked and counted as usual. A document collection can be backfilled only when its cursor holds dates or ObjectIds (an ObjectId is matched by its creation time) and it has been synced Incrementally at least once.
 _Avoid_: backfill run (the whole run is not exempt), reload
 
+### Personal data
+
+**PII Setting**:
+A Sync table's `pii:` entry for one column, `drop`, `hash` or `keep`, applied to each row before it is loaded (ADR-0022). A Child-table column is named `<child_table>.<column>`. Refused on the primary key, the Incremental cursor, a MongoDB `_id`, a type-pinned column and a rename target.
+_Avoid_: masking rule, PII policy
+
+**PII Salt**:
+The one secret every Hashed Column is keyed with, named by `pii_salt_env` in `adops.yaml` and the same in every Environment, so hashed values still join. A run that hashes without it stops before any row is written.
+_Avoid_: pepper, hash key
+
+**Hashed Column**:
+A column loaded as the HMAC-SHA256 of each value's text form under the PII Salt: 64 hex characters in a `text` column, NULL kept as NULL. One-way: the raw value cannot be read back.
+_Avoid_: masked column, encrypted column, tokenized column
+
+**Dropped Column**:
+A column with `pii: drop`: it is never read into a load, so it never exists in the Warehouse.
+Not to be confused with a Breaking Change's `<column> dropped`, which a Dropped Column added to a loaded table causes.
+_Avoid_: excluded column, hidden column
+
+**Hashing Environment**:
+An Environment where a `keep` column is hashed: dev, every Branch Environment, and any Environment not named stage or prod. Only stage and prod load `keep` raw.
+_Avoid_: non-prod, safe environment
+
+**Likely-PII Name**:
+A column name with a whole word that usually means personal data, such as `email`, `phone`, `address`, `birth`, `ip` or `first_name`. `adops validate` and each Sync run warn about one with no PII Setting; the warning never fails anything, and no value is read.
+_Avoid_: PII detection, PII scan
+
+**Branch Re-sync**:
+The rule that a Branch Environment that runs at all starts no later than the first Sync Step with a `keep` column, loading it hashed itself instead of deferring to stage's raw table.
+_Avoid_: forced rebuild, keep re-sync
+
+**PII Reload**:
+Dropping a loaded table, its Child tables, dlt stored schema and saved cursor, then loading it again from the Source, so no old row keeps a raw value. It happens when a Breaking Change that a PII Setting caused is accepted, and, with no record, when a column's treatment tightens (raw to hashed, or to dropped) on an unchanged type. Loosening never reloads. Rows only the Warehouse still held are lost.
+_Avoid_: re-hash, scrub, backfill (a backfill rewinds one cursor and keeps the table)
+
 ### Repo tooling
 
 **Identifier Guard**:

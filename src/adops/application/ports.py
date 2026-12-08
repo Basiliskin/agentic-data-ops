@@ -10,6 +10,7 @@ from adops.domain.checks import CheckResult, LoadFacts, SourceFacts
 from adops.domain.deploy_rerun import DeployState
 from adops.domain.document_shape import ChildLoadFacts
 from adops.domain.freshness import AlertedState
+from adops.domain.pii import PiiTreatment
 from adops.domain.pipeline import SyncStep, SyncTable
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.reverse_sync_diff import Diff, PreviewSample, Row
@@ -152,6 +153,15 @@ class Sync(Protocol):
         """Let loaded columns that the Source no longer has hold NULL in the Warehouse."""
         ...
 
+    def drop_tables_for_reload(
+        self, step: SyncStep, tables: Collection[str], warehouse: ResolvedWarehouse
+    ) -> tuple[str, ...]:
+        """Drop the tables, their Child tables and saved cursors so the next sync reloads them.
+
+        Returns notes on any unfinished load it threw away; repeating it changes nothing.
+        """
+        ...
+
 
 @dataclass(frozen=True)
 class TransformResult:
@@ -212,6 +222,12 @@ class SchemaSnapshotStore(Protocol):
 
     def applied_record_ids(self, warehouse: ResolvedWarehouse) -> frozenset[str]: ...
 
+    def load_treatments(
+        self, warehouse: ResolvedWarehouse, pipeline: str, source: str, table: str
+    ) -> Mapping[str, PiiTreatment] | None:
+        """The pii treatments saved with the table's snapshot; None when none were saved."""
+        ...
+
     def save(
         self,
         warehouse: ResolvedWarehouse,
@@ -221,8 +237,9 @@ class SchemaSnapshotStore(Protocol):
         shape: TableShape,
         *,
         applied_record_ids: Sequence[str] = (),
+        treatments: Mapping[str, PiiTreatment] | None = None,
     ) -> None:
-        """Store the shape and the record ids atomically: both are saved, or neither is."""
+        """Store the shape, its treatments and the record ids atomically, or none of them."""
         ...
 
 

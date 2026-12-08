@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 
 from adops.application.environment_warehouse import Opener, SyncRewind
+from adops.application.pii_plan import PiiPlan
 from adops.application.ports import (
     AlertedStateStore,
     DeployStateStore,
@@ -44,6 +45,7 @@ from adops.domain.branch_environment import (
 )
 from adops.domain.environment import Environment, ProjectSettings
 from adops.domain.freshness import AlertedState
+from adops.domain.pii import PiiTreatment
 from adops.domain.pipeline import Pipeline, Step
 from adops.domain.pipeline_dependency import synced_tables
 from adops.domain.reverse_sync import ReverseSyncStep
@@ -89,7 +91,9 @@ class _StepPieces:
     branch: bool
     opener: Opener
 
-    def sync(self, pipeline_file: str, rewind: SyncRewind | None = None) -> Sync:
+    def sync(
+        self, pipeline_file: str, rewind: SyncRewind | None = None, pii: PiiPlan | None = None
+    ) -> Sync:
         return DltSync(
             self.project,
             pipeline_file,
@@ -97,6 +101,7 @@ class _StepPieces:
             warehouse_kind=self.kind,
             layout=self.layout,
             rewind=None if rewind is None else CursorRewind(rewind.table, rewind.start),
+            pii=pii,
         )
 
     def transform(
@@ -176,8 +181,10 @@ class RunHandle:
     def fingerprints(self) -> StepFingerprintStore:
         return self.fingerprinting.store
 
-    def sync(self, pipeline_file: str, rewind: SyncRewind | None = None) -> Sync:
-        return self._pieces.sync(pipeline_file, rewind)
+    def sync(
+        self, pipeline_file: str, rewind: SyncRewind | None = None, *, pii: PiiPlan | None = None
+    ) -> Sync:
+        return self._pieces.sync(pipeline_file, rewind, pii)
 
     def transform(self, first_changed: int | None = None) -> Transform:
         return self._pieces.transform(self._steps, first_changed, self._lock_timeout)
@@ -476,6 +483,12 @@ class _TryLockSnapshots:
         with self.try_lock():
             return self.store.applied_record_ids(warehouse)
 
+    def load_treatments(
+        self, warehouse: ResolvedWarehouse, pipeline: str, source: str, table: str
+    ) -> Mapping[str, PiiTreatment] | None:
+        with self.try_lock():
+            return self.store.load_treatments(warehouse, pipeline, source, table)
+
     def save(
         self,
         warehouse: ResolvedWarehouse,
@@ -485,9 +498,16 @@ class _TryLockSnapshots:
         shape: TableShape,
         *,
         applied_record_ids: Sequence[str] = (),
+        treatments: Mapping[str, PiiTreatment] | None = None,
     ) -> None:
         self.store.save(
-            warehouse, pipeline, source, table, shape, applied_record_ids=applied_record_ids
+            warehouse,
+            pipeline,
+            source,
+            table,
+            shape,
+            applied_record_ids=applied_record_ids,
+            treatments=treatments,
         )
 
 

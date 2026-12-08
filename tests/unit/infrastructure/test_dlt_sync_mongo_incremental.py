@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -10,6 +12,7 @@ import pytest
 from bson import ObjectId
 from mongo_fakes import FakeCollection, FakeMongo
 
+from adops.application.pii_plan import PiiPlan
 from adops.application.ports import (
     ResolvedConnection,
     ResolvedDuckDb,
@@ -19,6 +22,7 @@ from adops.application.ports import (
 from adops.application.run_pipeline import PlannedStep, SyncFailedError, run_step
 from adops.domain.checks import CheckName, CheckStatus
 from adops.domain.environment import DuckDbConnection
+from adops.domain.pii import PiiTreatment
 from adops.domain.pipeline import SyncStep
 from adops.domain.warehouse_identity import warehouse_identity
 from adops.infrastructure.adops_store import WarehouseSnapshotStore
@@ -71,7 +75,7 @@ class MongoShop:
     rows: Callable[[str], list[tuple]]
     mongo: FakeMongo
 
-    def adapter(self, rewind: CursorRewind | None = None) -> DltSync:
+    def adapter(self, rewind: CursorRewind | None = None, pii: PiiPlan | None = None) -> DltSync:
         return DltSync(
             self.project,
             "shop",
@@ -79,6 +83,7 @@ class MongoShop:
             warehouse_kind=self.kind,
             rewind=rewind,
             documents=MongoFeed(self.mongo.factory),
+            pii=pii,
         )
 
     def seed(self, *documents: dict[str, Any]) -> FakeCollection:
@@ -471,9 +476,7 @@ def test_an_objectid_cursor_backfill_reads_from_the_first_id_of_the_start(duckdb
 
     assert reads(orders) == [{"_id": {"$gte": ObjectId.from_datetime(at(2))}}]
     assert result.rows_loaded == {"orders": 2}
-    assert duckdb_shop.rows("SELECT count(*), count(DISTINCT _id) FROM raw_shop.orders") == [
-        (3, 3)
-    ]
+    assert duckdb_shop.rows("SELECT count(*), count(DISTINCT _id) FROM raw_shop.orders") == [(3, 3)]
     assert duckdb_shop.saved_cursor(by_id) == str(third)
 
 
@@ -546,3 +549,32 @@ def test_a_backfill_stopped_by_a_failed_preflight_check_leaves_the_cursor_where_
     assert CheckName.CURSOR_FIELD_PRESENT in failed
     assert shop.saved_cursor() == at(3)
     assert shop.rows("SELECT count(*) FROM raw_shop.orders") == [(2,)]
+
+
+def test_hashing_a_string_field_already_loaded_raw_reloads_from_the_first_document(shop):
+    collection = shop.seed(
+        {**order("A", 1, "a1"), "email": "a@x"}, {**order("B", 2, "b1"), "email": "b@x"}
+    )
+    hashed = step({**INCREMENTAL, "pii": {"email": "hash"}})
+    salt = "pepper-for-tests"
+    plan = PiiPlan({("orders", "orders"): {"email": PiiTreatment.HASH}}, salt)
+    shop.run_step()
+    collection.filters.clear()
+
+    tightened = shop.run_step(hashed, shop.adapter(pii=plan))
+    first_reads = reads(collection)
+    third = shop.run_step(hashed, shop.adapter(pii=plan))
+
+    assert tightened.status is StepStatus.PASSED
+    assert "orders: reloaded from the Source because a pii change was accepted" in tightened.notes
+    assert first_reads[-1] is None
+    assert third.status is StepStatus.PASSED
+    assert not any("reloaded" in note for note in third.notes)
+    digest = {
+        value: hmac.new(salt.encode(), value.encode(), hashlib.sha256).hexdigest()
+        for value in ("a@x", "b@x")
+    }
+    assert shop.rows("SELECT _id, email FROM raw_shop.orders ORDER BY _id") == [
+        ("A", digest["a@x"]),
+        ("B", digest["b@x"]),
+    ]

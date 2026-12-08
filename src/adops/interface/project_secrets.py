@@ -7,9 +7,14 @@ from adops.interface import run_command
 
 
 def project_secret_values(project: Path) -> list[str]:
-    """The values of adops.yaml's set Secret References and of the Heartbeat URL, for redaction."""
+    """The values of adops.yaml's set Secret References, the PII salt's among them, and of the
+    Heartbeat URL, for redaction."""
     settings = load_project_settings(run_command.read_settings(project))
-    references = [settings.alert_webhook_env] if settings.alert_webhook_env else []
+    references = [
+        reference
+        for reference in (settings.alert_webhook_env, settings.pii_salt_env)
+        if reference is not None
+    ]
     for environment in settings.environments.values():
         references += secret_references(
             environment.warehouse,

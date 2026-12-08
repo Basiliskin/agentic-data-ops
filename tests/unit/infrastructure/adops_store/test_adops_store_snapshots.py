@@ -15,6 +15,7 @@ from adops.application.ports import (
     WarehouseUnreachable,
 )
 from adops.domain.branch_environment import SchemaLayout
+from adops.domain.pii import PiiTreatment
 from adops.domain.schema_snapshot import TableShape
 from adops.infrastructure.adops_store import (
     ReadOnlySnapshotStoreError,
@@ -345,6 +346,7 @@ class Engine:
     project: Path
     connection: ResolvedWarehouse
     rows: Callable[[str], list[tuple]]
+    execute: Callable[..., None]
 
     def store(self, layout: SchemaLayout = STAGE) -> WarehouseSnapshotStore:
         environment = "stage" if layout == STAGE else "br_x"
@@ -356,9 +358,17 @@ class Engine:
 @pytest.fixture(params=["duckdb", "postgres"])
 def engine(request, warehouse) -> Engine:
     if request.param == "duckdb":
-        return Engine("duckdb", warehouse.project, warehouse.connection, warehouse.rows)
+
+        def execute(*statements: str) -> None:
+            with duckdb.connect(str(warehouse.path)) as db:
+                for statement in statements:
+                    db.execute(statement)
+
+        return Engine("duckdb", warehouse.project, warehouse.connection, warehouse.rows, execute)
     postgres = request.getfixturevalue("postgres_warehouse")
-    return Engine("postgres", warehouse.project, postgres.connection, postgres.rows)
+    return Engine(
+        "postgres", warehouse.project, postgres.connection, postgres.rows, postgres.execute
+    )
 
 
 def test_applied_record_ids_on_a_fresh_warehouse_are_empty(engine):
@@ -593,3 +603,81 @@ def test_read_only_load_keeps_the_duckdb_file_open_read_only(warehouse, monkeypa
         == ORDERS
     )
     assert opened and all(opened)
+
+
+TREATMENTS = {"email": PiiTreatment.HASH, "phone": PiiTreatment.DROP}
+PII_JSON_COLUMN = (
+    "SELECT count(*) FROM information_schema.columns "
+    "WHERE table_name = '_adops_schema_snapshots' AND column_name = 'pii_json'"
+)
+OLD_SNAPSHOT_TABLE = (
+    "CREATE SCHEMA IF NOT EXISTS adops",
+    "CREATE TABLE adops._adops_schema_snapshots (pipeline TEXT NOT NULL, source TEXT NOT NULL, "
+    "table_name TEXT NOT NULL, shape_json TEXT NOT NULL, "
+    "recorded_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+    "INSERT INTO adops._adops_schema_snapshots (pipeline, source, table_name, shape_json) "
+    """VALUES ('shop', 'shop', 'orders', '{"amount": "numeric(10, 2)", "id": "integer"}')""",
+)
+
+
+def test_saved_treatments_are_read_back_beside_the_shape(engine):
+    store = engine.store()
+
+    store.save(engine.connection, "shop", "shop", "orders", ORDERS, treatments=TREATMENTS)
+
+    assert store.load_treatments(engine.connection, "shop", "shop", "orders") == TREATMENTS
+    assert store.load(engine.connection, "shop", "shop", "orders") == ORDERS
+    assert (
+        reader(engine.project, engine.kind).load_treatments(
+            engine.connection, "shop", "shop", "orders"
+        )
+        == TREATMENTS
+    )
+
+
+def test_a_save_without_treatments_reads_back_as_none_treated(engine):
+    store = engine.store()
+
+    store.save(engine.connection, "shop", "shop", "orders", ORDERS)
+
+    assert store.load_treatments(engine.connection, "shop", "shop", "orders") == {}
+    assert engine.rows(
+        "SELECT shape_json FROM adops._adops_schema_snapshots WHERE table_name = 'orders'"
+    ) == [('{"amount": "numeric(10, 2)", "id": "integer"}',)]
+
+
+def test_a_table_never_saved_has_no_treatments(engine):
+    assert engine.store().load_treatments(engine.connection, "shop", "shop", "orders") is None
+    assert (
+        reader(engine.project, engine.kind).load_treatments(
+            engine.connection, "shop", "shop", "refunds"
+        )
+        is None
+    )
+
+
+def test_a_table_an_older_adops_created_gains_pii_json_and_its_rows_read_as_none(engine):
+    engine.execute(*OLD_SNAPSHOT_TABLE)
+    store = engine.store()
+
+    assert store.load_treatments(engine.connection, "shop", "shop", "orders") is None
+    assert store.load(engine.connection, "shop", "shop", "orders") == ORDERS
+    assert engine.rows(PII_JSON_COLUMN) == [(1,)]
+    store.save(engine.connection, "shop", "shop", "refunds", ORDERS, treatments=TREATMENTS)
+    assert store.load_treatments(engine.connection, "shop", "shop", "refunds") == TREATMENTS
+
+
+def test_a_read_only_store_reads_an_older_table_without_altering_it(engine):
+    engine.execute(*OLD_SNAPSHOT_TABLE)
+    store = reader(engine.project, engine.kind)
+
+    assert store.load_treatments(engine.connection, "shop", "shop", "orders") is None
+    assert store.load(engine.connection, "shop", "shop", "orders") == ORDERS
+    assert engine.rows(PII_JSON_COLUMN) == [(0,)]
+
+
+def test_a_read_only_store_of_a_missing_duckdb_file_has_no_treatments(warehouse):
+    store = reader(warehouse.project, "duckdb")
+
+    assert store.load_treatments(warehouse.connection, "shop", "shop", "orders") is None
+    assert not warehouse.path.exists()

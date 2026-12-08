@@ -1,8 +1,14 @@
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from adops.application.document_step import SnapshotScope, load_one_table, owning_table
+from adops.application.pii_cleanup import (
+    in_step_order,
+    snapshot_treatments,
+    tables_to_reload,
+    tables_to_reload_for_tightening,
+)
 from adops.application.ports import (
     ResolvedMongo,
     ResolvedWarehouse,
@@ -21,6 +27,13 @@ from adops.domain.checks import SourceFacts
 from adops.domain.environment import MongoDbConnection
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import ensure_sources_defined, load_pipeline, load_project_settings
+from adops.domain.pii import (
+    EnvironmentKind,
+    PiiTreatment,
+    environment_kind,
+    loaded_shape,
+    table_treatments,
+)
 from adops.domain.pipeline import Pipeline, SyncStep
 from adops.domain.run_log import TIMESTAMP_FORMAT, is_plain_name
 from adops.domain.schema_snapshot import BreakingChange, TableShape, find_breaking_changes
@@ -35,6 +48,8 @@ class AcceptedSchema:
     shape: TableShape
     nullable_columns: tuple[str, ...] = ()
     changes: tuple[BreakingChange, ...] = ()
+    reloaded_tables: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -48,7 +63,10 @@ class FoundSchemaChanges:
     warehouse: ResolvedWarehouse
     had_previous_snapshot: bool
     changes: tuple[BreakingChange, ...]
+    environment_kind: EnvironmentKind
     relaxes_dropped: bool = True
+    treatments: Mapping[str, PiiTreatment] = field(default_factory=dict)
+    tightened_tables: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -79,10 +97,11 @@ def find_schema_changes(
     snapshot_store: SchemaSnapshotStore,
     environment_name: str | None = None,
 ) -> FoundSchemaChanges:
-    """Compare a table's current Source shape with its snapshot, changing nothing.
+    """Compare the shape a table now loads with, after pii:, with its snapshot; change nothing.
 
     Sources and secrets come from the settings Environment; the result is reported under
-    environment_name, so a Branch can use stage's settings under its own name.
+    environment_name, so a Branch can use stage's settings under its own name, and pii: is
+    applied as it is in that Branch.
     """
     pipeline = load_pipeline(pipeline_text)
     settings = load_project_settings(settings_text)
@@ -106,13 +125,21 @@ def find_schema_changes(
     if not facts.table_exists:
         raise _not_in_source(step, table)
 
+    kind = environment_kind(
+        environment_name or settings_environment_name, environment_name is not None
+    )
     if isinstance(source, ResolvedMongo):
         scope = SnapshotScope(snapshot_store, warehouse, pipeline.name, step.source)
-        shape, previous, changes = _document_table_changes(scope, step, facts, table)
+        shape, previous, changes = _document_table_changes(scope, step, facts, table, kind)
     else:
-        shape = TableShape(facts.column_types)
+        shape = loaded_shape(TableShape(facts.column_types), table_treatments(owner, kind))
         previous = snapshot_store.load(warehouse, pipeline.name, step.source, table)
         changes = () if previous is None else find_breaking_changes(previous, shape)
+    recorded = (
+        {}
+        if previous is None
+        else {table: snapshot_store.load_treatments(warehouse, pipeline.name, step.source, table)}
+    )
     return FoundSchemaChanges(
         pipeline.name,
         environment_name or settings_environment_name,
@@ -123,18 +150,21 @@ def find_schema_changes(
         warehouse,
         previous is not None,
         changes,
+        kind,
         relaxes_dropped=not isinstance(source, ResolvedMongo),
+        treatments=snapshot_treatments(step, table, kind),
+        tightened_tables=tables_to_reload_for_tightening(step, recorded, {table: changes}, kind),
     )
 
 
 def _document_table_changes(
-    scope: SnapshotScope, step: SyncStep, facts: SourceFacts, table: str
+    scope: SnapshotScope, step: SyncStep, facts: SourceFacts, table: str, kind: EnvironmentKind
 ) -> tuple[TableShape, TableShape | None, tuple[BreakingChange, ...]]:
     """The shape to accept for a main or Child table, judged by the document rules."""
     [owner] = step.tables
     if facts.document is None:
         raise StepError(f"Step {step.name}: no document facts reported for {owner.name}")
-    document = load_one_table(scope, owner, facts.document, table)
+    document = load_one_table(scope, owner, facts.document, table, kind)
     previous = document.previous.get(table)
     if previous is None and table not in facts.document.tables:
         raise _not_in_source(step, table)
@@ -151,9 +181,11 @@ def _not_in_source(step: SyncStep, table: str) -> StepError:
 def apply_schema_acceptance(
     found: FoundSchemaChanges, sync: Sync, snapshot_store: SchemaSnapshotStore
 ) -> AcceptedSchema:
-    """Relax dropped columns' NOT NULL and save the found shape as the new snapshot.
+    """Relax dropped columns' NOT NULL, reload pii-changed tables, then save the new snapshot.
 
-    Document tables skip the relaxing: their columns are never loaded NOT NULL.
+    Document tables skip the relaxing: their columns are never loaded NOT NULL. The reload
+    comes before the save, so a failed reload leaves the change, or the tightened pii
+    treatment, to be found again.
     """
     dropped = (
         relax_dropped_columns(
@@ -162,7 +194,20 @@ def apply_schema_acceptance(
         if found.relaxes_dropped
         else ()
     )
-    snapshot_store.save(found.warehouse, found.pipeline, found.source, found.table, found.shape)
+    reloaded = in_step_order(
+        found.step,
+        tables_to_reload(found.step, {found.table: found.changes}, found.environment_kind),
+        found.tightened_tables,
+    )
+    notes = sync.drop_tables_for_reload(found.step, reloaded, found.warehouse) if reloaded else ()
+    snapshot_store.save(
+        found.warehouse,
+        found.pipeline,
+        found.source,
+        found.table,
+        found.shape,
+        treatments=found.treatments,
+    )
     return AcceptedSchema(
         found.pipeline,
         found.environment,
@@ -171,6 +216,8 @@ def apply_schema_acceptance(
         found.shape,
         dropped,
         found.changes,
+        reloaded,
+        notes,
     )
 
 

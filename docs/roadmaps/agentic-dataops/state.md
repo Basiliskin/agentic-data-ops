@@ -80,3 +80,6 @@
 - 2026-12-06 | horizon 38 | completed — 6/6 phases (Incremental Mongo Syncs: cursor_field_present, $gte read + merge on _id, Mongo backfill, connector cases, docs); 0 amendments, 0 overrides
 - 2026-12-07 | horizon 39 | planned | 3 phases (set_schedule retry + error output, 0.9.0 bump + site wording, CI-gated tag + PyPI publish); gate passed (0 blockers, 0 major, 11 minor)
 - 2026-12-07 | horizon 39 | completed | 3 phases; adops 0.9.0 on PyPI from tag v0.9.0 (55ec3ae), ci 47848933460 green, release run 47852762355 (attempt 2 after PyPI upload outage)
+- 2026-12-08 | horizon 40 | planned | 6 phases (pii setting + treatment rules, PII plan + salt + Branch re-sync, drop/hash before load, loaded-shape Breaking Change, likely-PII warnings, connector proof + — see horizon-40 roadmap.md
+- 2026-12-08 | horizon 40 | replanned | revise-phases, 1 phase added (clean-up-columns-after-pii-change, one step by user choice), connector-proof phase replaced (depends on it, tests reload) — pii on loaded columns fails or stays raw
+- 2026-12-08 | horizon 40 | replanned | revise-phases, 1 phase added (reload-tables-when-pii-tightens, 8th by user choice), connector-proof phase replaced (tests and documents it) — pii hash on an already-text column was not detected
