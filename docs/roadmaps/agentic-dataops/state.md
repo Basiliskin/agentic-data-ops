@@ -83,3 +83,4 @@
 - 2026-12-08 | horizon 40 | planned | 6 phases (pii setting + treatment rules, PII plan + salt + Branch re-sync, drop/hash before load, loaded-shape Breaking Change, likely-PII warnings, connector proof + — see horizon-40 roadmap.md
 - 2026-12-08 | horizon 40 | replanned | revise-phases, 1 phase added (clean-up-columns-after-pii-change, one step by user choice), connector-proof phase replaced (depends on it, tests reload) — pii on loaded columns fails or stays raw
 - 2026-12-08 | horizon 40 | replanned | revise-phases, 1 phase added (reload-tables-when-pii-tightens, 8th by user choice), connector-proof phase replaced (tests and documents it) — pii hash on an already-text column was not detected
+- 2026-12-08 | horizon 40 | completed | 8 phases (2 replans, 1 amendment); pii: drop/hash/keep before load, reloads on accepted/tightened pii, ADR-0022; draft PR #5 CI green, not merged, no release
