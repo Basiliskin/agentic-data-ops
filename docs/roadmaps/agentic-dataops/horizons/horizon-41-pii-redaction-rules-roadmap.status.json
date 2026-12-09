@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.json",
   "roadmapTask": "User-defined PII redaction rules (horizon 41): pii_rules library in adops.yaml with token/hash/mask/fixed replacement, optional checksum validator and match/no_match examples checked by adops validate; overridable built-in email/phone/card(Luhn)/ip/iban rules; pii: {column: {redact: [rules]}} applied before load in SQL and Mongo Syncs; any redaction change reloads the table; regex per-value time limit; used rule definitions in the Step Fingerprint. Sampled unmarked-column warning deferred to horizon 42.",
   "createdAt": "2026-12-09T06:37:16Z",
-  "updatedAt": "2026-12-09T13:41:28Z",
+  "updatedAt": "2026-12-09T14:08:43Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -376,16 +376,91 @@
     },
     {
       "phaseId": "redact-connector-proof",
-      "status": "awaiting-verification",
+      "status": "done",
       "attempts": 1,
       "compensationInvoked": false,
       "startedAt": "2026-12-09T13:28:17Z",
       "baseRef": "c00af5783423f823859f8b1475455b2a9b3c3a5a",
       "baseDirty": true,
-      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/next-horizon-brief.md,docs/roadmaps/agentic-dataops/state.md,pyproject.toml,src/adops/application/accept_schema.py,src/adops/application/document_step.py,src/adops/application/pii_cleanup.py,src/adops/application/pii_plan.py,src/adops/application/ports.py,src/adops/application/run_lifecycle.py,src/adops/application/run_pipeline.py,src/adops/domain/branch_environment.py,src/adops/domain/environment.py,src/adops/domain/pii.py,src/adops/domain/pipeline.py,src/adops/infrastructure/adops_store.py,src/adops/infrastructure/dlt_sync.py,src/adops/infrastructure/environment_warehouse.py,src/adops/infrastructure/mongo_feed.py,src/adops/infrastructure/pii_rows.py,src/adops/interface/validate_command.py,tests/.DS_Store,tests/e2e/test_server.py,tests/unit/application/fakes.py,tests/unit/application/test_accept_schema.py,tests/unit/application/test_pii_cleanup.py,tests/unit/application/test_pii_plan.py,tests/unit/application/test_run_lifecycle_branch.py,tests/unit/application/test_run_lifecycle_deploy.py,tests/unit/application/test_run_lifecycle_environment.py,tests/unit/application/test_run_pipeline.py,tests/unit/domain/test_branch_environment.py,tests/unit/domain/test_deploy_rerun.py,tests/unit/domain/test_pii.py,tests/unit/infrastructure/adops_store/test_adops_store_snapshots.py,tests/unit/infrastructure/test_dlt_sync.py,tests/unit/infrastructure/test_mongo_feed.py,tests/unit/infrastructure/test_pii_rows.py,tests/unit/interface/test_mcp_server.py,tests/unit/interface/test_run_command.py,tests/unit/interface/test_validate_command.py,uv.lock,.DS_Store,docs/.DS_Store,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.status.last_good.json,src/adops/domain/redaction.py,src/adops/infrastructure/pii_redact.py,tests/unit/domain/test_redaction.py,tests/unit/infrastructure/test_pii_redact.py,tests/unit/interface/test_validate_pii_rules.py | Changed: tests/connectors/test_pii.py (3 sql_only cases: email+card redact incl. Luhn-invalid kept, rule-pattern edit reloads all 4 rows with no record, runaway (a|aa)+$ fails naming the rule not the value; PEOPLE notes now free text), tests/connectors/test_mongodb_documents.py (3 cases: top-level + Child-table redact, rule edit reloads an Incremental collection, runaway rule on a Child-table column), tests/connectors/conftest.py (ProjectOnDisk.run/write take pii_rules), docs/adr/0023 (new), ADR-0022 loosening + never-scanned lines point at ADR-0023, README redact section + feature bullet, GLOSSARY Redaction Rule/Built-in Rule/Replacement Style/Validator/Rule Time Limit and PII Setting Avoid line. Local: connectors mysql 21 passed 26s, mssql 19 passed 37s, mongodb 27 passed 45s; unit 4580 passed 100% cov; ruff clean; README example validated in a scratch project.",
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/next-horizon-brief.md,docs/roadmaps/agentic-dataops/state.md,pyproject.toml,src/adops/application/accept_schema.py,src/adops/application/document_step.py,src/adops/application/pii_cleanup.py,src/adops/application/pii_plan.py,src/adops/application/ports.py,src/adops/application/run_lifecycle.py,src/adops/application/run_pipeline.py,src/adops/domain/branch_environment.py,src/adops/domain/environment.py,src/adops/domain/pii.py,src/adops/domain/pipeline.py,src/adops/infrastructure/adops_store.py,src/adops/infrastructure/dlt_sync.py,src/adops/infrastructure/environment_warehouse.py,src/adops/infrastructure/mongo_feed.py,src/adops/infrastructure/pii_rows.py,src/adops/interface/validate_command.py,tests/.DS_Store,tests/e2e/test_server.py,tests/unit/application/fakes.py,tests/unit/application/test_accept_schema.py,tests/unit/application/test_pii_cleanup.py,tests/unit/application/test_pii_plan.py,tests/unit/application/test_run_lifecycle_branch.py,tests/unit/application/test_run_lifecycle_deploy.py,tests/unit/application/test_run_lifecycle_environment.py,tests/unit/application/test_run_pipeline.py,tests/unit/domain/test_branch_environment.py,tests/unit/domain/test_deploy_rerun.py,tests/unit/domain/test_pii.py,tests/unit/infrastructure/adops_store/test_adops_store_snapshots.py,tests/unit/infrastructure/test_dlt_sync.py,tests/unit/infrastructure/test_mongo_feed.py,tests/unit/infrastructure/test_pii_rows.py,tests/unit/interface/test_mcp_server.py,tests/unit/interface/test_run_command.py,tests/unit/interface/test_validate_command.py,uv.lock,.DS_Store,docs/.DS_Store,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.status.last_good.json,src/adops/domain/redaction.py,src/adops/infrastructure/pii_redact.py,tests/unit/domain/test_redaction.py,tests/unit/infrastructure/test_pii_redact.py,tests/unit/interface/test_validate_pii_rules.py | Changed: tests/connectors/test_pii.py (3 sql_only cases: email+card redact incl. Luhn-invalid kept, rule-pattern edit reloads all 4 rows with no record, runaway (a|aa)+$ fails naming the rule not the value; PEOPLE notes now free text), tests/connectors/test_mongodb_documents.py (3 cases: top-level + Child-table redact, rule edit reloads an Incremental collection, runaway rule on a Child-table column), tests/connectors/conftest.py (ProjectOnDisk.run/write take pii_rules), docs/adr/0023 (new), ADR-0022 loosening + never-scanned lines point at ADR-0023, README redact section + feature bullet, GLOSSARY Redaction Rule/Built-in Rule/Replacement Style/Validator/Rule Time Limit and PII Setting Avoid line. Local: connectors mysql 21 passed 26s, mssql 19 passed 37s, mongodb 27 passed 45s; unit 4580 passed 100% cov; ruff clean; README example validated in a scratch project. | Commit d47a48f on h41-pii-redaction-rules, draft PR #6, CI 48315162777 green first run (all 7 jobs).",
       "unplannedFiles": [
         "tests/connectors/conftest.py"
-      ]
+      ],
+      "completedAt": "2026-12-09T14:08:43Z",
+      "gateRun": [
+        {
+          "name": "unit+coverage (g1)",
+          "command": "ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov --cov-report=term-missing",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff (g2)",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier guard (g6)",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "connector mysql (g8)",
+          "command": "uv run pytest tests/connectors -k mysql",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "connector mssql (g8)",
+          "command": "uv run pytest tests/connectors -k mssql",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "connector mongodb (g8)",
+          "command": "uv run pytest tests/connectors -k mongodb",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "CI on draft PR #6",
+          "command": "gh run view 48315162777",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "redact-connector-proof",
+        "scores": [
+          {
+            "dimensionId": "real-db-no-raw-match",
+            "score": 10,
+            "pass": true,
+            "evidence": "Exact loaded values plus raw-string scan on MySQL, SQL Server, MariaDB (CI) and a Mongo Child table; Luhn-invalid card kept."
+          },
+          {
+            "dimensionId": "real-db-reload-and-timeout",
+            "score": 10,
+            "pass": true,
+            "evidence": "Reload asserts rows_loaded full count, no record, reload note and every row on the new replacement (SQL + Mongo Incremental); timeout asserts FAILED, rule named, value absent, nothing loaded; connector CI jobs 55s-1m24s."
+          },
+          {
+            "dimensionId": "docs-match-behaviour",
+            "score": 10,
+            "pass": true,
+            "evidence": "ADR-0023 checked against code; ADR-0022 lines point to it; Glossary terms added; README example validates in a scratch project and a broken no_match example is caught."
+          },
+          {
+            "dimensionId": "identifier-guard-clean",
+            "score": 9,
+            "pass": true,
+            "evidence": "Guard exit 0 locally and in CI; no IPv4 literals in docs; pre-commit hook active for d47a48f."
+          }
+        ],
+        "overallPass": true
+      }
     }
   ]
 }

@@ -85,3 +85,4 @@
 - 2026-12-08 | horizon 40 | replanned | revise-phases, 1 phase added (reload-tables-when-pii-tightens, 8th by user choice), connector-proof phase replaced (tests and documents it) — pii hash on an already-text column was not detected
 - 2026-12-08 | horizon 40 | completed | 8 phases (2 replans, 1 amendment); pii: drop/hash/keep before load, reloads on accepted/tightened pii, ADR-0022; draft PR #5 CI green, not merged, no release
 - 2026-12-09 | horizon 41 | planned | 7 phases (rule model, regex engine + time limit, validate checks, redact before load, reload on redaction change, used rules in fingerprint, connector proof + ADR-0023) — see horizon-41 roadmap.md
+- 2026-12-09 | horizon 41 | completed | 7 phases (1 amendment); pii: {redact: [rules]}, pii_rules + Built-in Rules, 0.1 s Rule Time Limit, reload on any redaction change, ADR-0023; draft PR #6 CI green, not merged, no release
