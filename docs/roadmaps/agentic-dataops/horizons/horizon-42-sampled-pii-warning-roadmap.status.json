@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.json",
   "roadmapTask": "Horizon 42: sampled PII warning — warn about Sync columns with no pii: entry whose values match the Built-in Rules, reporting counts only, never failing a run",
   "createdAt": "2026-12-09T17:08:57Z",
-  "updatedAt": "2026-12-09T18:22:41Z",
+  "updatedAt": "2026-12-09T18:49:42Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -285,13 +285,13 @@
     },
     {
       "phaseId": "sample-mongo-sync-rows",
-      "status": "awaiting-verification",
+      "status": "done",
       "attempts": 1,
       "compensationInvoked": false,
       "startedAt": "2026-12-09T18:10:38Z",
       "baseRef": "1d6c9e58fe29d7ec964e7e461004a111c4857ecd",
       "baseDirty": true,
-      "notes": "already dirty at start (phases 1-4 of h42, uncommitted): docs/roadmaps/agentic-dataops/archive/next-horizon-brief-horizon-42.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/ports.py,src/adops/application/run_pipeline.py,src/adops/domain/pii.py,src/adops/infrastructure/dlt_sync.py,src/adops/infrastructure/pii_redact.py,src/adops/interface/mcp_server.py,tests/.DS_Store,tests/connectors/test_pii.py,tests/unit/application/fakes.py,tests/unit/interface/test_mcp_server.py,.DS_Store,docs/.DS_Store,docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.status.last_good.json,src/adops/infrastructure/pii_sample.py,tests/unit/application/test_sampled_pii_notes.py,tests/unit/domain/test_pii_unmarked.py,tests/unit/infrastructure/test_dlt_sync_pii_sample.py,tests/unit/infrastructure/test_pii_sample.py || Changed: src/adops/infrastructure/mongo_feed.py (FedTable.resource takes samples; _row observes untreated leaf values; row_seen per main row and per Child item; pii_key helper), src/adops/infrastructure/dlt_sync.py (document_samples per loaded table in _sync_documents, passed through _load_documents, counts returned in SyncResult.sampled_pii), tests/unit/infrastructure/test_mongo_feed_pii_sample.py (new, 10 tests), tests/connectors/test_mongodb_documents.py (one sync_orders case: orders.memo + orders__items.remark), ADR-0022, ADR-0023, GLOSSARY.md (Sampled PII Warning, Unmarked Column). Amendment 1: Child counts store the plain column (note would print the table twice). Local: unit 4646 passed 100% cov; Mongo connector 28 passed on mongo:8; identifier guard ok. Draft PR not yet opened at this write.",
+      "notes": "already dirty at start (phases 1-4 of h42, uncommitted): docs/roadmaps/agentic-dataops/archive/next-horizon-brief-horizon-42.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/ports.py,src/adops/application/run_pipeline.py,src/adops/domain/pii.py,src/adops/infrastructure/dlt_sync.py,src/adops/infrastructure/pii_redact.py,src/adops/interface/mcp_server.py,tests/.DS_Store,tests/connectors/test_pii.py,tests/unit/application/fakes.py,tests/unit/interface/test_mcp_server.py,.DS_Store,docs/.DS_Store,docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.status.last_good.json,src/adops/infrastructure/pii_sample.py,tests/unit/application/test_sampled_pii_notes.py,tests/unit/domain/test_pii_unmarked.py,tests/unit/infrastructure/test_dlt_sync_pii_sample.py,tests/unit/infrastructure/test_pii_sample.py || Changed: src/adops/infrastructure/mongo_feed.py (FedTable.resource takes samples; _row observes untreated leaf values; row_seen per main row and per Child item; pii_key helper), src/adops/infrastructure/dlt_sync.py (document_samples per loaded table in _sync_documents, passed through _load_documents, counts returned in SyncResult.sampled_pii), tests/unit/infrastructure/test_mongo_feed_pii_sample.py (new, 10 tests), tests/connectors/test_mongodb_documents.py (one sync_orders case: orders.memo + orders__items.remark), ADR-0022, ADR-0023, GLOSSARY.md (Sampled PII Warning, Unmarked Column). Amendment 1: Child counts store the plain column (note would print the table twice). Local: unit 4646 passed 100% cov; Mongo connector 28 passed on mongo:8; identifier guard ok. Draft PR not yet opened at this write. || Amendment 2: PR base is main (h41 merged as #6). Draft PR #7, branch h42-sampled-pii-warning, commit 163b962. || Graded 10/9/9/9/10/9 by fresh helper; grading payload: notes + 2 amendments + 7 files, ~330 diff lines.",
       "amendments": [
         {
           "at": "2026-12-09T18:22:41Z",
@@ -320,9 +320,94 @@
               "Push the h42 branch (based on h41-pii-redaction-rules), open a draft PR, and confirm CI is green (unit, connector-mysql, connector-mssql, connector-mongo, e2e)."
             ]
           }
+        },
+        {
+          "at": "2026-12-09T18:23:29Z",
+          "by": "execute",
+          "reason": "The planned PR base h41-pii-redaction-rules no longer exists: PR #6 was merged into main (a81e2b8, 2026-12-09) and the branch deleted. main is the h41 merge commit with a tree identical to 1d6c9e5, so a draft PR on main shows only horizon 42, which is what the h41 base was for. Same goal.",
+          "grounding": "gh pr view 6: state MERGED; git ls-remote shows no h41 branch; git diff 1d6c9e5 origin/main is empty; gh pr diff 7 lists only the 29 h42 files.",
+          "before": {
+            "changes": [
+              "Push the h42 branch (based on h41-pii-redaction-rules), open a draft PR, and confirm CI is green (unit, connector-mysql, connector-mssql, connector-mongo, e2e)."
+            ]
+          },
+          "after": {
+            "changes": [
+              "Push branch h42-sampled-pii-warning (commit 163b962 on top of 1d6c9e5), open draft PR #7 against main (now the h41 merge), and confirm CI is green (unit, connector-mysql, connector-mssql, connector-mongo, e2e)."
+            ]
+          }
         }
       ],
-      "unplannedFiles": []
+      "unplannedFiles": [],
+      "completedAt": "2026-12-09T18:49:42Z",
+      "gradeResult": {
+        "phaseId": "sample-mongo-sync-rows",
+        "overallPass": true,
+        "scores": [
+          {
+            "dimension": "main-and-child-counted",
+            "score": 10,
+            "minScore": 8,
+            "evidence": "Main/Child hits, scalar-list value column and the 1,200-doc x2-item cap (1000/1000 each) tested; cap test has more Child rows than documents, so a per-document row_seen would fail it; mongo_feed.py 100% covered."
+          },
+          {
+            "dimension": "mongo-exclusions",
+            "score": 9,
+            "minScore": 8,
+            "evidence": "_id, cursor, Child keys, hashed object field, redacted column, ObjectId and datetime each tested with no count; list-position key and nested cursor not separately asserted."
+          },
+          {
+            "dimension": "mongo-data-and-reads-unchanged",
+            "score": 9,
+            "minScore": 8,
+            "evidence": "Built rows equal and find_calls==1 with and without counters; forced TIMED_OUT keeps the sync successful with timed_out counts; incremental suite passes unchanged; aggregate calls not compared."
+          },
+          {
+            "dimension": "mongo-result-wiring",
+            "score": 9,
+            "minScore": 8,
+            "evidence": "document_samples per loaded table passed as an argument through _load_documents into fed.resource; all counts returned in SyncResult.sampled_pii; no wording in infrastructure; amendment 1 justified."
+          },
+          {
+            "dimension": "mongo-proof-and-ci",
+            "score": 10,
+            "minScore": 8,
+            "evidence": "Connector case asserts the exact note for orders.memo and orders__items.remark and no seeded value, using non-PII field names; PR #7 CI run 48373199708 attempt 1 all green (unit, connector-mongo/mssql/mysql x2, both e2e)."
+          },
+          {
+            "dimension": "docs-describe-sampling",
+            "score": 9,
+            "minScore": 7,
+            "evidence": "Old sentences gone; ADR-0022 Sampled PII Warning paragraph; ADR-0023 points to it; GLOSSARY entries added; identifier guard passes; Glossary 'skips a rule' wording slightly looser than the timed_out report."
+          }
+        ]
+      },
+      "gateRun": [
+        {
+          "name": "unit+coverage",
+          "pass": true
+        },
+        {
+          "name": "ruff check",
+          "pass": true
+        },
+        {
+          "name": "identifier guard",
+          "pass": true
+        },
+        {
+          "name": "connector mongodb",
+          "pass": true
+        },
+        {
+          "name": "CI on draft PR #7",
+          "pass": true
+        },
+        {
+          "name": "no new pragma",
+          "pass": true
+        }
+      ]
     }
   ]
 }

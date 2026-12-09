@@ -87,3 +87,4 @@
 - 2026-12-09 | horizon 41 | planned | 7 phases (rule model, regex engine + time limit, validate checks, redact before load, reload on redaction change, used rules in fingerprint, connector proof + ADR-0023) — see horizon-41 roadmap.md
 - 2026-12-09 | horizon 41 | completed | 7 phases (1 amendment); pii: {redact: [rules]}, pii_rules + Built-in Rules, 0.1 s Rule Time Limit, reload on any redaction change, ADR-0023; draft PR #6 CI green, not merged, no release
 - 2026-12-09 | horizon 42 | planned | 5 phases (Unmarked Column rule + count type, Built-in Rule match counter, Sampled PII Warning Step note, SQL row sampling, Mongo main+Child sampling + ADR/Glossary + draft — see horizon-42 roadmap.md
+- 2026-12-09 | horizon 42 | completed | 5 phases (3 amendments); counts-only Sampled PII Warning, SQL + Mongo main/Child, first 1,000 rows, Built-in Rules; ADR-0022/0023 amended; draft PR #7 CI green, not merged, no release
