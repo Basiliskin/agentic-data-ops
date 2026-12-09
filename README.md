@@ -47,6 +47,11 @@ as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yo
 - **CI/CD for data (DataOps).** Separate dev, stage and prod environments, plus a disposable
   **branch environment for every pull request** that rebuilds only the changed steps. Deploys rerun
   only what changed.
+- **Personal data kept out of the Warehouse.** Mark a column `pii: hash` (salted, so joins still
+  work), `drop` or `keep`, or redact emails, card numbers and your own patterns inside free text.
+  Each row is changed before it is loaded, so the raw value never reaches the Warehouse, and columns
+  you haven't marked get a warning when their names or first 1,000 values look like personal data.
+  See [personal data](#keep-personal-data-out-of-the-warehouse).
 - **Self-hosted, secrets stay with you.** No hosted data service to sign up for: it runs on your
   machines, with GitHub only for pull requests and deploys. Warehouse passwords stay in each
   machine's `.env` and never go to GitHub or to the AI model.
@@ -365,6 +370,11 @@ or list column is not searched: name its text fields (`customer__note`, `orders_
 instead. The details are in
 [ADR-0023](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0023-redaction-rules-for-free-text-columns.md).
 
+Columns with no `pii:` entry are sampled too: each Sync run checks the first 1,000 rows it loads
+into a table against the Built-in Rules and adds a note to the Step, such as
+`orders.memo email 3 of 1000`. The note gives only table, column, rule and count, never a value,
+changes nothing and never fails the run. Mark the column, or leave it if the matches are expected.
+
 ## Upgrade a Project to a new adops release
 
 After `pip install --upgrade adops`, run `adops upgrade` in the Project folder. It replaces the
@@ -408,7 +418,7 @@ update the Server with [Upgrade a Server](https://github.com/Basiliskin/agentic-
 - **Warehouse**: Postgres, or DuckDB for a no-setup file.
 - **Personal data**: a per-column `pii:` setting drops or hashes (HMAC-SHA256) a value before it
   is loaded, or redacts emails, cards and your own patterns inside free text; `keep` is raw only in
-  stage and prod.
+  stage and prod. Unmarked columns are sampled and get a counts-only warning.
 - **Environments**: dev, stage and prod are fully separate. **Branch Environments** build a pull
   request into `br_<branch>__*` schemas in stage's warehouse, rebuild only changed Steps and read
   stage's results for the rest.

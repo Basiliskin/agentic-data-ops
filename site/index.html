@@ -21,7 +21,7 @@
 <section class="hero">
 <h1>The whole data pipeline in one install. Self-hosted, with checks that stop bad data.</h1>
 <p class="lede">adops copies data from your app's database into a warehouse, transforms it with dbt,
-runs data quality checks, schedules runs on Dagster and sends the results back into your app.
+runs data quality checks, keeps personal data out of the warehouse, schedules runs on Dagster and sends the results back into your app.
 Pipelines are YAML files in Git, promoted from dev to stage to prod through pull requests.</p>
 <div class="install">
 <code id="install-command">uv tool install adops</code>
@@ -49,8 +49,12 @@ and one command accepts the change once it was intended.</p>
 One tool does extract and load, transform, test, schedule, deploy and reverse sync, already wired together.</p>
 <ul>
 <li><strong>Checks that stop bad data.</strong> Unique keys, not-null, accepted values, minimum row counts,
-freshness, no row loss, and a max-change guard on reverse sync. A failed check stops the run, so later
-steps never see bad data.</li>
+freshness, no row loss, a max-change guard on reverse sync, and a volume check that stops a load far
+bigger or smaller than usual. A failed check stops the run, so later steps never see bad data.</li>
+<li><strong>Personal data kept out of the warehouse.</strong> Mark a column <code>pii: hash</code> (salted,
+so joins still work), <code>drop</code> or <code>keep</code>, or redact emails, card numbers and your own
+patterns inside free text. Rows are changed before they are loaded, and unmarked columns that look like
+personal data get a warning.</li>
 <li><strong>Schema change detection.</strong> When a source table drops or changes a column, adops stops
 before loading anything. You accept intended changes with one command, and that acceptance reaches stage
 and prod through Git.</li>
@@ -110,7 +114,7 @@ UI. Weigh the rows where adops scores lower before you choose it.</p>
 <tbody>
 <tr><th scope="row">Cost<span class="why">No subscriptions: you pay for one small VM</span></th><td><span class="stars" role="img" aria-label="5 out of 5">★★★★★</span></td><td><span class="stars" role="img" aria-label="2 out of 5">★★</span></td></tr>
 <tr><th scope="row">Self-hosting<span class="why">Runs on your own machine or VM</span></th><td><span class="stars" role="img" aria-label="5 out of 5">★★★★★</span></td><td><span class="stars" role="img" aria-label="1 out of 5">★</span></td></tr>
-<tr><th scope="row">Data privacy<span class="why">Data and passwords never leave your machines</span></th><td><span class="stars" role="img" aria-label="5 out of 5">★★★★★</span></td><td><span class="stars" role="img" aria-label="3 out of 5">★★★</span></td></tr>
+<tr><th scope="row">Data privacy<span class="why">Data and passwords never leave your machines; personal data columns are hashed, dropped or redacted before load</span></th><td><span class="stars" role="img" aria-label="5 out of 5">★★★★★</span></td><td><span class="stars" role="img" aria-label="3 out of 5">★★★</span></td></tr>
 <tr><th scope="row">Git/PR workflow<span class="why">Every change is a pull request with its own Environment</span></th><td><span class="stars" role="img" aria-label="5 out of 5">★★★★★</span></td><td><span class="stars" role="img" aria-label="3 out of 5">★★★</span></td></tr>
 <tr><th scope="row">AI integration<span class="why">Claude Code drives it through MCP, limited to dev and branch Environments</span></th><td><span class="stars" role="img" aria-label="5 out of 5">★★★★★</span></td><td><span class="stars" role="img" aria-label="3 out of 5">★★★</span></td></tr>
 <tr><th scope="row">Developer experience<span class="why">Plain YAML and dbt; no web app of its own</span></th><td><span class="stars" role="img" aria-label="4 out of 5">★★★★</span></td><td><span class="stars" role="img" aria-label="4 out of 5">★★★★</span></td></tr>
@@ -137,7 +141,8 @@ UI. Weigh the rows where adops scores lower before you choose it.</p>
 <tr><th scope="row">Transform</th><td>Yes, plain dbt</td><td>Yes, runs dbt models (billed per model run)</td><td>Yes, its core product</td><td>Yes, runs dbt as assets</td><td>No</td><td>No</td><td>You wire dbt into Airflow yourself</td></tr>
 <tr><th scope="row">Orchestration</th><td>Yes, Dagster schedules on your Server</td><td>Sync schedules only</td><td>dbt job schedules only</td><td>Yes, its core product</td><td>Sync schedules only</td><td>No</td><td>Yes, Airflow</td></tr>
 <tr><th scope="row">Send results back into apps (reverse sync)</th><td>Yes, to one existing Postgres table per sync, with a max-change guard</td><td>Yes (activations)</td><td>No</td><td>Not built in</td><td>Yes, its core product, 300+ destinations</td><td>No</td><td>You write it yourself</td></tr>
-<tr><th scope="row">Data quality checks</th><td>Yes: keys, nulls, values, row counts, freshness, row loss; a failed check stops the run</td><td>Not its focus</td><td>Yes, dbt tests</td><td>Yes, asset checks</td><td>Not its focus</td><td>Yes, monitors are its core product</td><td>dbt tests, if you wire them in</td></tr>
+<tr><th scope="row">Data quality checks</th><td>Yes: keys, nulls, values, row counts, freshness, row loss, volume anomalies; a failed check stops the run</td><td>Not its focus</td><td>Yes, dbt tests</td><td>Yes, asset checks</td><td>Not its focus</td><td>Yes, monitors are its core product</td><td>dbt tests, if you wire them in</td></tr>
+<tr><th scope="row">Personal data (PII) before load</th><td>Built in: hash (salted, joins still work), drop or keep each column, and redact emails, cards and your own patterns inside free text; unmarked columns that look like personal data get a warning</td><td><a href="https://fivetran.com/docs/using-fivetran/features/data-blocking-column-hashing">Yes: block or hash columns</a> (salted SHA-256); automatic PII detection is in private preview</td><td>Not built in; usually warehouse masking policies applied from dbt</td><td>Not built in</td><td><a href="https://hightouch.com/docs/destinations/google-data-manager">Hashes emails, phones and names</a> for ad destinations that require it</td><td><a href="https://docs.getmontecarlo.com/docs/pii-filtering">Redacts PII in what it collects</a> for its own use; finding PII in tables is a paid add-on</td><td>Not in Airbyte Core; <a href="https://docs.airbyte.com/platform/using-airbyte/mappings">hashing and encryption</a> need a paid Airbyte plan (Pro or Enterprise Flex)</td></tr>
 <tr><th scope="row">Hosting and support</th><td>Self-hosted only: you run and patch the VM. Community support through GitHub issues, no SLA</td><td>Managed service, paid support</td><td>Managed service, paid support</td><td>Managed service, paid support</td><td>Managed service, paid support</td><td>Managed service, support SLA from 24 hours (Start plan)</td><td>Self-hosted, community support</td></tr>
 <tr><th scope="row">Connectors</th><td>4 database Sources: Postgres, MySQL/MariaDB, SQL Server, MongoDB (Full Refresh and Incremental, flattened into tables). Warehouse is Postgres or DuckDB only, no Snowflake, BigQuery or Redshift</td><td>700+ managed connectors</td><td>Works on your existing warehouse</td><td>Whatever its integrations support</td><td>300+ destinations</td><td>Connects to common warehouses and BI tools</td><td>Large Airbyte catalog</td></tr>
 <tr><th scope="row">Observability</th><td>Run traces and metrics over OpenTelemetry, a Grafana profile, freshness alerts and a volume check on every synced table in stage and prod that stops the run on a sudden row-count spike or a Full Refresh drop (skippable per table with a reason); no lineage-wide incident view</td><td>Sync logs and alerts</td><td>Run history and job alerts</td><td>Asset catalog, lineage and alerts</td><td>Sync logs and alerts</td><td>Mature data observability: monitors, lineage, incidents</td><td>Airflow and Airbyte logs, built by you</td></tr>
@@ -147,6 +152,7 @@ UI. Weigh the rows where adops scores lower before you choose it.</p>
 </tbody>
 </table>
 </div>
+<p class="as-of">The Personal data row was checked against each vendor's docs on 2026-12-09; its links go to those pages.</p>
 </details>
 
 <h3 id="price-list">Price List</h3>

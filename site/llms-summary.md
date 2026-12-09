@@ -11,6 +11,10 @@
   results with tests and environments, without running a data platform.
 - Runs on your own machines; warehouse passwords stay in each machine's `.env` and never go to
   GitHub or the AI model. Licence: Apache-2.0.
+- Personal data: a per-column `pii:` setting hashes (salted HMAC-SHA256), drops or keeps a value
+  before it is loaded, and `redact:` rules (built-in email, phone, card, ip, iban, or your own
+  regex) replace personal data inside free text. Unmarked columns get a warning when their names
+  or a sample of their first 1,000 values look like personal data (counts only, never values).
 - The home page shows a replay of a real terminal session and a Comparison section: a star
   scorecard (maintainer's own scores, as of 2026-12-04; connectors and observability re-checked 2026-12-07
   for 0.9, scores kept) against mature SaaS taken together, then
