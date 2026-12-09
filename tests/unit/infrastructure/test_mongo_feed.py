@@ -7,7 +7,9 @@ from mongo_fakes import CAPPED, TIME_SERIES, VIEW, FakeMongo
 
 from adops.application.ports import CollectionKindRefused, ResolvedMongo
 from adops.domain.document_shape import CollectionKind, DocumentSettings
+from adops.domain.pii import PiiTreatment
 from adops.domain.pipeline import SyncStep
+from adops.domain.redaction import BUILTIN_RULES, resolve
 from adops.infrastructure.mongo_feed import MongoFeed, document_settings
 from adops.infrastructure.mongo_source import CursorBound
 
@@ -387,3 +389,60 @@ def test_views_and_time_series_are_still_refused_for_incremental(info, kind):
         incremental([{"_id": 1, "updated_at": AT}], after=AT, info=info)
 
     assert raised.value.reason == f"{kind} collections can only be synced by Full Refresh"
+
+
+EMAIL = resolve(["email"], BUILTIN_RULES)
+
+
+def test_a_redact_column_has_its_matches_replaced_in_the_main_and_child_rows():
+    _, table = fed(
+        [
+            {
+                "_id": OID,
+                "note": "mail a@b.io now",
+                "email": "c@d.io",
+                "items": [{"note": "from e@f.io", "sku": "a"}, {"note": None}],
+            }
+        ]
+    )
+
+    loaded = list(
+        table.resource(
+            {}, {"note": EMAIL, "email": PiiTreatment.HASH, "orders__items.note": EMAIL}, "salt"
+        )
+    )
+
+    [row] = loaded
+    assert row["note"] == "mail <email> now"
+    assert row["email"] != "c@d.io" and len(row["email"]) == 64
+    assert [item["note"] for item in row["items"]] == ["from <email>", None]
+    assert row["items"][0]["sku"] == "a"
+
+
+def test_a_redact_column_that_is_not_text_loads_and_flattens_as_if_unmarked():
+    documents = [
+        {
+            "_id": OID,
+            "qty": 3,
+            "customer": {"email": "a@b.io", "tags": ["x"]},
+            "items": [{"sku": "a"}],
+        }
+    ]
+    _, plain = fed(documents)
+    _, marked = fed(documents)
+    pii = {"qty": EMAIL, "customer": EMAIL, "items": EMAIL}
+
+    plain_resource, marked_resource = plain.resource({}), marked.resource({}, pii, None)
+
+    assert list(marked_resource) == list(plain_resource)
+    assert marked_resource.columns == plain_resource.columns
+    assert marked_resource.nested_hints == plain_resource.nested_hints
+
+
+def test_a_redact_column_whose_type_changed_goes_into_its_variant_column_redacted():
+    _, table = fed([{"_id": OID, "note": "mail a@b.io"}])
+
+    resource = table.resource({"orders": {"note": "bigint"}}, {"note": EMAIL})
+
+    assert list(resource) == [{"_id": HEX, "note__v_text": "mail <email>"}]
+    assert resource.columns["note__v_text"]["data_type"] == "text"

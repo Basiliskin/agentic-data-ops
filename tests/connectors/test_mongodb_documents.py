@@ -384,7 +384,7 @@ def digest(value: Any) -> str:
     return hmac.new(PII_SALT.encode(), str(value).encode(), hashlib.sha256).hexdigest()
 
 
-def sync_orders(mode: str = "full_refresh", **pii: str) -> dict[str, Any]:
+def sync_orders(mode: str = "full_refresh", **pii: Any) -> dict[str, Any]:
     spec: dict[str, Any] = {"name": "orders", "mode": mode, "primary_key": "_id", "pii": pii}
     if mode == "incremental":
         spec["cursor"] = "updated_at"
@@ -436,3 +436,71 @@ def test_a_hash_added_to_a_loaded_string_field_reloads_the_collection(source, pr
         (id_, digest(f"note {id_}")) for id_ in (1, 2, 3)
     ]
     assert not any(PII_RELOADED in note for note in again.notes)
+
+
+def test_redact_rewrites_a_top_level_field_and_a_child_table_column(source, project_on_disk):
+    insert(
+        source,
+        "orders",
+        {
+            "_id": 1,
+            "note": "ann@example.com",
+            "items": [
+                {"sku": "a", "note": "card 4111 1111 1111 1111"},
+                {"sku": "b", "note": "typo 4111 1111 1111 1112"},
+            ],
+        },
+        {"_id": 2, "note": "reach bob@example.com", "items": [{"sku": "c", "note": "cy@ex.org"}]},
+    )
+    step = sync_orders(
+        note={"redact": ["email"]}, **{"orders__items.note": {"redact": ["email", "card"]}}
+    )
+
+    passed(project_on_disk.run(step, environment="stage"))
+
+    top = project_on_disk.rows("stage", "orders", "_id", "note")
+    child = project_on_disk.rows("stage", "orders__items", "sku", "note")
+    assert top == [(1, "<email>"), (2, "reach <email>")]
+    assert child == [("a", "card <card>"), ("b", "typo 4111 1111 1111 1112"), ("c", "<email>")]
+    raw = ("ann@example.com", "bob@example.com", "cy@ex.org", "4111 1111 1111 1111")
+    loaded = [value for _, value in [*top, *child]]
+    assert not [text for text in raw if any(text in value for value in loaded)]
+
+
+def test_editing_a_used_rule_reloads_the_collection_with_the_new_redaction(source, project_on_disk):
+    insert(
+        source,
+        "orders",
+        *({"_id": id_, "updated_at": at(id_), "note": f"ref-{id_}x"} for id_ in (1, 2, 3)),
+    )
+    step = sync_orders("incremental", note={"redact": ["ref"]})
+    digits = {"ref": {"pattern": r"\d", "replace": {"style": "fixed", "text": "#"}}}
+    whole = {"ref": {"pattern": r"ref-\d+", "replace": {"style": "fixed", "text": "REF"}}}
+
+    passed(project_on_disk.run(step, environment="stage", pii_rules=digits))
+    first = project_on_disk.rows("stage", "orders", "_id", "note")
+    report = passed_report(project_on_disk.run(step, environment="stage", pii_rules=whole))
+
+    assert first == [(id_, "ref-#x") for id_ in (1, 2, 3)]
+    assert not project_on_disk.has_records()
+    assert PII_RELOADED in report.notes
+    assert report.rows_loaded == {"orders": 3}
+    assert project_on_disk.rows("stage", "orders", "_id", "note") == [
+        (id_, "REFx") for id_ in (1, 2, 3)
+    ]
+
+
+def test_a_runaway_rule_fails_the_sync_naming_the_rule_and_not_the_value(source, project_on_disk):
+    secret = "a" * 60 + "!"
+    insert(source, "orders", {"_id": 1, "items": [{"note": secret}]})
+    step = sync_orders(**{"orders__items.note": {"redact": ["runaway"]}})
+
+    result = project_on_disk.run(
+        step, environment="stage", pii_rules={"runaway": {"pattern": "(a|aa)+$"}}
+    )
+
+    [report] = result.steps
+    assert report.status is StepStatus.FAILED
+    assert "Redaction Rule runaway ran past its time limit on one value" in str(report.error)
+    assert secret not in str(report.error)
+    assert project_on_disk.columns("stage", "orders") == {}

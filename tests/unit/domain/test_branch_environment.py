@@ -17,7 +17,9 @@ from adops.domain.branch_environment import (
 )
 from adops.domain.errors import PipelineValidationError
 from adops.domain.names import IDENTIFIER
+from adops.domain.pii import used_rules
 from adops.domain.pipeline import Pipeline, Step
+from adops.domain.redaction import BUILTIN_RULES, RedactionRule, merge_rules
 
 
 def staging_schema(name: str, source: str) -> str:
@@ -432,3 +434,73 @@ def test_a_document_setting_changes_the_sync_step_fingerprint(setting):
     step_json = canonical_step_json(orders_sync(**setting))
 
     assert step_fingerprint(step_json, {}) != ORDERS_SYNC_FINGERPRINT
+
+
+# step_fingerprint(STEP_JSON, FILES), computed before Redaction Rules existed.
+TRANSFORM_FINGERPRINT = "e6bda2cf39d0d094312b47b60388118986e11f8d9ce0ddb808614edaccf78ba1"
+
+
+@pytest.mark.parametrize("no_rules", [None, {}])
+def test_a_step_naming_no_rules_keeps_its_earlier_fingerprint(no_rules):
+    assert step_fingerprint(STEP_JSON, FILES, no_rules) == TRANSFORM_FINGERPRINT
+    assert step_fingerprint(ORDERS_SYNC_JSON, {}, no_rules) == ORDERS_SYNC_FINGERPRINT
+
+
+def redacting_sync(*names: str) -> Step:
+    return orders_sync(pii={"notes": {"redact": list(names)}})
+
+
+def sync_fingerprint(step: Step, user_rules: dict[str, RedactionRule] | None = None) -> str:
+    library, _ = merge_rules(user_rules)
+    return step_fingerprint(canonical_step_json(step), {}, used_rules(step, library))
+
+
+def test_editing_a_used_rules_pattern_changes_the_step_fingerprint():
+    step = redacting_sync("ticket")
+    before = sync_fingerprint(step, {"ticket": RedactionRule(pattern=r"TCK-\d+")})
+    after = sync_fingerprint(step, {"ticket": RedactionRule(pattern=r"TCK-\d{4}")})
+
+    assert before != after
+
+
+def test_overriding_a_built_in_rule_changes_only_the_steps_that_name_it():
+    email, phone = redacting_sync("email"), redacting_sync("phone")
+    override = {"email": RedactionRule(pattern=r"[a-z]+@example[.]com")}
+
+    assert sync_fingerprint(email, override) != sync_fingerprint(email)
+    assert sync_fingerprint(phone, override) == sync_fingerprint(phone)
+
+
+def test_a_rule_no_step_names_changes_no_fingerprint():
+    unused = {"ticket": RedactionRule(pattern=r"TCK-\d+")}
+
+    for step in (redacting_sync("email", "phone"), orders_sync()):
+        assert sync_fingerprint(step, unused) == sync_fingerprint(step)
+
+
+def test_the_used_rules_are_those_every_redact_column_names_child_tables_included():
+    step = orders_sync(
+        pii={
+            "notes": {"redact": ["email", "card"]},
+            "orders__items.note": {"redact": ["phone"]},
+            "ssn": "drop",
+        }
+    )
+
+    assert used_rules(step, BUILTIN_RULES) == {
+        name: BUILTIN_RULES[name] for name in ("card", "email", "phone")
+    }
+
+
+def test_a_rule_missing_from_the_library_is_left_for_the_pii_plan_to_report():
+    assert used_rules(redacting_sync("ticket", "email"), BUILTIN_RULES) == {
+        "email": BUILTIN_RULES["email"]
+    }
+
+
+def test_a_transform_step_uses_no_rules():
+    (transform,) = Pipeline.model_validate(
+        {"name": "shop", "steps": [{"type": "transform", "name": "build", "project": "dbt"}]}
+    ).steps
+
+    assert used_rules(transform, BUILTIN_RULES) == {}

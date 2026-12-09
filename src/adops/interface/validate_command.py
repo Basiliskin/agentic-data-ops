@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated
@@ -18,8 +18,16 @@ from adops.domain.loader import (
 from adops.domain.pii import unmarked_likely_pii, written_column_names
 from adops.domain.pipeline import MONGODB_SOURCE_TYPE, Pipeline, SyncStep
 from adops.domain.pipeline_dependency import synced_tables
+from adops.domain.redaction import (
+    RedactionRule,
+    RedactSetting,
+    UnknownRedactionRule,
+    merge_rules,
+    resolve,
+)
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.transform import TransformStep
+from adops.infrastructure.pii_redact import check_rule
 from adops.interface.project_pin import warn_about_pin
 from adops.interface.run_command import ACCEPTED_RECORDS_DIR, accepted_record_files
 
@@ -28,7 +36,10 @@ PIPELINES_DIR = "pipelines"
 DBT_PROJECT_FILE = "dbt_project.yml"
 LIKELY_PII_WARNING = (
     "{file}: Step {step}, table {table}: {column} looks like personal data "
-    "and has no pii: setting (drop, hash or keep)"
+    "and has no pii: setting (drop, hash, keep or redact)"
+)
+BUILTIN_OVERRIDE_WARNING = (
+    "{file}: pii_rules: {rule} replaces the Built-in Rule {rule} in every column that names it"
 )
 
 
@@ -50,7 +61,9 @@ def validate(
     """Check adops.yaml and Pipelines without connecting to anything.
 
     A column name written in the YAML that looks like personal data and has no pii: setting is
-    printed to stderr as `Warning: ...`; warnings never change the exit code.
+    printed to stderr as `Warning: ...`, and so is a pii_rules entry that replaces a Built-in
+    Rule; warnings never change the exit code. Every Redaction Rule must pass its own match and
+    no_match examples, and every redact column must name a rule that exists.
 
     Skipped Checks are listed as `table: check skipped — reason`, or `step: check skipped — reason`
     for a Reverse Sync Step. When everything is valid, each Pipeline's Schedule is listed as
@@ -74,6 +87,7 @@ def validate(
 def validate_project(project: Path, pipeline: str | None) -> Report:
     report = Report(problems=[], skipped=[], schedules=[])
     settings = _load(project, Path(SETTINGS_FILE), load_project_settings, report)
+    library = {} if settings is None else _rule_library(settings, report)
     pipelines: dict[str, Pipeline] = {}
     files: dict[str, Path] = {}
     unloadable: set[str] = set()
@@ -92,6 +106,7 @@ def validate_project(project: Path, pipeline: str | None) -> Report:
         pipelines[loaded.name] = loaded
         if settings is not None:
             _check_connections(relative, loaded, settings, report)
+            _check_redact_rules(relative, loaded, library, report)
             report.schedules.append(_schedule_line(loaded, settings.timezone))
         _check_dbt_projects(project, relative, loaded, report)
         report.skipped.extend(_skipped_checks(loaded))
@@ -213,6 +228,45 @@ def _check_connections(
                 report.problems.extend(
                     f"{relative}: {problem} (Environment {name})" for problem in error.problems
                 )
+
+
+def _rule_library(settings: ProjectSettings, report: Report) -> dict[str, RedactionRule]:
+    """Built-in Rules are checked too: a pii_rules entry may have replaced one."""
+    library, replaced = merge_rules(settings.pii_rules)
+    for name, rule in library.items():
+        report.problems.extend(
+            f"{SETTINGS_FILE}: Redaction Rule {problem}" for problem in check_rule(name, rule)
+        )
+    report.warnings.extend(
+        BUILTIN_OVERRIDE_WARNING.format(file=SETTINGS_FILE, rule=name) for name in sorted(replaced)
+    )
+    return library
+
+
+def _check_redact_rules(
+    relative: Path, pipeline: Pipeline, library: Mapping[str, RedactionRule], report: Report
+) -> None:
+    report.problems.extend(
+        f"{relative}: Step {step.name}, table {table.name}: {column}: {unknown}"
+        for step in pipeline.steps
+        if isinstance(step, SyncStep)
+        for table in step.tables
+        for column, setting in (table.pii or {}).items()
+        if isinstance(setting, RedactSetting)
+        for unknown in _unknown_rules(setting, library)
+    )
+
+
+def _unknown_rules(
+    setting: RedactSetting, library: Mapping[str, RedactionRule]
+) -> list[UnknownRedactionRule]:
+    unknown = []
+    for name in setting.redact:
+        try:
+            resolve([name], library)
+        except UnknownRedactionRule as error:
+            unknown.append(error)
+    return unknown
 
 
 def _check_dbt_projects(project: Path, relative: Path, pipeline: Pipeline, report: Report) -> None:

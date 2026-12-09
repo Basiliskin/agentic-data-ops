@@ -1,3 +1,4 @@
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,7 @@ from adops.application.ports import (
 )
 from adops.domain.branch_environment import SchemaLayout
 from adops.domain.pii import PiiTreatment
+from adops.domain.redaction import RedactionRule, merge_rules, resolve
 from adops.domain.schema_snapshot import TableShape
 from adops.infrastructure.adops_store import (
     ReadOnlySnapshotStoreError,
@@ -681,3 +683,65 @@ def test_a_read_only_store_of_a_missing_duckdb_file_has_no_treatments(warehouse)
 
     assert store.load_treatments(warehouse.connection, "shop", "shop", "orders") is None
     assert not warehouse.path.exists()
+
+
+PII_JSON_OF_ORDERS = (
+    "SELECT pii_json FROM adops._adops_schema_snapshots WHERE table_name = 'orders'"
+)
+LIBRARY, _ = merge_rules(
+    {
+        "ticket": RedactionRule.model_validate(
+            {"pattern": r"TCK-\d+", "replace": {"style": "mask", "keep": 2}}
+        )
+    }
+)
+NOTES = resolve(["ticket", "email", "card"], LIBRARY)
+
+
+def test_a_redact_column_is_saved_with_its_rules_beside_hash_and_drop_columns(engine):
+    store = engine.store()
+    treatments = {"email": PiiTreatment.HASH, "phone": PiiTreatment.DROP, "notes": NOTES}
+
+    store.save(engine.connection, "shop", "shop", "orders", ORDERS, treatments=treatments)
+
+    loaded = store.load_treatments(engine.connection, "shop", "shop", "orders")
+    assert loaded == treatments
+    assert loaded is not None and loaded["notes"].canonical_json() == NOTES.canonical_json()
+    assert (
+        reader(engine.project, engine.kind).load_treatments(
+            engine.connection, "shop", "shop", "orders"
+        )
+        == treatments
+    )
+
+
+def test_a_redaction_is_saved_as_its_rule_definitions_not_only_their_names(engine):
+    store = engine.store()
+
+    store.save(engine.connection, "shop", "shop", "orders", ORDERS, treatments={"notes": NOTES})
+
+    [(pii_json,)] = engine.rows(PII_JSON_OF_ORDERS)
+    saved = json.loads(pii_json)["notes"]["redact"]
+    assert [rule["name"] for rule in saved] == ["ticket", "email", "card"]
+    assert saved[0]["pattern"] == r"TCK-\d+"
+    assert saved[0]["replace"] == {"style": "mask", "keep": 2, "char": "*"}
+    assert saved[2]["validator"] == "luhn"
+
+
+def test_hash_and_drop_treatments_are_saved_exactly_as_before(engine):
+    engine.store().save(engine.connection, "shop", "shop", "orders", ORDERS, treatments=TREATMENTS)
+
+    assert engine.rows(PII_JSON_OF_ORDERS) == [('{"email": "hash", "phone": "drop"}',)]
+
+
+def test_a_pii_json_an_earlier_adops_saved_still_reads(engine):
+    store = engine.store()
+    store.save(engine.connection, "shop", "shop", "orders", ORDERS)
+    engine.execute(
+        'UPDATE adops._adops_schema_snapshots SET pii_json = \'{"email": "hash"}\' '
+        "WHERE table_name = 'orders'"
+    )
+
+    assert store.load_treatments(engine.connection, "shop", "shop", "orders") == {
+        "email": PiiTreatment.HASH
+    }

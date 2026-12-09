@@ -7,6 +7,7 @@ from adops.application.pii_cleanup import (
     in_step_order,
     snapshot_treatments,
     tables_to_reload,
+    tables_to_reload_for_redaction,
     tables_to_reload_for_tightening,
 )
 from adops.application.ports import (
@@ -28,13 +29,14 @@ from adops.domain.environment import MongoDbConnection
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import ensure_sources_defined, load_pipeline, load_project_settings
 from adops.domain.pii import (
+    ColumnTreatment,
     EnvironmentKind,
-    PiiTreatment,
     environment_kind,
     loaded_shape,
-    table_treatments,
+    whole_column_treatments,
 )
 from adops.domain.pipeline import Pipeline, SyncStep
+from adops.domain.redaction import merge_rules
 from adops.domain.run_log import TIMESTAMP_FORMAT, is_plain_name
 from adops.domain.schema_snapshot import BreakingChange, TableShape, find_breaking_changes
 
@@ -65,8 +67,9 @@ class FoundSchemaChanges:
     changes: tuple[BreakingChange, ...]
     environment_kind: EnvironmentKind
     relaxes_dropped: bool = True
-    treatments: Mapping[str, PiiTreatment] = field(default_factory=dict)
+    treatments: Mapping[str, ColumnTreatment] = field(default_factory=dict)
     tightened_tables: tuple[str, ...] = ()
+    redaction_changed_tables: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -132,9 +135,10 @@ def find_schema_changes(
         scope = SnapshotScope(snapshot_store, warehouse, pipeline.name, step.source)
         shape, previous, changes = _document_table_changes(scope, step, facts, table, kind)
     else:
-        shape = loaded_shape(TableShape(facts.column_types), table_treatments(owner, kind))
+        shape = loaded_shape(TableShape(facts.column_types), whole_column_treatments(owner, kind))
         previous = snapshot_store.load(warehouse, pipeline.name, step.source, table)
         changes = () if previous is None else find_breaking_changes(previous, shape)
+    rules, _ = merge_rules(settings.pii_rules)
     recorded = (
         {}
         if previous is None
@@ -152,8 +156,9 @@ def find_schema_changes(
         changes,
         kind,
         relaxes_dropped=not isinstance(source, ResolvedMongo),
-        treatments=snapshot_treatments(step, table, kind),
+        treatments=snapshot_treatments(step, table, kind, rules),
         tightened_tables=tables_to_reload_for_tightening(step, recorded, {table: changes}, kind),
+        redaction_changed_tables=tables_to_reload_for_redaction(step, recorded, kind, rules),
     )
 
 
@@ -184,8 +189,8 @@ def apply_schema_acceptance(
     """Relax dropped columns' NOT NULL, reload pii-changed tables, then save the new snapshot.
 
     Document tables skip the relaxing: their columns are never loaded NOT NULL. The reload
-    comes before the save, so a failed reload leaves the change, or the tightened pii
-    treatment, to be found again.
+    comes before the save, so a failed reload leaves the change, the tightened pii treatment
+    or the changed redaction to be found again.
     """
     dropped = (
         relax_dropped_columns(
@@ -198,6 +203,7 @@ def apply_schema_acceptance(
         found.step,
         tables_to_reload(found.step, {found.table: found.changes}, found.environment_kind),
         found.tightened_tables,
+        found.redaction_changed_tables,
     )
     notes = sync.drop_tables_for_reload(found.step, reloaded, found.warehouse) if reloaded else ()
     snapshot_store.save(

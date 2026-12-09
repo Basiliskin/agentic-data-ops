@@ -10,7 +10,7 @@ from adops.domain.checks import CheckResult, LoadFacts, SourceFacts
 from adops.domain.deploy_rerun import DeployState
 from adops.domain.document_shape import ChildLoadFacts
 from adops.domain.freshness import AlertedState
-from adops.domain.pii import PiiTreatment
+from adops.domain.pii import ColumnTreatment
 from adops.domain.pipeline import SyncStep, SyncTable
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.reverse_sync_diff import Diff, PreviewSample, Row
@@ -224,7 +224,7 @@ class SchemaSnapshotStore(Protocol):
 
     def load_treatments(
         self, warehouse: ResolvedWarehouse, pipeline: str, source: str, table: str
-    ) -> Mapping[str, PiiTreatment] | None:
+    ) -> Mapping[str, ColumnTreatment] | None:
         """The pii treatments saved with the table's snapshot; None when none were saved."""
         ...
 
@@ -237,7 +237,7 @@ class SchemaSnapshotStore(Protocol):
         shape: TableShape,
         *,
         applied_record_ids: Sequence[str] = (),
-        treatments: Mapping[str, PiiTreatment] | None = None,
+        treatments: Mapping[str, ColumnTreatment] | None = None,
     ) -> None:
         """Store the shape, its treatments and the record ids atomically, or none of them."""
         ...

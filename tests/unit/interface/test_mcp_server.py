@@ -1110,7 +1110,7 @@ async def test_validate_returns_likely_pii_warnings_and_stays_valid(project, sea
     assert reply["problems"] == []
     assert reply["warnings"] == [
         "pipelines/shop_sync.yaml: Step sync_shop, table customers: email looks like personal "
-        "data and has no pii: setting (drop, hash or keep)"
+        "data and has no pii: setting (drop, hash, keep or redact)"
     ]
     assert_nothing_touched(seams, locks)
 

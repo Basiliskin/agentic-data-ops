@@ -26,12 +26,19 @@ STAGE = "stage"
 RELOADED = "people: reloaded from the Source because a pii change was accepted"
 DATETIME = {"mysql": "DATETIME", "mssql": "DATETIME2(0)"}
 NOTE_TYPE = {"mysql": "TEXT", "mssql": "VARCHAR(200)"}
+NOTES = (
+    "write to ann@example.com, card 4111 1111 1111 1111",
+    "bob@example.com typed 4111 1111 1111 1112",
+    "cy@example.com and dee.x@mail.example.org",
+)
+CARDS = (4000000000000001, 4000000000000002, 4000000000000003)
 PEOPLE = [
-    (1, "2026-01-01 10:00:00", "ann@example.com", "555-0101", 10, "ann", 4000000000000001, "n1"),
-    (2, "2026-01-02 10:00:00", "bob@example.com", "555-0102", None, "bob", 4000000000000002, "n2"),
-    (3, "2026-01-03 10:00:00", "cy@example.com", "555-0103", 30, "cy", 4000000000000003, "n3"),
+    (1, "2026-01-01 10:00:00", "ann@example.com", "555-0101", 10, "ann", CARDS[0], NOTES[0]),
+    (2, "2026-01-02 10:00:00", "bob@example.com", "555-0102", None, "bob", CARDS[1], NOTES[1]),
+    (3, "2026-01-03 10:00:00", "cy@example.com", "555-0103", 30, "cy", CARDS[2], NOTES[2]),
 ]
 LATER = (4, "2026-01-04 10:00:00", "dee@example.com", "555-0104", 40, "dee", 4000000000000004, "n4")
+RAW_EMAILS = ("ann@example.com", "bob@example.com", "cy@example.com", "dee.x@mail.example.org")
 
 
 @pytest.fixture
@@ -61,7 +68,7 @@ def digest(value: Any) -> str:
     return hmac.new(PII_SALT.encode(), str(value).encode(), hashlib.sha256).hexdigest()
 
 
-def sync_people(mode: str = "incremental", **pii: str) -> dict[str, Any]:
+def sync_people(mode: str = "incremental", **pii: Any) -> dict[str, Any]:
     table: dict[str, Any] = {"name": "people", "mode": mode, "primary_key": "id"}
     if mode == "incremental":
         table["cursor"] = "updated_at"
@@ -196,3 +203,68 @@ def test_keep_added_to_a_text_column_a_branch_loaded_raw_reloads_it_hashed(proje
     in_branch = hashed_rows(project_on_disk, STAGE, "note", schema=BRANCH_RAW_SCHEMA)
     assert in_branch == [digest(row[7]) for row in people]
     assert not any(RELOADED in note for note in again.notes)
+
+
+def notes(project: ProjectOnDisk) -> list[str]:
+    return hashed_rows(project, STAGE, "note")
+
+
+@sql_only
+def test_redact_replaces_emails_and_luhn_valid_cards_before_load(project_on_disk, people):
+    step = sync_people(note={"redact": ["email", "card"]})
+
+    report = passed(project_on_disk.run(step, environment=STAGE))
+
+    assert report.rows_loaded == {"people": 3}
+    loaded = notes(project_on_disk)
+    assert loaded == [
+        "write to <email>, card <card>",
+        "<email> typed 4111 1111 1111 1112",
+        "<email> and <email>",
+    ]
+    raw_values = [*RAW_EMAILS, "4111 1111 1111 1111"]
+    assert not [raw for raw in raw_values if any(raw in note for note in loaded)]
+
+
+@sql_only
+def test_editing_a_used_rule_reloads_the_table_with_the_new_redaction(
+    source, project_on_disk, people
+):
+    step = sync_people(note={"redact": ["contact"]})
+    domain_only = {"contact": {"pattern": r"@example\.com", "replace": "token"}}
+    whole_address = {"contact": {"pattern": r"[\w.]+@[\w.]+\.\w+", "replace": "token"}}
+
+    passed(project_on_disk.run(step, environment=STAGE, pii_rules=domain_only))
+    first = notes(project_on_disk)
+    insert(source, LATER)
+    report = passed(project_on_disk.run(step, environment=STAGE, pii_rules=whole_address))
+
+    assert first[0] == "write to ann<contact>, card 4111 1111 1111 1111"
+    assert not project_on_disk.has_records()
+    assert RELOADED in report.notes
+    assert report.rows_loaded == {"people": 4}
+    assert notes(project_on_disk) == [
+        "write to <contact>, card 4111 1111 1111 1111",
+        "<contact> typed 4111 1111 1111 1112",
+        "<contact> and <contact>",
+        "n4",
+    ]
+
+
+@sql_only
+def test_a_runaway_rule_fails_the_sync_naming_the_rule_and_not_the_value(
+    source, project_on_disk, people
+):
+    secret = "a" * 60 + "!"
+    execute(source.connection, [f"UPDATE people SET note = '{secret}' WHERE id = 1"])
+    runaway = {"runaway": {"pattern": "(a|aa)+$"}}
+
+    error = failed(
+        project_on_disk.run(
+            sync_people(note={"redact": ["runaway"]}), environment=STAGE, pii_rules=runaway
+        )
+    )
+
+    assert "Redaction Rule runaway ran past its time limit on one value" in error
+    assert secret not in error
+    assert project_on_disk.columns(STAGE, "people") == {}

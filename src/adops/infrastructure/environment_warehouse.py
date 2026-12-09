@@ -45,7 +45,7 @@ from adops.domain.branch_environment import (
 )
 from adops.domain.environment import Environment, ProjectSettings
 from adops.domain.freshness import AlertedState
-from adops.domain.pii import PiiTreatment
+from adops.domain.pii import ColumnTreatment
 from adops.domain.pipeline import Pipeline, Step
 from adops.domain.pipeline_dependency import synced_tables
 from adops.domain.reverse_sync import ReverseSyncStep
@@ -485,7 +485,7 @@ class _TryLockSnapshots:
 
     def load_treatments(
         self, warehouse: ResolvedWarehouse, pipeline: str, source: str, table: str
-    ) -> Mapping[str, PiiTreatment] | None:
+    ) -> Mapping[str, ColumnTreatment] | None:
         with self.try_lock():
             return self.store.load_treatments(warehouse, pipeline, source, table)
 
@@ -498,7 +498,7 @@ class _TryLockSnapshots:
         shape: TableShape,
         *,
         applied_record_ids: Sequence[str] = (),
-        treatments: Mapping[str, PiiTreatment] | None = None,
+        treatments: Mapping[str, ColumnTreatment] | None = None,
     ) -> None:
         self.store.save(
             warehouse,

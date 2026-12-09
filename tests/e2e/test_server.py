@@ -40,6 +40,7 @@ from adops.application.alerts import (
 from adops.application.ports import LOADED, StepStatus
 from adops.application.run_pipeline import current_fingerprints
 from adops.domain.loader import load_pipeline
+from adops.domain.redaction import BUILTIN_RULES
 from adops.infrastructure.adops_store import FINGERPRINT_TABLE, LOAD_HISTORY_TABLE
 from adops.infrastructure.dagster_server import DEAD_RUN_FAILURE, PIPELINE_TAG, RELEASE_TAG
 from adops.infrastructure.dlt_sync import DEFAULT_LAYOUT
@@ -576,7 +577,7 @@ def checkout_with_renamed_step(server_dir, held, checkout):
 
 def step_fingerprints(project):
     pipeline = load_pipeline((project / "pipelines" / f"{PIPELINE}.yaml").read_text())
-    return dict(current_fingerprints(pipeline.steps, ProjectTree(project)))
+    return dict(current_fingerprints(pipeline.steps, ProjectTree(project), BUILTIN_RULES))
 
 
 def run_tag(env, run_id, key):

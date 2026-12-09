@@ -21,7 +21,8 @@ from adops.application.ports import (
 from adops.domain.branch_environment import SchemaLayout
 from adops.domain.deploy_rerun import DeployState
 from adops.domain.freshness import AlertedState
-from adops.domain.pii import PiiTreatment
+from adops.domain.pii import ColumnTreatment, PiiTreatment
+from adops.domain.redaction import Redaction
 from adops.domain.schema_snapshot import TableShape
 from adops.infrastructure.dlt_sync import DEFAULT_LAYOUT, duckdb_file, warehouse_destination
 from adops.infrastructure.warehouse_schemas import (
@@ -272,7 +273,7 @@ class WarehouseSnapshotStore:
 
     def load_treatments(
         self, warehouse: ResolvedWarehouse, pipeline: str, source: str, table: str
-    ) -> Mapping[str, PiiTreatment] | None:
+    ) -> Mapping[str, ColumnTreatment] | None:
         with self._client(warehouse, SNAPSHOT_TABLE) as found:
             if found is None:
                 return None
@@ -289,7 +290,7 @@ class WarehouseSnapshotStore:
             )
         if not rows or rows[0][0] is None:
             return None
-        return {column: PiiTreatment(done) for column, done in json.loads(rows[0][0]).items()}
+        return {column: _decode(saved) for column, saved in json.loads(rows[0][0]).items()}
 
     def applied_record_ids(self, warehouse: ResolvedWarehouse) -> frozenset[str]:
         with self._client(warehouse, APPLIED_RECORDS_TABLE) as found:
@@ -308,13 +309,13 @@ class WarehouseSnapshotStore:
         shape: TableShape,
         *,
         applied_record_ids: Sequence[str] = (),
-        treatments: Mapping[str, PiiTreatment] | None = None,
+        treatments: Mapping[str, ColumnTreatment] | None = None,
     ) -> None:
         if self._read_only:
             raise ReadOnlySnapshotStoreError()
         shape_json = json.dumps(dict(shape.columns), sort_keys=True)
         pii_json = json.dumps(
-            {column: done.value for column, done in (treatments or {}).items()}, sort_keys=True
+            {column: _encode(done) for column, done in (treatments or {}).items()}, sort_keys=True
         )
         with self._writable_client(warehouse) as (client, tables), client.begin_transaction():
             client.execute_sql(
@@ -610,3 +611,16 @@ def _forget_alerted_states(
         pipeline,
         *tables,
     )
+
+
+def _encode(done: ColumnTreatment) -> Any:
+    """drop and hash stay plain strings, as older adops saved them; redact saves its rules."""
+    if isinstance(done, PiiTreatment):
+        return done.value
+    return {"redact": done.definitions()}
+
+
+def _decode(saved: Any) -> ColumnTreatment:
+    if isinstance(saved, str):
+        return PiiTreatment(saved)
+    return Redaction.from_definitions(saved["redact"])

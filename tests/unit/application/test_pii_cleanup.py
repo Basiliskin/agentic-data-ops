@@ -1,13 +1,17 @@
+from typing import Any
+
 import pytest
 
 from adops.application.pii_cleanup import (
     in_step_order,
     snapshot_treatments,
     tables_to_reload,
+    tables_to_reload_for_redaction,
     tables_to_reload_for_tightening,
 )
 from adops.domain.pii import EnvironmentKind, PiiTreatment
 from adops.domain.pipeline import SyncStep, SyncTable
+from adops.domain.redaction import BUILTIN_RULES, RedactionRule, merge_rules, resolve
 from adops.domain.schema_snapshot import BreakingChange, BreakingChangeKind
 
 STAGE, PROD, DEV, BRANCH, OTHER = (
@@ -27,7 +31,7 @@ def retyped(column: str, current: str = "text", previous: str = "bigint") -> Bre
     return BreakingChange(column, BreakingChangeKind.RETYPED, previous, current)
 
 
-def table(name: str, pii: dict[str, str] | None = None) -> SyncTable:
+def table(name: str, pii: dict[str, Any] | None = None) -> SyncTable:
     return SyncTable(name=name, mode="full_refresh", primary_key="id", pii=pii)
 
 
@@ -276,3 +280,123 @@ def test_in_step_order_merges_table_names_once_in_step_order():
     tables = step(table("a"), table("b"), table("c"))
 
     assert in_step_order(tables, ("c",), ("a", "c")) == ("a", "c")
+
+
+TICKET = RedactionRule(pattern=r"TCK-\d+")
+RULES, _ = merge_rules({"ticket": TICKET})
+
+
+def redacted(*names: str, rules=RULES):
+    return resolve(names, rules)
+
+
+def redact(*names: str) -> dict[str, list[str]]:
+    return {"redact": list(names)}
+
+
+def reload_for_redaction(tables: SyncStep, recorded, rules=RULES, kind=STAGE):
+    return tables_to_reload_for_redaction(tables, recorded, kind, rules)
+
+
+def test_snapshot_treatments_save_a_redact_columns_rules():
+    customers = step(table("customers", {"note": redact("ticket", "email"), "ssn": "hash"}))
+
+    assert snapshot_treatments(customers, "customers", STAGE, RULES) == {
+        "note": redacted("ticket", "email"),
+        "ssn": HASH,
+    }
+
+
+def test_a_redaction_identical_to_the_saved_one_reloads_nothing():
+    customers = step(table("customers", {"note": redact("ticket", "email")}))
+    recorded = {"customers": snapshot_treatments(customers, "customers", STAGE, RULES)}
+
+    assert reload_for_redaction(customers, recorded) == ()
+
+
+@pytest.mark.parametrize(
+    ("saved", "current"),
+    [
+        (("email",), ("email", "ticket")),
+        (("email", "ticket"), ("email",)),
+        (("email", "ticket"), ("ticket", "email")),
+    ],
+    ids=["rule-added", "rule-removed", "rules-reordered"],
+)
+def test_any_change_to_a_redact_columns_rules_reloads_its_table(saved, current):
+    customers = step(table("customers", {"note": redact(*current)}))
+
+    assert reload_for_redaction(customers, {"customers": {"note": redacted(*saved)}}) == (
+        "customers",
+    )
+
+
+def test_an_edited_rule_pattern_reloads_the_tables_that_use_it():
+    customers = step(table("customers", {"note": redact("ticket")}), table("orders"))
+    edited, _ = merge_rules({"ticket": RedactionRule(pattern=r"TICKET-\d+")})
+
+    assert reload_for_redaction(customers, {"customers": {"note": redacted("ticket")}}, edited) == (
+        "customers",
+    )
+
+
+def test_an_edited_built_in_replacement_reloads():
+    customers = step(table("customers", {"note": redact("email")}))
+    hashing = RedactionRule.model_validate(
+        {**BUILTIN_RULES["email"].model_dump(), "replace": "hash"}
+    )
+    rules, _ = merge_rules({"email": hashing})
+
+    assert reload_for_redaction(customers, {"customers": {"note": redacted("email")}}, rules) == (
+        "customers",
+    )
+
+
+def test_a_removed_redaction_reloads_its_table():
+    customers = step(table("customers"))
+
+    assert reload_for_redaction(customers, {"customers": {"note": redacted("email")}}) == (
+        "customers",
+    )
+
+
+@pytest.mark.parametrize("saved", [None, {}, {"note": HASH}], ids=["no-record", "empty", "hash"])
+def test_a_redact_column_not_saved_as_redacted_reloads_its_table(saved):
+    customers = step(table("customers", {"note": redact("email")}))
+
+    assert reload_for_redaction(customers, {"customers": saved}) == ("customers",)
+
+
+def test_a_redact_column_on_a_table_never_loaded_reloads_nothing():
+    customers = step(table("customers", {"note": redact("email")}))
+
+    assert reload_for_redaction(customers, {}) == ()
+
+
+def test_a_child_table_rule_edit_reloads_its_main_table():
+    orders = step(table("orders", {"orders__items.note": redact("ticket")}), table("refunds"))
+    recorded = {"orders": {}, "orders__items": {"note": redacted("ticket")}, "refunds": {}}
+    edited, _ = merge_rules({"ticket": RedactionRule(pattern=r"T-\d+")})
+
+    assert reload_for_redaction(orders, recorded) == ()
+    assert reload_for_redaction(orders, recorded, edited) == ("orders",)
+
+
+def test_a_snapshot_of_another_steps_table_is_no_redaction_change():
+    customers = step(table("customers", {"note": redact("email")}))
+
+    assert reload_for_redaction(customers, {"suppliers": None}) == ()
+
+
+def test_whole_column_treatments_play_no_part_in_the_redaction_comparison():
+    customers = step(table("customers", {"email": "keep", "ssn": "drop"}))
+
+    assert reload_for_redaction(customers, {"customers": {"email": HASH}}) == ()
+
+
+def test_a_loosened_hash_column_still_reloads_nothing_beside_a_redact_column():
+    customers = step(table("customers", {"email": "keep", "note": redact("email")}))
+    recorded = {"customers": {"email": HASH, "note": redacted("email")}}
+
+    assert tables_to_reload_for_tightening(customers, recorded, {}, STAGE) == ()
+    assert reload_for_redaction(customers, recorded) == ()

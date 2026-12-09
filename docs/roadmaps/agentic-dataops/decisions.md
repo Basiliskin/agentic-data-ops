@@ -297,3 +297,9 @@
 - 2026-12-08 | horizon 40 | A column whose effective pii treatment tightens (raw -> hash, raw/hash -> drop) with no type change reloads its table automatically, no record or accept-schema; narrows :291 to type changes — user choice
 - 2026-12-08 | horizon 40 | Loosening a pii treatment (hash -> raw, drop -> hash) never reloads; old rows stay as loaded. A missing/NULL saved pii record means no treatment — user choice
 - 2026-12-08 | horizon 40 | h40 runs as 8 phases: the tightening reload is its own phase, one user-approved exception to the 7-phase ceiling (supersedes 'keeping h40 at 7 phases') — user choice
+- 2026-12-09 | horizon 41 | pii: per column may also be {redact: [rule names]}, a fourth form beside drop|hash|keep; one form per column; redaction is the same in every Environment — user choice
+- 2026-12-09 | horizon 41 | Any change to a column's redaction (rule added/removed/reordered, a used rule's pattern/replacement/validator edited) reloads its table, loosening included; supersedes 'loosening — see horizon-41 roadmap.md
+- 2026-12-09 | horizon 41 | Redaction Rules run through the third-party regex library (always installed, no extra) with a per-value time limit, in infrastructure only; a timeout fails the Sync naming the rule, never the value — user choice
+- 2026-12-09 | horizon 41 | pii_rules stay out of the Settings Marker; each Sync Step's Step Fingerprint folds in the definitions of the rules it uses, so only Pipelines using an edited rule rerun — user choice
+- 2026-12-09 | horizon 41 | Sampled PII warnings may read Source values if they report counts only (supersedes names-only for value sampling); built in horizon 42, not 41 — user choice
+- 2026-12-09 | horizon 41 | h41 runs as 7 phases (the ceiling) by user choice; done bar same as h40: 100% unit coverage + MySQL/SQL Server/Mongo connector cases on a draft PR, no release — user choice

@@ -1,0 +1,466 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.json",
+  "roadmapTask": "User-defined PII redaction rules (horizon 41): pii_rules library in adops.yaml with token/hash/mask/fixed replacement, optional checksum validator and match/no_match examples checked by adops validate; overridable built-in email/phone/card(Luhn)/ip/iban rules; pii: {column: {redact: [rules]}} applied before load in SQL and Mongo Syncs; any redaction change reloads the table; regex per-value time limit; used rule definitions in the Step Fingerprint. Sampled unmarked-column warning deferred to horizon 42.",
+  "createdAt": "2026-12-09T06:37:16Z",
+  "updatedAt": "2026-12-09T14:08:43Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "redaction-rule-model",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-09T06:37:16Z",
+      "baseRef": "c00af5783423f823859f8b1475455b2a9b3c3a5a",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/next-horizon-brief.md,docs/roadmaps/agentic-dataops/state.md,tests/.DS_Store,.DS_Store,docs/.DS_Store,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.md\nChanged: src/adops/domain/redaction.py (new), src/adops/domain/pii.py, src/adops/domain/pipeline.py, src/adops/domain/environment.py, tests/unit/domain/test_redaction.py (new), tests/unit/domain/test_pii.py, tests/unit/domain/test_deploy_rerun.py. Adds RedactionRule (token|hash|mask|fixed, luhn|iban), 5 Built-in Rules, merge_rules/resolve/Redaction/redaction_changed; pii: value may be {redact: [rules]} (parse_pii_settings gives one problem per bad value); ProjectSettings.pii_rules; treatment/table_treatments take a rule library (default BUILTIN_RULES until later phases pass the merged one); tightened_columns skips Redaction. Unit gate 4463 passed, 100% coverage.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-09T07:00:28Z",
+      "gateRun": "ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov (4463 passed, 100%); uv run ruff check",
+      "gradeResult": {
+        "phaseId": "redaction-rule-model",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "redact-setting-never-hashes-by-accident",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "existing-fingerprints-and-marker-unchanged",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "builtin-rules-and-validators-correct",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "rule-merge-resolve-and-change",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "domain-layer-purity",
+            "score": 9,
+            "pass": true
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "regex-rule-engine",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-09T07:09:12Z",
+      "baseRef": "c00af5783423f823859f8b1475455b2a9b3c3a5a",
+      "baseDirty": true,
+      "notes": "Already dirty at start: h41 memory files, roadmap files, src/adops/domain/{environment,pii,pipeline,redaction}.py, tests/unit/domain/{test_deploy_rerun,test_pii,test_redaction}.py, .DS_Store files. Changed this phase: pyproject.toml, uv.lock (regex>=2024.11 core dep, locked 2026.12.8), src/adops/infrastructure/pii_redact.py (new: compiled_pattern lru cache, redact(value, rules, salt, time_limit=RULE_TIME_LIMIT 0.1), check_rule(name, rule, time_limit)), src/adops/domain/redaction.py (+RuleTimedOut), tests/unit/infrastructure/test_pii_redact.py (new, 38 tests). Timeout test uses (a|aa)+$ because the regex library optimises (a+)+$ and finishes instantly. Mask on a match no longer than keep keeps it whole. Compensation known: remove regex from pyproject.toml and relock.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-09T07:27:11Z",
+      "gradeResult": {
+        "phaseId": "regex-rule-engine",
+        "dimensionScores": [
+          {
+            "dimensionId": "replacement-styles-exact-output",
+            "score": 10,
+            "pass": true,
+            "evidence": "Exact strings for every style incl. two matches, mask shorter than tail, keep=0, custom char; order test both ways; non-text values by identity; hash without salt raises."
+          },
+          {
+            "dimensionId": "validator-gates-replacement",
+            "score": 10,
+            "pass": true,
+            "evidence": "Validator per match; one value with valid+invalid card, only valid replaced; same for IBAN; dashed cards redacted."
+          },
+          {
+            "dimensionId": "time-limit-deterministic-and-sanitized",
+            "score": 10,
+            "pass": true,
+            "evidence": "timeout= on each sub/finditer; tiny limit on (a|aa)+$; <1 s; message has rule name only, no value/salt; __cause__ None; check_rule returns two timeout problems; RuleTimedOut in domain, purity green."
+          },
+          {
+            "dimensionId": "check-rule-problems",
+            "score": 10,
+            "pass": true,
+            "evidence": "Each defect tested; two defects -> two problems; built-ins parametrised; search semantics pinned; validator-failing no_match not a problem; cache misses==1."
+          },
+          {
+            "dimensionId": "dependency-declared-in-core",
+            "score": 9,
+            "pass": true,
+            "evidence": "regex in [project].dependencies; uv lock --check 0; import only in infrastructure. Not 10: no upper bound unlike neighbours."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": "uv run ruff check; uv lock --check; uv run pytest tests/unit --cov (4498 passed, 100%)"
+    },
+    {
+      "phaseId": "validate-redaction-rules",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-09T10:46:38Z",
+      "baseRef": "c00af5783423f823859f8b1475455b2a9b3c3a5a",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/next-horizon-brief.md,docs/roadmaps/agentic-dataops/state.md,pyproject.toml,src/adops/domain/environment.py,src/adops/domain/pii.py,src/adops/domain/pipeline.py,tests/.DS_Store,tests/unit/domain/test_deploy_rerun.py,tests/unit/domain/test_pii.py,uv.lock,.DS_Store,docs/.DS_Store,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.status.last_good.json,src/adops/domain/redaction.py,src/adops/infrastructure/pii_redact.py,tests/unit/domain/test_redaction.py,tests/unit/infrastructure/test_pii_redact.py || changed: src/adops/interface/validate_command.py, tests/unit/interface/test_validate_pii_rules.py (new), tests/unit/interface/test_validate_command.py, tests/unit/interface/test_mcp_server.py (likely-PII text assertion). validate merges Built-in Rules + pii_rules, runs check_rule on every rule as adops.yaml problems, warns on Built-in override, fails redact columns naming unknown rules (via resolve), likely-PII text lists redact.",
+      "unplannedFiles": [
+        "tests/unit/interface/test_mcp_server.py"
+      ],
+      "completedAt": "2026-12-09T11:10:02Z",
+      "gateRun": "uv run ruff check; ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov (4511 passed, 100%)",
+      "gradeResult": {
+        "phaseId": "validate-redaction-rules",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "rule-problems-fail-validate",
+            "score": 10,
+            "pass": true,
+            "evidence": "Exact stderr for no_match matched, exit 1; missed match, luhn failure, non-compiling pattern (no traceback), mask without keep via adops.yaml settings path with no unknown errors; broken override of Built-in email covered; check_rule runs over the whole merged library."
+          },
+          {
+            "dimensionId": "unknown-rule-on-column",
+            "score": 10,
+            "pass": true,
+            "evidence": "Exact pipelines/p.yaml lines for two unknown names; Mongo Child-table key orders__items.note same format; pii_rules-only rule passes; all five Built-ins pass with no pii_rules; resolves against merged library."
+          },
+          {
+            "dimensionId": "warnings-dont-fail",
+            "score": 10,
+            "pass": true,
+            "evidence": "Override gives exactly one Warning line naming email with exit 0; LIKELY_PII_WARNING lists redact; old assertions updated in place and still exercised with exit 0; redacted likely-PII column gives no warning."
+          },
+          {
+            "dimensionId": "interface-layer-only",
+            "score": 10,
+            "pass": true,
+            "evidence": "No regex/re.compile/luhn in validate_command.py; uses merge_rules, resolve, UnknownRedactionRule and check_rule; no Built-in name set duplicated."
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "redact-rows-before-load",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-09T11:12:08Z",
+      "baseRef": "c00af5783423f823859f8b1475455b2a9b3c3a5a",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/next-horizon-brief.md,docs/roadmaps/agentic-dataops/state.md,pyproject.toml,src/adops/domain/environment.py,src/adops/domain/pii.py,src/adops/domain/pipeline.py,src/adops/interface/validate_command.py,tests/.DS_Store,tests/unit/domain/test_deploy_rerun.py,tests/unit/domain/test_pii.py,tests/unit/interface/test_mcp_server.py,tests/unit/interface/test_validate_command.py,uv.lock,.DS_Store,docs/.DS_Store,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.status.last_good.json,src/adops/domain/redaction.py,src/adops/infrastructure/pii_redact.py,tests/unit/domain/test_redaction.py,tests/unit/infrastructure/test_pii_redact.py,tests/unit/interface/test_validate_pii_rules.py\nChanged: src/adops/application/{pii_plan,run_lifecycle,run_pipeline,accept_schema,document_step,pii_cleanup}.py, src/adops/domain/pii.py, src/adops/infrastructure/{pii_rows,pii_redact,mongo_feed,dlt_sync}.py; tests: application/test_pii_plan.py, test_run_lifecycle_environment.py, test_run_pipeline.py, domain/test_pii.py, infrastructure/test_pii_rows.py, test_mongo_feed.py, test_dlt_sync.py; discoveries.md (1 line). pii.py, pii_redact.py, test_pii.py and discoveries.md were already dirty/untracked from phases 1-3.\nChange: build_pii_plan takes adops.yaml pii_rules, merges with Built-in Rules and stores a Redaction per redact column (unknown rule -> PipelineValidationError before the Sync; hash-style rule -> salt lookup via PiiPlan.hashes); apply_row and mongo_feed._row run redact() on text values (Mongo top-level and child.col; non-text passes through and flattens unchanged); plan_marker adds {redact: canonical rules} for redact columns, drop/hash bytes unchanged; DltSync._guarded finds RuleTimedOut in the cause chain and fails with the rule name only; hash_value moved to pii_redact (pii_rows re-exports) to avoid an import cycle. Amendment 1: shape/snapshot callers (run_pipeline, accept_schema, document_step, pii_cleanup) use new domain whole_column_treatments, so snapshot_treatments leaves Redaction out and a pii_rules rule never needs resolving there.",
+      "amendments": [
+        {
+          "at": "2026-12-09T11:14:04Z",
+          "by": "execute",
+          "reason": "run_pipeline, accept_schema, pii_cleanup and document_step call table_treatments(table, kind) with no rule library, so a redact column naming a pii_rules rule raises UnknownRedactionRule while computing loaded shapes and snapshot treatments; those callers need only drop/hash columns, so a domain whole_column_treatments replaces the call there. pii_redact imports hash_value from pii_rows, so redact() cannot be imported back without moving hash_value.",
+          "grounding": "src/adops/application/run_pipeline.py:408,615; src/adops/application/accept_schema.py:135,155; tests/unit/domain/test_pii.py:142 (default library raises on a user rule); src/adops/infrastructure/pii_redact.py:18",
+          "before": {
+            "filesAffected": [
+              "src/adops/application/pii_plan.py",
+              "src/adops/application/run_lifecycle.py",
+              "src/adops/infrastructure/pii_rows.py",
+              "src/adops/infrastructure/mongo_feed.py",
+              "src/adops/infrastructure/dlt_sync.py",
+              "tests/unit/application/test_pii_plan.py",
+              "tests/unit/infrastructure/test_pii_rows.py",
+              "tests/unit/infrastructure/test_mongo_feed.py",
+              "tests/unit/infrastructure/test_dlt_sync.py",
+              "src/adops/application/document_step.py (reads PiiPlan treatments via loaded_shape for Mongo facts; a Redaction treatment reaches it)",
+              "src/adops/domain/environment.py (reads pii_rules added in phase redaction-rule-model)",
+              "src/adops/application/pii_cleanup.py (snapshot_treatments leaves Redaction treatments out until phase reload-on-redaction-change saves them)"
+            ]
+          },
+          "after": {
+            "filesAffected": [
+              "src/adops/application/pii_plan.py",
+              "src/adops/application/run_lifecycle.py",
+              "src/adops/infrastructure/pii_rows.py",
+              "src/adops/infrastructure/mongo_feed.py",
+              "src/adops/infrastructure/dlt_sync.py",
+              "tests/unit/application/test_pii_plan.py",
+              "tests/unit/infrastructure/test_pii_rows.py",
+              "tests/unit/infrastructure/test_mongo_feed.py",
+              "tests/unit/infrastructure/test_dlt_sync.py",
+              "src/adops/application/document_step.py (reads PiiPlan treatments via loaded_shape for Mongo facts; a Redaction treatment reaches it)",
+              "src/adops/domain/environment.py (reads pii_rules added in phase redaction-rule-model)",
+              "src/adops/application/pii_cleanup.py (snapshot_treatments leaves Redaction treatments out until phase reload-on-redaction-change saves them)",
+              "src/adops/domain/pii.py (whole_column_treatments: drop/hash only, no rule lookup)",
+              "src/adops/application/run_pipeline.py (shape and snapshot callers use whole_column_treatments)",
+              "src/adops/application/accept_schema.py (same)",
+              "src/adops/infrastructure/pii_redact.py (hash_value moves here so pii_rows can import redact without a cycle)"
+            ]
+          }
+        }
+      ],
+      "unplannedFiles": [
+        "tests/unit/application/test_run_lifecycle_environment.py",
+        "tests/unit/application/test_run_pipeline.py",
+        "tests/unit/domain/test_pii.py"
+      ],
+      "completedAt": "2026-12-09T11:36:56Z",
+      "gateRun": [
+        {
+          "name": "unit+coverage (g1, g3/g4 purity)",
+          "command": "ADOPS_TEST_POSTGRES_DSN=postgresql://postgres:adops@localhost:55432/postgres uv run pytest tests/unit --cov --cov-report=term-missing",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff (g2)",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier guard (g6)",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "redact-rows-before-load",
+        "dimensionScores": [
+          {
+            "dimensionId": "no-raw-match-reaches-load",
+            "score": 10,
+            "pass": true,
+            "evidence": "SQL, Mongo top-level, Child-table and non-text redact columns tested; plus variant-column redaction, real dlt loads, and a ValueError on an unknown treatment instead of a raw load"
+          },
+          {
+            "dimensionId": "fail-before-any-row",
+            "score": 9,
+            "pass": true,
+            "evidence": "All four plan-level criteria met; unknown rule asserted at run level with no Sync calls; the hash-style missing-salt case is asserted at plan level only"
+          },
+          {
+            "dimensionId": "marker-discards-stale-package",
+            "score": 10,
+            "pass": true,
+            "evidence": "Literal pre-phase hex values checked independently; a pattern edit changes the marker; a real stale package is dropped under an older rule"
+          },
+          {
+            "dimensionId": "timeout-fails-sync-sanitized",
+            "score": 10,
+            "pass": true,
+            "evidence": "Found two wrappers deep with the value absent from the whole chain; real dlt SQL and Mongo timeouts; loop guard tested"
+          },
+          {
+            "dimensionId": "regex-stays-in-infrastructure",
+            "score": 9,
+            "pass": true,
+            "evidence": "Purity test passes; no pii_redact import under application; redact() is called only from pii_rows.treat_value"
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "reload-on-redaction-change",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-09T11:44:27Z",
+      "baseRef": "c00af5783423f823859f8b1475455b2a9b3c3a5a",
+      "baseDirty": true,
+      "notes": "Already dirty at start (base c00af57, uncommitted h41 phases 1-4): every path git status listed at session start, including redaction.py, pii_cleanup.py, accept_schema.py, run_pipeline.py, test_run_pipeline.py.\nChanged this phase: src/adops/domain/redaction.py (Redaction.definitions/from_definitions), src/adops/application/{ports,pii_cleanup,accept_schema,run_pipeline}.py, src/adops/infrastructure/{adops_store,environment_warehouse}.py; tests: application/{fakes,test_pii_cleanup,test_accept_schema,test_run_pipeline}.py, infrastructure/adops_store/test_adops_store_snapshots.py. document_step.py needed no change (it already shapes with whole_column_treatments, so redact is raw).\nChange: snapshot store port/store/fake take ColumnTreatment; pii_json encodes redact as {column: {redact: [rule definitions]}} and drop/hash as before; snapshot_treatments now saves Redaction (phase-4 exclusion removed); new pii_cleanup.tables_to_reload_for_redaction reloads on any redaction difference (no record counts); PlannedStep and accept_schema get the merged rule library from adops.yaml and union it into the existing reload path (same note, volume skip).\nCompensation known: set pii_json to NULL on rows with a redact entry; next run reloads.",
+      "unplannedFiles": [
+        "src/adops/domain/redaction.py",
+        "tests/unit/application/test_accept_schema.py",
+        "tests/unit/application/test_run_pipeline.py"
+      ],
+      "completedAt": "2026-12-09T11:57:54Z",
+      "gradeResult": {
+        "phaseId": "reload-on-redaction-change",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "pii-json-roundtrip-backward-compatible",
+            "score": 10,
+            "pass": true,
+            "evidence": "DuckDB+Postgres: mixed hash/drop/redact round-trip incl. read-only reader; h40 literal decodes; drop/hash bytes identical; raw JSON holds full rule definitions (pattern, mask, luhn), not names."
+          },
+          {
+            "dimensionId": "any-redaction-change-reloads",
+            "score": 10,
+            "pass": true,
+            "evidence": "Separate tables_to_reload_for_redaction; add/remove/reorder/pattern/replacement/removed/no-record cases, Child orders__items.note reloads orders, loosened hash->keep beside redact reloads nothing; run-level second run reloads nothing and pattern edit reloads."
+          },
+          {
+            "dimensionId": "loaded-shape-redact-is-raw-text",
+            "score": 9,
+            "pass": true,
+            "evidence": "Redact keeps Source type in loaded_shape, SQL and Mongo accept_schema tests show no Breaking Change; reload note and volume skip asserted. No test puts redact on a non-text SQL column."
+          },
+          {
+            "dimensionId": "ports-stay-pure",
+            "score": 9,
+            "pass": true,
+            "evidence": "Port uses domain ColumnTreatment; purity test passes."
+          }
+        ]
+      },
+      "gateRun": "ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov (4566 passed, 100%); uv run ruff check; uv run python scripts/identifier_guard.py. Not run: tests/connectors, e2e (final phase)."
+    },
+    {
+      "phaseId": "fingerprint-used-rules",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-09T13:05:44Z",
+      "baseRef": "c00af5783423f823859f8b1475455b2a9b3c3a5a",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/next-horizon-brief.md,docs/roadmaps/agentic-dataops/state.md,pyproject.toml,src/adops/application/accept_schema.py,src/adops/application/document_step.py,src/adops/application/pii_cleanup.py,src/adops/application/pii_plan.py,src/adops/application/ports.py,src/adops/application/run_lifecycle.py,src/adops/application/run_pipeline.py,src/adops/domain/environment.py,src/adops/domain/pii.py,src/adops/domain/pipeline.py,src/adops/infrastructure/adops_store.py,src/adops/infrastructure/dlt_sync.py,src/adops/infrastructure/environment_warehouse.py,src/adops/infrastructure/mongo_feed.py,src/adops/infrastructure/pii_rows.py,src/adops/interface/validate_command.py,tests/.DS_Store,tests/unit/application/fakes.py,tests/unit/application/test_accept_schema.py,tests/unit/application/test_pii_cleanup.py,tests/unit/application/test_pii_plan.py,tests/unit/application/test_run_lifecycle_environment.py,tests/unit/application/test_run_pipeline.py,tests/unit/domain/test_deploy_rerun.py,tests/unit/domain/test_pii.py,tests/unit/infrastructure/adops_store/test_adops_store_snapshots.py,tests/unit/infrastructure/test_dlt_sync.py,tests/unit/infrastructure/test_mongo_feed.py,tests/unit/infrastructure/test_pii_rows.py,tests/unit/interface/test_mcp_server.py,tests/unit/interface/test_validate_command.py,uv.lock,.DS_Store,docs/.DS_Store,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.status.last_good.json,src/adops/domain/redaction.py,src/adops/infrastructure/pii_redact.py,tests/unit/domain/test_redaction.py,tests/unit/infrastructure/test_pii_redact.py,tests/unit/interface/test_validate_pii_rules.py | Changed: src/adops/domain/branch_environment.py, src/adops/domain/pii.py (already dirty), src/adops/application/run_pipeline.py (already dirty), src/adops/application/run_lifecycle.py (already dirty), tests/unit/domain/test_branch_environment.py, tests/unit/application/test_run_lifecycle_branch.py, tests/unit/application/test_run_lifecycle_deploy.py, tests/unit/application/test_run_lifecycle_environment.py (already dirty), tests/unit/application/test_run_pipeline.py (already dirty), tests/unit/interface/test_run_command.py, tests/e2e/test_server.py. step_fingerprint takes optional used_rules and folds their canonical JSON only when non-empty; new domain pii.used_rules(step, library) collects the rules every redact column names (Child-table keys included, unknown names skipped for the PII Plan to report); current_fingerprints now requires the rule library and plan_branch_run, plan_deploy_run and _saving_fingerprints all pass merge_rules(settings.pii_rules)[0]. Test callers pass BUILTIN_RULES. Pre-check: unit gate 4580 passed with 100% coverage, ruff clean.",
+      "unplannedFiles": [
+        "src/adops/domain/pii.py",
+        "tests/unit/application/test_run_lifecycle_deploy.py",
+        "tests/unit/application/test_run_lifecycle_environment.py",
+        "tests/unit/application/test_run_pipeline.py",
+        "tests/e2e/test_server.py"
+      ],
+      "completedAt": "2026-12-09T13:27:11Z",
+      "gateRun": [
+        {
+          "name": "unit (g1, incl. g3/g4 purity)",
+          "command": "ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov --cov-report=term-missing",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff (g2)",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard (g6)",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "fingerprint-used-rules",
+        "scores": [
+          {
+            "dimensionId": "only-users-of-edited-rule-change",
+            "score": 9,
+            "minScore": 8,
+            "evidence": "Domain tests: pattern edit, Built-in override changes email Step not phone Step, unused rule changes none, Child-table key collected. plan_deploy_run: email Pipeline restarts at 0, billing (phone) None. Not 10: Pipelines planned in separate helper calls, not one two-Pipeline deploy."
+          },
+          {
+            "dimensionId": "old-fingerprints-unchanged",
+            "score": 10,
+            "minScore": 9,
+            "evidence": "Rules part added only when non-empty; None and {} pinned to literal digests for Transform and Sync Steps, recomputed against base algorithm."
+          },
+          {
+            "dimensionId": "all-callers-agree",
+            "score": 10,
+            "minScore": 8,
+            "evidence": "current_fingerprints rules param required; all 4 call sites pass merge_rules(settings.pii_rules)[0]; save-then-deploy round trip with user pii_rules gives all UNCHANGED; Branch rule edit re-syncs from Step 0."
+          },
+          {
+            "dimensionId": "fingerprint-domain-pure",
+            "score": 9,
+            "minScore": 9,
+            "evidence": "Pure JSON folding and comprehension in domain; settings parsed in application; purity tests pass."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "redact-connector-proof",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-09T13:28:17Z",
+      "baseRef": "c00af5783423f823859f8b1475455b2a9b3c3a5a",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/next-horizon-brief.md,docs/roadmaps/agentic-dataops/state.md,pyproject.toml,src/adops/application/accept_schema.py,src/adops/application/document_step.py,src/adops/application/pii_cleanup.py,src/adops/application/pii_plan.py,src/adops/application/ports.py,src/adops/application/run_lifecycle.py,src/adops/application/run_pipeline.py,src/adops/domain/branch_environment.py,src/adops/domain/environment.py,src/adops/domain/pii.py,src/adops/domain/pipeline.py,src/adops/infrastructure/adops_store.py,src/adops/infrastructure/dlt_sync.py,src/adops/infrastructure/environment_warehouse.py,src/adops/infrastructure/mongo_feed.py,src/adops/infrastructure/pii_rows.py,src/adops/interface/validate_command.py,tests/.DS_Store,tests/e2e/test_server.py,tests/unit/application/fakes.py,tests/unit/application/test_accept_schema.py,tests/unit/application/test_pii_cleanup.py,tests/unit/application/test_pii_plan.py,tests/unit/application/test_run_lifecycle_branch.py,tests/unit/application/test_run_lifecycle_deploy.py,tests/unit/application/test_run_lifecycle_environment.py,tests/unit/application/test_run_pipeline.py,tests/unit/domain/test_branch_environment.py,tests/unit/domain/test_deploy_rerun.py,tests/unit/domain/test_pii.py,tests/unit/infrastructure/adops_store/test_adops_store_snapshots.py,tests/unit/infrastructure/test_dlt_sync.py,tests/unit/infrastructure/test_mongo_feed.py,tests/unit/infrastructure/test_pii_rows.py,tests/unit/interface/test_mcp_server.py,tests/unit/interface/test_run_command.py,tests/unit/interface/test_validate_command.py,uv.lock,.DS_Store,docs/.DS_Store,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-41-pii-redaction-rules-roadmap.status.last_good.json,src/adops/domain/redaction.py,src/adops/infrastructure/pii_redact.py,tests/unit/domain/test_redaction.py,tests/unit/infrastructure/test_pii_redact.py,tests/unit/interface/test_validate_pii_rules.py | Changed: tests/connectors/test_pii.py (3 sql_only cases: email+card redact incl. Luhn-invalid kept, rule-pattern edit reloads all 4 rows with no record, runaway (a|aa)+$ fails naming the rule not the value; PEOPLE notes now free text), tests/connectors/test_mongodb_documents.py (3 cases: top-level + Child-table redact, rule edit reloads an Incremental collection, runaway rule on a Child-table column), tests/connectors/conftest.py (ProjectOnDisk.run/write take pii_rules), docs/adr/0023 (new), ADR-0022 loosening + never-scanned lines point at ADR-0023, README redact section + feature bullet, GLOSSARY Redaction Rule/Built-in Rule/Replacement Style/Validator/Rule Time Limit and PII Setting Avoid line. Local: connectors mysql 21 passed 26s, mssql 19 passed 37s, mongodb 27 passed 45s; unit 4580 passed 100% cov; ruff clean; README example validated in a scratch project. | Commit d47a48f on h41-pii-redaction-rules, draft PR #6, CI 48315162777 green first run (all 7 jobs).",
+      "unplannedFiles": [
+        "tests/connectors/conftest.py"
+      ],
+      "completedAt": "2026-12-09T14:08:43Z",
+      "gateRun": [
+        {
+          "name": "unit+coverage (g1)",
+          "command": "ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov --cov-report=term-missing",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff (g2)",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier guard (g6)",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "connector mysql (g8)",
+          "command": "uv run pytest tests/connectors -k mysql",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "connector mssql (g8)",
+          "command": "uv run pytest tests/connectors -k mssql",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "connector mongodb (g8)",
+          "command": "uv run pytest tests/connectors -k mongodb",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "CI on draft PR #6",
+          "command": "gh run view 48315162777",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "redact-connector-proof",
+        "scores": [
+          {
+            "dimensionId": "real-db-no-raw-match",
+            "score": 10,
+            "pass": true,
+            "evidence": "Exact loaded values plus raw-string scan on MySQL, SQL Server, MariaDB (CI) and a Mongo Child table; Luhn-invalid card kept."
+          },
+          {
+            "dimensionId": "real-db-reload-and-timeout",
+            "score": 10,
+            "pass": true,
+            "evidence": "Reload asserts rows_loaded full count, no record, reload note and every row on the new replacement (SQL + Mongo Incremental); timeout asserts FAILED, rule named, value absent, nothing loaded; connector CI jobs 55s-1m24s."
+          },
+          {
+            "dimensionId": "docs-match-behaviour",
+            "score": 10,
+            "pass": true,
+            "evidence": "ADR-0023 checked against code; ADR-0022 lines point to it; Glossary terms added; README example validates in a scratch project and a broken no_match example is caught."
+          },
+          {
+            "dimensionId": "identifier-guard-clean",
+            "score": 9,
+            "pass": true,
+            "evidence": "Guard exit 0 locally and in CI; no IPv4 literals in docs; pre-commit hook active for d47a48f."
+          }
+        ],
+        "overallPass": true
+      }
+    }
+  ]
+}

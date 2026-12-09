@@ -5,7 +5,9 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from enum import Enum
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal, get_args
+
+from pydantic import ValidationError
 
 from adops.domain.document_shape import (
     FIELD_PATH_SEPARATOR,
@@ -14,13 +16,16 @@ from adops.domain.document_shape import (
     column_name,
 )
 from adops.domain.environment import FINGERPRINT_ENVIRONMENTS
+from adops.domain.errors import RuleViolation
+from adops.domain.redaction import BUILTIN_RULES, Redaction, RedactionRule, RedactSetting, resolve
 from adops.domain.schema_snapshot import TableShape
 
 if TYPE_CHECKING:
     from adops.domain.checks import SourceFacts
     from adops.domain.pipeline import Problems, Step, SyncTable
 
-type PiiSetting = Literal["drop", "hash", "keep"]
+type WholeColumnSetting = Literal["drop", "hash", "keep"]
+type PiiSetting = WholeColumnSetting | RedactSetting
 
 HASHED_COLUMN_TYPE = "text"
 MONGODB_ID = "_id"
@@ -31,6 +36,7 @@ PII_ON_CURSOR = (
 PII_ON_MONGODB_ID = "is the document _id; merge loads need it as it is, so pii cannot be set on it"
 PII_ON_TYPE_PIN = "has a type pin in columns; remove the pin or the pii setting"
 PII_ON_RENAME_TARGET = "is a renamed column; remove the rename or the pii setting"
+PII_SETTING_SHAPE = "must be drop, hash, keep or {redact: [rule names]}"
 
 _LIKELY_PII_TOKENS = frozenset(
     {
@@ -62,6 +68,8 @@ class PiiTreatment(Enum):
 
 _STRICTNESS = {PiiTreatment.RAW: 0, PiiTreatment.HASH: 1, PiiTreatment.DROP: 2}
 
+type ColumnTreatment = PiiTreatment | Redaction
+
 
 class EnvironmentKind(Enum):
     STAGE = "stage"
@@ -69,6 +77,32 @@ class EnvironmentKind(Enum):
     DEV = "dev"
     BRANCH = "branch"
     OTHER = "other"
+
+
+def parse_pii_settings(pii: Any) -> Any:
+    """Read each pii: value as one of its two forms, so a bad value gets one problem, not two."""
+    if not isinstance(pii, dict):
+        return pii
+    problems: Problems = []
+    parsed = {}
+    for column, setting in pii.items():
+        if isinstance(setting, dict):
+            try:
+                parsed[column] = RedactSetting.model_validate(setting)
+            except ValidationError as error:
+                problems.extend(
+                    ((column, *detail["loc"]), detail["msg"])
+                    for detail in error.errors(include_input=False, include_url=False)
+                )
+        elif setting in get_args(WholeColumnSetting.__value__) or isinstance(
+            setting, RedactSetting
+        ):
+            parsed[column] = setting
+        else:
+            problems.append(((column,), PII_SETTING_SHAPE))
+    if problems:
+        raise RuleViolation(problems)
+    return parsed
 
 
 def environment_kind(name: str, is_branch: bool) -> EnvironmentKind:
@@ -82,7 +116,14 @@ def environment_kind(name: str, is_branch: bool) -> EnvironmentKind:
     return EnvironmentKind.OTHER
 
 
-def treatment(setting: PiiSetting, kind: EnvironmentKind) -> PiiTreatment:
+def treatment(
+    setting: PiiSetting,
+    kind: EnvironmentKind,
+    rules: Mapping[str, RedactionRule] = BUILTIN_RULES,
+) -> ColumnTreatment:
+    """Redaction is the same in every Environment; `rules` is the Project's rule library."""
+    if isinstance(setting, RedactSetting):
+        return resolve(setting.redact, rules)
     if setting == "drop":
         return PiiTreatment.DROP
     if setting == "keep" and kind.value in FINGERPRINT_ENVIRONMENTS:
@@ -90,10 +131,26 @@ def treatment(setting: PiiSetting, kind: EnvironmentKind) -> PiiTreatment:
     return PiiTreatment.HASH
 
 
-def table_treatments(table: SyncTable, kind: EnvironmentKind) -> dict[str, PiiTreatment]:
+def table_treatments(
+    table: SyncTable,
+    kind: EnvironmentKind,
+    rules: Mapping[str, RedactionRule] = BUILTIN_RULES,
+) -> dict[str, ColumnTreatment]:
     """The columns of one table that do not load as they are, keyed as written in pii:."""
-    treatments = {column: treatment(setting, kind) for column, setting in (table.pii or {}).items()}
+    treatments = {
+        column: treatment(setting, kind, rules) for column, setting in (table.pii or {}).items()
+    }
     return {column: done for column, done in treatments.items() if done is not PiiTreatment.RAW}
+
+
+def whole_column_treatments(table: SyncTable, kind: EnvironmentKind) -> dict[str, PiiTreatment]:
+    """The drop and hash columns only: a redact column lands with its own type and shape."""
+    return {
+        column: done
+        for column, setting in (table.pii or {}).items()
+        if not isinstance(setting, RedactSetting)
+        and (done := treatment(setting, kind)) is not PiiTreatment.RAW
+    }
 
 
 def has_keep_column(table: SyncTable) -> bool:
@@ -108,9 +165,26 @@ def first_keep_sync_index(steps: Sequence[Step]) -> int | None:
     return None
 
 
+def used_rules(step: Step, rules: Mapping[str, RedactionRule]) -> dict[str, RedactionRule]:
+    """The rules a Sync Step's redact columns name, Child-table columns included.
+
+    A name `rules` lacks is left out: building the PII Plan reports it.
+    """
+    if step.type != "sync":
+        return {}
+    names = {
+        name
+        for table in step.tables
+        for setting in (table.pii or {}).values()
+        if isinstance(setting, RedactSetting)
+        for name in setting.redact
+    }
+    return {name: rules[name] for name in sorted(names) if name in rules}
+
+
 def loaded_shape(
     shape: TableShape,
-    treatments: Mapping[str, PiiTreatment],
+    treatments: Mapping[str, ColumnTreatment],
     child_table: str | None = None,
 ) -> TableShape:
     """The shape a table lands with; `child_table` names a Child table, None the main table."""
@@ -124,8 +198,8 @@ def loaded_shape(
 
 
 def own_treatments(
-    treatments: Mapping[str, PiiTreatment], child_table: str | None
-) -> dict[str, PiiTreatment]:
+    treatments: Mapping[str, ColumnTreatment], child_table: str | None
+) -> dict[str, ColumnTreatment]:
     """The treatments of one loaded table's own columns, keyed by column."""
     own = {}
     for key, done in treatments.items():
@@ -136,15 +210,23 @@ def own_treatments(
 
 
 def tightened_columns(
-    recorded: Mapping[str, PiiTreatment] | None, current: Mapping[str, PiiTreatment]
+    recorded: Mapping[str, ColumnTreatment] | None, current: Mapping[str, ColumnTreatment]
 ) -> frozenset[str]:
-    """Columns now treated more strictly than when last loaded; no record means none."""
+    """Columns now dropped or hashed more strictly than when last loaded; no record means none.
+
+    Redaction columns are left out: any change to them reloads on its own rule.
+    """
     before = recorded or {}
     return frozenset(
         column
         for column, done in current.items()
-        if _STRICTNESS[done] > _STRICTNESS[before.get(column, PiiTreatment.RAW)]
+        if isinstance(done, PiiTreatment)
+        and _STRICTNESS[done] > _STRICTNESS[_whole_column(before.get(column))]
     )
+
+
+def _whole_column(recorded: ColumnTreatment | None) -> PiiTreatment:
+    return recorded if isinstance(recorded, PiiTreatment) else PiiTreatment.RAW
 
 
 def pii_on_keys(table: SyncTable) -> Problems:

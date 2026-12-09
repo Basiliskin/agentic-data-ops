@@ -13,15 +13,26 @@ from adops.domain.pii import (
     has_keep_column,
     likely_pii_name,
     loaded_shape,
+    parse_pii_settings,
     source_column_names,
     table_treatments,
     tightened_columns,
     treatment,
     unmarked_likely_pii,
     unmarked_source_pii,
+    whole_column_treatments,
     written_column_names,
 )
 from adops.domain.pipeline import Pipeline, SyncStep, SyncTable
+from adops.domain.redaction import (
+    BUILTIN_RULES,
+    Redaction,
+    RedactionRule,
+    RedactSetting,
+    UnknownRedactionRule,
+    merge_rules,
+    resolve,
+)
 from adops.domain.schema_snapshot import TableShape
 
 DROP, HASH, RAW = PiiTreatment.DROP, PiiTreatment.HASH, PiiTreatment.RAW
@@ -101,10 +112,51 @@ def test_table_treatments_lists_only_the_columns_that_do_not_load_as_they_are():
     assert table_treatments(customers(), DEV) == {}
 
 
+EMAIL_RULES = RedactSetting(redact=["email"])
+EMAIL_REDACTION = Redaction((("email", BUILTIN_RULES["email"]),))
+
+
+@pytest.mark.parametrize("kind", list(EnvironmentKind))
+def test_a_redact_setting_is_the_same_redaction_in_every_environment_kind(kind):
+    assert treatment(EMAIL_RULES, kind) == EMAIL_REDACTION
+
+
+def test_table_treatments_maps_a_redact_column_to_its_redaction_never_to_a_hash():
+    table = customers(pii={"notes": EMAIL_RULES, "ssn": "drop", "name": "keep"})
+
+    for kind in (STAGE, DEV):
+        treatments = table_treatments(table, kind)
+        assert treatments["notes"] == EMAIL_REDACTION
+        assert treatments["notes"] is not HASH
+    assert "name" not in table_treatments(table, STAGE)
+
+
+def test_table_treatments_resolves_redact_columns_against_the_given_rule_library():
+    ticket = RedactionRule(pattern=r"TCK-\d+")
+    library, _ = merge_rules({"ticket": ticket, "email": ticket})
+    table = customers(pii={"notes": RedactSetting(redact=["ticket", "email"])})
+
+    assert table_treatments(table, PROD, library) == {
+        "notes": resolve(["ticket", "email"], library)
+    }
+    with pytest.raises(UnknownRedactionRule, match="ticket"):
+        table_treatments(table, PROD)
+
+
+def test_whole_column_treatments_leave_redact_columns_out_without_looking_up_their_rules():
+    table = customers(
+        pii={"notes": RedactSetting(redact=["not_a_rule"]), "ssn": "drop", "name": "keep"}
+    )
+
+    assert whole_column_treatments(table, STAGE) == {"ssn": DROP}
+    assert whole_column_treatments(table, DEV) == {"ssn": DROP, "name": HASH}
+
+
 def test_only_a_keep_entry_makes_a_keep_column():
     assert has_keep_column(customers(pii={"name": "keep"})) is True
     assert has_keep_column(customers(pii={"email": "hash", "ssn": "drop"})) is False
     assert has_keep_column(customers()) is False
+    assert has_keep_column(customers(pii={"notes": RedactSetting(redact=["email"])})) is False
 
 
 SHAPE = TableShape({"id": "bigint", "email": "text", "age": "bigint", "ssn": "text"})
@@ -114,6 +166,14 @@ def test_loaded_shape_removes_dropped_columns_and_types_hashed_ones_text():
     shape = loaded_shape(SHAPE, {"ssn": DROP, "age": HASH, "orders__items.x": HASH})
 
     assert dict(shape.columns) == {"id": "bigint", "email": "text", "age": "text"}
+
+
+def test_loaded_shape_keeps_a_redact_columns_own_type():
+    assert loaded_shape(SHAPE, {"email": EMAIL_REDACTION, "ssn": DROP}).columns == {
+        "id": "bigint",
+        "email": "text",
+        "age": "bigint",
+    }
 
 
 def test_loaded_shape_is_unchanged_without_treatments():
@@ -154,6 +214,7 @@ def test_the_first_keep_sync_step_is_found_after_steps_before_it():
 
 def test_no_keep_column_means_no_branch_resync():
     assert first_keep_sync_index(steps_of(sync("a", {"email": "hash", "ssn": "drop"}))) is None
+    assert first_keep_sync_index(steps_of(sync("a", {"notes": {"redact": ["email"]}}))) is None
     assert first_keep_sync_index(steps_of(sync("a"), TRANSFORM)) is None
 
 
@@ -181,8 +242,31 @@ def test_a_table_without_pii_dumps_no_pii_key_and_keeps_its_old_fingerprint():
 def test_setting_or_changing_pii_changes_the_step_fingerprint():
     hashed = fingerprint(STEP_WITHOUT_PII, {"email": "hash"})
     dropped = fingerprint(STEP_WITHOUT_PII, {"email": "drop"})
+    redacted = fingerprint(STEP_WITHOUT_PII, {"email": {"redact": ["email"]}})
+    reordered = fingerprint(STEP_WITHOUT_PII, {"email": {"redact": ["phone", "email"]}})
 
-    assert len({FINGERPRINT_BEFORE_PII, hashed, dropped}) == 3
+    assert len({FINGERPRINT_BEFORE_PII, hashed, dropped, redacted, reordered}) == 5
+
+
+# canonical_step_json of a Sync Step with pii: {email: hash}, as written before redact existed.
+HASHED_STEP_JSON = (
+    '{"name":"sync_shop","source":"shop","tables":[{"checks":[],"cursor":"updated_at",'
+    '"mode":"incremental","name":"customers","pii":{"email":"hash"},"primary_key":"id",'
+    '"skip_checks":null}],"type":"sync"}'
+)
+# step_fingerprint of HASHED_STEP_JSON, computed before redact existed.
+FINGERPRINT_HASHED = "c846b72435659729f7d58e0a580a117d2b662d6c3edd12b29afb18b960fc3a2c"
+
+
+def test_a_string_pii_setting_dumps_byte_identically_to_before_redact_existed():
+    data = {
+        **STEP_WITHOUT_PII,
+        "tables": [{**STEP_WITHOUT_PII["tables"][0], "pii": {"email": "hash"}}],
+    }
+    step = SyncStep.model_validate(data)
+
+    assert canonical_step_json(step) == HASHED_STEP_JSON
+    assert fingerprint(STEP_WITHOUT_PII, {"email": "hash"}) == FINGERPRINT_HASHED
 
 
 def table_yaml(settings: str, mode: str = "full_refresh", primary_key: str = "id") -> str:
@@ -199,24 +283,63 @@ def problems_of(text: str) -> tuple[str, ...]:
     return caught.value.problems
 
 
-@pytest.mark.parametrize("setting", ["drop", "hash", "keep"])
+REDACT = "{redact: [email]}"
+
+
+@pytest.mark.parametrize("setting", ["drop", "hash", "keep", REDACT])
 def test_pii_on_the_primary_key_is_refused_for_every_setting(setting):
     assert problems_of(table_yaml(f"        pii: {{id: {setting}}}\n")) == (
         f"steps[0].tables[0].pii.id: {PRIMARY_KEY}",
     )
 
 
-def test_pii_on_the_incremental_cursor_is_refused():
-    settings = "        cursor: updated_at\n        pii: {updated_at: hash}\n"
+@pytest.mark.parametrize("setting", ["hash", REDACT])
+def test_pii_on_the_incremental_cursor_is_refused(setting):
+    settings = f"        cursor: updated_at\n        pii: {{updated_at: {setting}}}\n"
     text = table_yaml(settings, "incremental")
 
     assert problems_of(text) == (f"steps[0].tables[0].pii.updated_at: {CURSOR}",)
 
 
-def test_a_pii_value_outside_drop_hash_keep_is_refused():
-    (problem,) = problems_of(table_yaml("        pii: {email: mask}\n"))
+@pytest.mark.parametrize("value", ["mask", "3", "[email]", "null"])
+def test_a_pii_value_outside_its_two_forms_gets_one_problem(value):
+    assert problems_of(table_yaml(f"        pii: {{email: {value}}}\n")) == (
+        "steps[0].tables[0].pii.email: must be drop, hash, keep or {redact: [rule names]}",
+    )
 
-    assert problem.startswith("steps[0].tables[0].pii.email: ")
+
+@pytest.mark.parametrize(
+    ("value", "problem"),
+    [
+        ("{redact: []}", "pii.email.redact: List should have at least 1 item"),
+        ("{redact: ['']}", "pii.email.redact[0]: String should have at least 1 character"),
+        ("{redact: [email], extra: 1}", "pii.email.extra: Extra inputs are not permitted"),
+        ("{}", "pii.email.redact: Field required"),
+    ],
+    ids=["no-rules", "empty-name", "extra-key", "no-redact-key"],
+)
+def test_a_redact_setting_needs_at_least_one_rule_name_and_nothing_else(value, problem):
+    (found,) = problems_of(table_yaml(f"        pii: {{email: {value}}}\n"))
+
+    assert found.startswith("steps[0].tables[0]." + problem)
+
+
+def test_a_redact_setting_loads_in_its_listed_order_beside_the_string_settings():
+    pipeline = load_pipeline(
+        table_yaml("        pii: {notes: {redact: [phone, email]}, ssn: drop}\n")
+    )
+
+    assert pipeline.steps[0].tables[0].pii == {
+        "notes": RedactSetting(redact=["phone", "email"]),
+        "ssn": "drop",
+    }
+
+
+def test_pii_settings_that_are_not_a_mapping_are_left_to_the_model():
+    assert parse_pii_settings(None) is None
+    assert parse_pii_settings(["email"]) == ["email"]
+    setting = RedactSetting(redact=["email"])
+    assert parse_pii_settings({"notes": setting}) == {"notes": setting}
 
 
 def test_a_dotted_pii_key_must_name_a_column_of_a_child_table():
@@ -265,14 +388,16 @@ def test_a_mongodb_incremental_cursor_with_pii_is_refused():
     assert problems_of(one_table(table)) == (f"steps[0].tables[0].pii.at: {CURSOR}",)
 
 
-def test_pii_on_mongodb_id_is_refused_as_the_primary_key():
-    table = "{name: orders, mode: full_refresh, primary_key: _id, pii: {_id: hash}}"
+@pytest.mark.parametrize("setting", ["hash", REDACT])
+def test_pii_on_mongodb_id_is_refused_as_the_primary_key(setting):
+    table = f"{{name: orders, mode: full_refresh, primary_key: _id, pii: {{_id: {setting}}}}}"
 
     assert problems_of(one_table(table)) == (f"steps[0].tables[0].pii._id: {PRIMARY_KEY}",)
 
 
-def test_pii_on_mongodb_id_is_refused_when_another_column_is_the_primary_key():
-    table = "{name: orders, mode: full_refresh, primary_key: code, pii: {_id: drop}}"
+@pytest.mark.parametrize("setting", ["drop", REDACT])
+def test_pii_on_mongodb_id_is_refused_when_another_column_is_the_primary_key(setting):
+    table = f"{{name: orders, mode: full_refresh, primary_key: code, pii: {{_id: {setting}}}}}"
 
     assert source_problems(table) == (
         "steps[0].tables[0].primary_key: must be _id for a mongodb Source",
@@ -280,11 +405,12 @@ def test_pii_on_mongodb_id_is_refused_when_another_column_is_the_primary_key():
     )
 
 
+@pytest.mark.parametrize("setting", ["hash", REDACT])
 @pytest.mark.parametrize("key", ["price", "orders__items.qty"])
-def test_pii_on_a_mongodb_type_pinned_column_is_refused(key):
+def test_pii_on_a_mongodb_type_pinned_column_is_refused(key, setting):
     table = (
         "{name: orders, mode: full_refresh, primary_key: _id,"
-        f" columns: {{'{key}': bigint}}, pii: {{'{key}': hash}}}}"
+        f" columns: {{'{key}': bigint}}, pii: {{'{key}': {setting}}}}}"
     )
 
     assert source_problems(table) == (f"steps[0].tables[0].pii.{key}: {TYPE_PIN}",)
@@ -299,10 +425,11 @@ def test_pii_on_a_mongodb_type_pinned_column_is_refused(key):
         ("{items.skuCode: sku}", "orders__items.sku"),
     ],
 )
-def test_pii_on_a_mongodb_rename_target_is_refused(rename, key):
+@pytest.mark.parametrize("setting", ["hash", REDACT])
+def test_pii_on_a_mongodb_rename_target_is_refused(rename, key, setting):
     table = (
         f"{{name: orders, mode: full_refresh, primary_key: _id, rename: {rename},"
-        f" pii: {{'{key}': hash}}}}"
+        f" pii: {{'{key}': {setting}}}}}"
     )
 
     assert source_problems(table) == (f"steps[0].tables[0].pii.{key}: {RENAME_TARGET}",)
@@ -370,7 +497,7 @@ def pii_table(**fields):
     return SyncTable(name="customers", mode="full_refresh", primary_key="id", **fields)
 
 
-@pytest.mark.parametrize("setting", ["drop", "hash", "keep"])
+@pytest.mark.parametrize("setting", ["drop", "hash", "keep", RedactSetting(redact=["email"])])
 def test_a_column_with_any_pii_setting_is_not_unmarked(setting):
     table = pii_table(pii={"email": setting})
 
@@ -492,4 +619,25 @@ HASH, DROP, RAW = PiiTreatment.HASH, PiiTreatment.DROP, PiiTreatment.RAW
     ],
 )
 def test_tightened_columns_are_the_ones_now_treated_more_strictly(recorded, current, expected):
+    assert tightened_columns(recorded, current) == expected
+
+
+@pytest.mark.parametrize(
+    ("recorded", "current", "expected"),
+    [
+        ({"notes": EMAIL_REDACTION}, {"notes": EMAIL_REDACTION}, set()),
+        ({}, {"notes": EMAIL_REDACTION}, set()),
+        (None, {"notes": EMAIL_REDACTION, "email": HASH}, {"email"}),
+        ({"notes": EMAIL_REDACTION}, {"notes": HASH}, {"notes"}),
+        ({"notes": DROP}, {"notes": EMAIL_REDACTION}, set()),
+    ],
+    ids=[
+        "redaction-both",
+        "redaction-new",
+        "beside-hash",
+        "redaction-to-hash",
+        "drop-to-redaction",
+    ],
+)
+def test_tightened_columns_never_ranks_a_redaction(recorded, current, expected):
     assert tightened_columns(recorded, current) == expected

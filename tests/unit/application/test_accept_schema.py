@@ -42,6 +42,7 @@ from adops.domain.checks import SourceFacts
 from adops.domain.document_shape import ChildLoadFacts
 from adops.domain.errors import PipelineValidationError
 from adops.domain.pii import EnvironmentKind, PiiTreatment
+from adops.domain.redaction import BUILTIN_RULES, resolve
 from adops.domain.schema_snapshot import BreakingChange, BreakingChangeKind, TableShape
 
 ORDERS_BEFORE = {"id": "integer", "updated_at": "timestamptz", "customer_id": "integer"}
@@ -875,3 +876,38 @@ def test_accepting_a_newly_hashed_child_table_text_column_reloads_its_collection
     assert accepted.changes == ()
     assert accepted.reloaded_tables == ("orders",)
     assert store.treatments[ITEMS_SNAPSHOT] == {"qty": PiiTreatment.HASH}
+
+
+REDACT_EMAIL = KEEP_EMAIL.replace("pii: {email: keep}", "pii: {email: {redact: [email]}}")
+
+
+def test_accepting_a_redact_column_keeps_its_source_type_and_reloads_the_table_once():
+    store = customers_store()
+    sync = RecordingSync(source_facts={"customers": facts_with_types(CUSTOMERS_BEFORE)})
+
+    accepted = accept("customers", REDACT_EMAIL, sync=sync, store=store)
+    again = accept("customers", REDACT_EMAIL, sync=sync, store=store)
+
+    assert accepted.changes == ()
+    assert accepted.shape == TableShape(CUSTOMERS_BEFORE)
+    assert accepted.reloaded_tables == ("customers",)
+    assert store.treatments[CUSTOMERS_KEY] == {"email": resolve(["email"], BUILTIN_RULES)}
+    assert again.reloaded_tables == ()
+
+
+def test_a_redact_child_table_column_keeps_its_document_type_and_reloads_its_collection():
+    pipeline = MONGO_PIPELINE.replace(
+        "        columns: {price: decimal}\n",
+        "        columns: {price: decimal}\n        pii: {orders__items.qty: {redact: [email]}}\n",
+    )
+    store = FakeSnapshotStore({ITEMS_SNAPSHOT: TableShape({**ITEM_KEYS, "qty": "bigint"})})
+    sync = orders_sync()
+
+    accepted = accept(
+        "orders__items", pipeline, env=MONGO_ENV, sync=sync, store=store, settings=MONGO_SETTINGS
+    )
+
+    assert accepted.changes == ()
+    assert accepted.shape.columns["qty"] == "bigint"
+    assert accepted.reloaded_tables == ("orders",)
+    assert store.treatments[ITEMS_SNAPSHOT] == {"qty": resolve(["email"], BUILTIN_RULES)}
