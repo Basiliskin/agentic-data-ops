@@ -29,8 +29,8 @@ pii_rules:
 
 **A Rule Time Limit, not a trusted pattern.** A pattern like `(a|aa)+$` can take exponential time on a short value. Rules run through the third-party `regex` library, installed with adops, with a time limit of 0.1 s per rule per value. A value that hits the limit fails the Sync Step before anything is loaded, with an error naming the rule (`Redaction Rule order_ref ran past its time limit on one value`) and never the value, which may be the personal data being hidden. Validation runs each example under the same limit and reports a slow one as a timeout.
 
-**What this does not do.** This supersedes ADR-0022's "values are never scanned" for redact columns only: their values are scanned by the rules the owner named, and nothing else is.
+**What this does not do.** This lets redact columns' values be searched, by the rules the owner named only.
 
-- Columns without a `redact:` entry are still never searched for personal data. A sampled warning about unmarked columns that look like they hold personal data is planned separately and will report counts only.
+- Columns without a `pii:` entry are never redacted. They are only sampled for the Sampled PII Warning (ADR-0022): the first 1,000 rows per table are checked against the Built-in Rules and only counts are reported. That warning never changes a value and never fails a run.
 - A rule finds only what its pattern describes. Names, addresses and free-form identifiers have no reliable pattern, so the Built-in Rules do not cover them.
 - Rows the Source has deleted are lost by a reload, and backups are not scrubbed, exactly as in ADR-0022.

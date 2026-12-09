@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
@@ -29,6 +30,7 @@ type PiiSetting = WholeColumnSetting | RedactSetting
 
 HASHED_COLUMN_TYPE = "text"
 MONGODB_ID = "_id"
+PII_SAMPLE_ROWS = 1000
 PII_ON_PRIMARY_KEY = "is the primary key; merge loads need it as it is, so pii cannot be set on it"
 PII_ON_CURSOR = (
     "is the Incremental cursor; Incremental reads need it as it is, so pii cannot be set on it"
@@ -290,12 +292,12 @@ def unmarked_likely_pii(table: SyncTable, column_names: Iterable[str]) -> list[s
         {
             name
             for name in column_names
-            if likely_pii_name(name) and not _covered(name, marked.keys())
+            if likely_pii_name(name) and not covered_by_entry(name, marked.keys())
         }
     )
 
 
-def _covered(name: str, marked: Iterable[str]) -> bool:
+def covered_by_entry(name: str, marked: Iterable[str]) -> bool:
     """`contact__email` is covered by a pii: entry on its object `contact`."""
     child_table, separator, column = name.rpartition(PIN_TABLE_SEPARATOR)
     parts = column.split(TABLE_SEPARATOR)
@@ -304,6 +306,25 @@ def _covered(name: str, marked: Iterable[str]) -> bool:
         for depth in range(1, len(parts) + 1)
     }
     return not prefixes.isdisjoint(marked)
+
+
+def is_unmarked_column(table: SyncTable, column_key: str) -> bool:
+    """A column no pii: entry covers and that is not a main-table key, so it may be sampled."""
+    if column_key in {table.primary_key, table.cursor, MONGODB_ID}:
+        return False
+    return not covered_by_entry(column_key, (table.pii or {}).keys())
+
+
+@dataclass(frozen=True)
+class SampledPiiCount:
+    """How many sampled values of one column a Built-in Rule matched: names and counts only."""
+
+    table: str
+    column: str
+    rule: str
+    hits: int
+    rows_sampled: int
+    timed_out: bool
 
 
 def written_column_names(table: SyncTable) -> set[str]:

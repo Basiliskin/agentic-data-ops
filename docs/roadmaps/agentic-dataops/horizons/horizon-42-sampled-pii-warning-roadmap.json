@@ -1,0 +1,1010 @@
+{
+  "task": "Horizon 42: sampled PII warning — warn about Sync columns with no pii: entry whose values match the Built-in Rules, reporting counts only, never failing a run",
+  "analysis": {
+    "objective": "During every SQL and Mongo Sync run, count how many of the first 1,000 rows per table already flowing through the row maps have string values in Unmarked Columns that match a Built-in Rule, and report the result as one counts-only Sampled PII Warning Step note. The note never shows a value, never fails a run and never changes the exit code.",
+    "successDefinition": "Done when ALL of these hold. (1) A SQL Sync (MySQL and SQL Server proven on real databases; Postgres covered by the shared dlt code path and sqlite unit tests only, no real Postgres run) and a Mongo Sync (main and Child tables) whose Unmarked Columns hold values matching a Built-in Rule produce one Step note per Step naming table, column, rule and hits out of rows sampled, holding no Source value, matched text or hash. (2) Columns with any pii: entry (drop|hash|keep|redact), non-string values, the primary key, the Incremental cursor and Mongo _id are never counted; user pii_rules are never used for sampling. (3) Only the first 1,000 rows per table per run are sampled (fixed constant); Incremental runs count only the new rows they load (Mongo Incremental counts may include the re-read boundary documents); a zero-row run adds no sampled note. (4) Sampling adds no extra Source query and does not change loaded data, the Step Fingerprint, the Settings Marker, Check verdicts, the run outcome or the exit code. (5) A Built-in Rule hitting the Rule Time Limit while counting is skipped for that column with a counts-only note naming rule and column; the run continues; redact: columns still fail the Sync on timeout as in h41. (6) The note reaches CLI result lines, the Run Log, MCP run_status and OTel logs (stage/prod) through the existing StepOutcome notes path, in every Environment; a test asserts no sampled value appears on any surface. (7) Domain and application layers import no regex or dlt; unit line+branch coverage stays 100% with no new pragma. (8) The shared Connector Test Suite has MySQL, SQL Server and Mongo cases (Mongo incl. a Child table) seeing the note and its counts, within the 15-minute connector job budget, on a draft PR (based on the h41 branch) with green CI. (9) ADR-0022, ADR-0023 and GLOSSARY.md are amended to say values are sampled with counts-only reporting (replacing 'values are never scanned'). No release, no AWS trial.",
+    "assumptions": [
+      "confirmed: sample from rows already flowing through the row maps; no extra Source query; Incremental runs check only new rows; zero-row runs check nothing",
+      "confirmed: a Rule Time Limit hit while counting skips that rule for that column with a counts-only note; run continues; redact: timeout behaviour unchanged",
+      "confirmed: no not-PII acknowledgment setting this horizon; accept the noise",
+      "confirmed: first 1,000 rows per table per run, fixed constant in code",
+      "confirmed: Mongo main and Child tables are both sampled",
+      "The h41 matcher exists in infrastructure/pii_redact.py (redact, check_rule, RULE_TIME_LIMIT = 0.1) and domain/redaction.py (BUILTIN_RULES, RuleTimedOut, luhn/iban validators); no public count-matches entry point yet, so a new infrastructure function counts a rule's validated matches on one value without changing it.",
+      "Built-in Rules only means the shipped BUILTIN_RULES definitions; a user pii_rules entry overriding a built-in name does not change what sampling uses.",
+      "A value is a hit for a rule when at least one validated match is found; counts are per (table, column, rule): rows-with-hit out of rows sampled.",
+      "Counts gather in the existing per-table row maps (dlt add_map in dlt_sync.py; Mongo feed flattening in mongo_feed.py) and return to SyncStepTask through the Sync port's result as plain counts; the application layer formats the note next to LIKELY_PII_NOTE.",
+      "Unmarked Column is decided per Sync table from the PiiPlan / step.tables treatments; a string value is a Python str at row-map time; numbers, dates, bytes, nested dicts/lists are skipped.",
+      "If the Sync fails on a Check after loading, the sampled note rides on CheckFailedError.notes like pii_notes; if the load raises before finishing, no note is promised.",
+      "The note appears only when at least one rule has hits or a rule was skipped on timeout; no 'nothing found' note.",
+      "Branch Environments sample like any other; dev/Branch emit no OTel per h22.",
+      "h41's draft PR #6 (branch h41-pii-redaction-rules) is the base.",
+      "confirmed: Built-in Rules only; text values only; note only when something matched or a rule was skipped; every Environment (OTel stage/prod only); no fingerprint/marker change; amend ADR-0022/0023, no new ADR; done bar as h41; branch from h41-pii-redaction-rules"
+    ],
+    "risks": [
+      "Never-fail collides with h41's timeout-fails-the-Sync: the sampling path must catch its own timeout while redact: keeps failing; shared _apply/redact code could leak a failure or weaken redact.",
+      "Value leakage via rule name, exception message (RuleTimedOut text, regex errors) or debug log; every surface needs a no-value test.",
+      "ADR-0022/0023 say values are never scanned and h40 says Sync-run warnings are names only; superseded by the h41 counts-only decision but docs must be amended.",
+      "Throughput: every Built-in Rule on every string column of 1,000 rows adds CPU; worst case 1,000 x columns x rules x 0.1 s.",
+      "Row maps run inside dlt extraction, possibly in a worker thread/process; counts must reach the application reliably and not be shared across concurrent Pipelines on parallel Run Slots.",
+      "Mongo Child tables are made in flattening; if sampling is not wired at Child level they are silently skipped.",
+      "Noise: Built-in Rules will warn on non-PII free text and there is no silencer this horizon.",
+      "100% branch coverage of the counter plus Sync-port plumbing for SQL and Mongo may push past 3-5 phases.",
+      "The connector job's 15-minute budget may not fit three more cases.",
+      "Vision drift: post-v1 data-governance track; tie to the 'no output contains a secret value' safety stance."
+    ],
+    "outOfScope": [
+      "Not-PII acknowledgment setting (user chose to accept noise).",
+      "Tunable sample size or Rule Time Limit.",
+      "Sampling with user pii_rules (Built-in Rules only).",
+      "A separate preflight sample query or reservoir/LIMIT sampling.",
+      "Sampling in adops validate (stays offline, h37).",
+      "Assistant/MCP-driven on-demand sampling.",
+      "Sampling for Sources not yet built (PyAirbyte etc.).",
+      "Turning the warning into a Check or changing outcome/exit code.",
+      "Showing any value, matched text, position or hash.",
+      "Changing h41 redact: timeout behaviour, regex-engine port, redaction throughput work.",
+      "PyPI release and AWS trial."
+    ],
+    "domainShape": "business",
+    "domainShapeReason": "The objective encodes data-governance rules (which columns are Unmarked, counts-only PII reporting, warnings that never become failing Checks, per-Environment surfacing); the regex work only serves those rules.",
+    "ubiquitousLanguage": [
+      {
+        "term": "Sampled PII Warning",
+        "definition": "One counts-only Step note per Sync Step listing table, column, Built-in Rule and hits out of rows sampled for Unmarked Columns; never a value, never fails a run, never changes the exit code."
+      },
+      {
+        "term": "Unmarked Column",
+        "definition": "A Sync table column with no pii: entry at all, excluding the primary key, Incremental cursor and Mongo _id; only its string values are sampled."
+      },
+      {
+        "term": "Sample",
+        "definition": "The first 1,000 rows per table per run, taken from rows already flowing through the row maps; no extra Source query."
+      },
+      {
+        "term": "Built-in Rules",
+        "definition": "The Redaction Rules shipped in domain/redaction.py with their validators; the only rules used for sampling."
+      },
+      {
+        "term": "Match Count",
+        "definition": "For one (table, column, rule), the number of sampled rows whose value contains at least one validated match, against rows sampled."
+      },
+      {
+        "term": "Rule Time Limit",
+        "definition": "h41's 0.1 s per-value regex limit; while sampling it skips the rule for that column with a counts-only note; it still fails the Sync for redact: columns."
+      },
+      {
+        "term": "Row Map",
+        "definition": "The per-table function applied to each row before load (apply_row via dlt add_map; Mongo feed flattening incl. Child tables); where counts are gathered."
+      },
+      {
+        "term": "Step note",
+        "definition": "A line in StepOutcome.notes that flows to CLI result lines, Run Log, MCP run_status and OTel logs (stage/prod), like LIKELY_PII_NOTE."
+      }
+    ]
+  },
+  "discoveryFindings": [
+    {
+      "area": "pii_redact: signatures",
+      "finding": "pii_redact.py: RULE_TIME_LIMIT = 0.1 (:22); NamedRules (:24); redact(value, rules, salt, time_limit) (:49-57); _apply (:60-70) runs compiled_pattern(rule.pattern).sub(..., timeout=time_limit) and turns TimeoutError into RuleTimedOut(name); check_rule (:73-101) catches TimeoutError from _found; _found(rule, text, time_limit) -> list[str] (:104-105) via finditer(timeout=); _passes(rule, text) -> bool (:112-113) applies the validator; compiled_pattern lru_cached (:44-46).",
+      "filePath": "src/adops/infrastructure/pii_redact.py",
+      "implication": "Add a public non-raising function (e.g. has_match(rule, value, time_limit) -> hit/no-hit/timed-out) built on lazy finditer + _passes that returns on the first validated match; never reuse redact()/_apply (they raise RuleTimedOut which fails the Sync). Matched text never leaves the function."
+    },
+    {
+      "area": "domain/redaction: Built-in Rules",
+      "finding": "BUILTIN_RULES at domain/redaction.py:121-156 (email, phone, card[luhn], ip, iban); VALIDATORS :119; RuleTimedOut :86-91 carries only the name; merge_rules :159-164 lets a user rule override a built-in name; PlannedStep.pii_rules holds the merged library (run_pipeline.py:385).",
+      "filePath": "src/adops/domain/redaction.py",
+      "implication": "Sampler reads domain.redaction.BUILTIN_RULES directly, in its fixed order, never merge_rules() or PlannedStep.pii_rules."
+    },
+    {
+      "area": "dlt_sync: SQL row map",
+      "finding": "_resource (dlt_sync.py:652-666) calls resource.add_map(apply_row...) only if pii.columns (:661-662). _TablePii frozen dataclass :431-438, built per table in DltSync.sync (:271-275) and _sync_documents (:358). _load_table :441-461. DltSync.sync returns SyncResult(rows_loaded, load_facts, notes) (:280). dlt MapItem applies the map per dict. dlt>=1.32,<2.",
+      "filePath": "src/adops/infrastructure/dlt_sync.py",
+      "implication": "Attach a counting map to every table unconditionally, returning the row unchanged; pass a per-table mutable counter through _load_table; convert counts into SyncResult data. Incremental runs only count rows past the incremental filter; zero-row runs never call the map. Tests cover tables with and without pii columns."
+    },
+    {
+      "area": "dlt_sync: thread safety",
+      "finding": "No parallel extract configured; dlt runs sync-generator maps in the calling thread. DltSync is built per run (environment_warehouse.py:97). Dagster runs steps in-process (dagster_orchestrator.py:119-135). Parallel Run Slots are separate runs.",
+      "filePath": "src/adops/infrastructure/dlt_sync.py",
+      "implication": "Create counters per sync() call and return them in SyncResult; never keep counts on the DltSync instance."
+    },
+    {
+      "area": "ports: Sync result shape",
+      "finding": "Sync.sync -> SyncResult (ports.py:142-144). SyncResult frozen dataclass ports.py:126-131: rows_loaded, load_facts, notes=(), child_load_facts={}. StepOutcome :379-384; StepReport :367-376. LoadFacts/ChildLoadFacts feed Checks.",
+      "filePath": "src/adops/application/ports.py",
+      "implication": "Add a defaulted SyncResult field (e.g. sampled_pii: tuple[SampledPiiCount,...] = ()) with plain counts (table, column, rule, hits, rows_sampled, timed_out). Value type in domain/application. Never on LoadFacts. Note text formatted in application, not infrastructure."
+    },
+    {
+      "area": "conflict: SyncResult.notes lost on a load-Check failure",
+      "finding": "PlannedStep._sync: result = sync.sync(...) (run_pipeline.py:437), _raise_if_failed (:453) raises CheckFailedError before notes assembled at :460. CheckFailedError (:147-157) notes=(); only __call__ prepends pii_notes (:395-397). VolumeAnomalyError subclasses it.",
+      "filePath": "src/adops/application/run_pipeline.py",
+      "implication": "Explicitly attach the sampled note to the error around :453 (or thread counts to __call__); unit test 'a Step failing a load Check still shows the sampled note'."
+    },
+    {
+      "area": "mongo: one place every row passes",
+      "finding": "Mongo rows built eagerly: FedTable.resource (mongo_feed.py:184-221) builds rows from preflight documents (:208). Every main and Child column value goes through FedTable._row (:307-342) where PII treatment is applied (:321-328). Child key columns added by _keys (:368-373). Scalar list items use column 'value'. ObjectIds already str (mongo_source.py:216-221). _load_documents (dlt_sync.py:464-483) calls fed.resource(types, pii.columns, pii.salt). Incremental reads re-include boundary documents (mongo_feed.py:226-230).",
+      "filePath": "src/adops/infrastructure/mongo_feed.py",
+      "implication": "Count in FedTable._row where treatment is None and value is a leaf str: one hook covers main and Child tables. Cap rows sampled per loaded table (place.table). Exclude main '_id' and the cursor path; key Child columns as '<child>.<column>' and honour object-entry prefix coverage. 'Only new rows' is approximate on Mongo Incremental."
+    },
+    {
+      "area": "run_pipeline: LIKELY_PII_NOTE wiring",
+      "finding": "LIKELY_PII_NOTE (run_pipeline.py:124). PlannedStep.__call__ (:390-399) builds pii_notes from unmarked_source_pii and prepends to outcome.notes or error.notes. run_step (:808-834) copies notes into StepReport. CLI prints notes (interface/run_command.py:564); Run Log, OTel (run_lifecycle.py:215, :265-280) and MCP run_status consume result lines.",
+      "filePath": "src/adops/application/run_pipeline.py",
+      "implication": "Add SAMPLED_PII_NOTE constant + formatter beside LIKELY_PII_NOTE; every surface gets it with no interface change. Existing tests at test_run_pipeline.py:4644-4697 stay green if the fake returns no counts by default."
+    },
+    {
+      "area": "pii_plan: unmarked columns",
+      "finding": "PiiPlan (application/pii_plan.py:27-45) via table_treatments (domain/pii.py:134-143) REMOVES keep (RAW) treatments in stage/prod and stores no untreated tables. Primary key/cursor on SyncTable; MONGODB_ID at domain/pii.py:31. Object-entry coverage in private domain.pii._covered (:298-306) used by unmarked_likely_pii (:286-295).",
+      "filePath": "src/adops/application/pii_plan.py",
+      "implication": "Do not derive Unmarked Columns from PiiPlan. Add a pure domain predicate in domain/pii.py from SyncTable.pii keys (any form), primary_key, cursor and _id, reusing _covered (made public)."
+    },
+    {
+      "area": "fingerprint and Settings Marker unaffected",
+      "finding": "step_fingerprint (domain/branch_environment.py:115-133) hashes step JSON + redact used_rules + dbt files; used_rules (domain/pii.py) collects only redact: names. settings_marker (domain/deploy_rerun.py:54-68); plan_marker (pii_rows.py:49-59) built from treatments. None read runtime data.",
+      "filePath": "src/adops/domain/branch_environment.py",
+      "implication": "No new YAML/adops.yaml field; don't feed BUILTIN_RULES into used_rules; add one regression test that fingerprint and markers are unchanged."
+    },
+    {
+      "area": "never-fail vs redact timeout",
+      "finding": "DltSync._guarded (dlt_sync.py:383-396) turns any exception (incl. from a map) into SyncFailedError; _rule_timed_out (:419-428) names the rule. h41 tests at test_dlt_sync.py:~2450-2510.",
+      "filePath": "src/adops/infrastructure/dlt_sync.py",
+      "implication": "The counting path must catch TimeoutError (and any counting error) itself and record a 'skipped on timeout' marker, never raising; build the timeout note fresh, never str(exception)."
+    },
+    {
+      "area": "tests: unit files and sizes",
+      "finding": "test_dlt_sync.py 2566 lines (sqlite source); test_dlt_sync_mongo_incremental.py 580; test_mongo_feed.py 448; test_mongo_source.py 429; test_pii_redact.py 173; test_pii_rows.py 141; test_run_pipeline.py 5024 (likely-PII tests :4644-4697); test_pii_plan.py, domain/test_pii.py, test_redaction.py exist; mongo_fakes.py.",
+      "filePath": "tests/unit/infrastructure/test_dlt_sync.py",
+      "implication": "Prefer new test modules (e.g. test_pii_sample.py, test_sampled_pii_notes.py) to keep the 2,500-5,000-line files from growing."
+    },
+    {
+      "area": "tests: fake Syncs",
+      "finding": "SyncResult( built in ~14 test sites incl. tests/unit/application/fakes.py RecordingSync (:213-291, sync :247-265) and FakeRunHandle.sync :951, connectors/conftest.py, test_mongodb_documents.py.",
+      "filePath": "tests/unit/application/fakes.py",
+      "implication": "Default the new field; add a sampled-counts field to RecordingSync (default empty)."
+    },
+    {
+      "area": "tests: connector suite structure",
+      "finding": "tests/connectors/test_pii.py (270 lines) SQL-only, sql_only parametrize over ['mssql','mysql']; people fixture with note column holding emails/cards; notes(project) helper :208; h41 redact cases :212-270. Mongo PII cases are in test_mongodb_documents.py (506 lines; sync_orders(**pii) :387, Child-table hash test :399). Postgres is not a connector Source dialect. CI connector jobs timeout 15 min (ci.yml:104,142,170).",
+      "filePath": "tests/connectors/test_pii.py",
+      "implication": "SQL case in test_pii.py with @sql_only reusing people (seed a real phone/email match in an unmarked column); Mongo case (main + Child) in test_mongodb_documents.py. Postgres-as-Source is unit-covered only (sqlite path)."
+    },
+    {
+      "area": "docs: sentences to amend",
+      "finding": "ADR-0022 :38 ('...by name only... neither ever reads values') and :44 ('Values are never scanned...'); ADR-0023 :32 and :34 ('Columns without a redact: entry are still never searched... sampled warning ... planned separately and will report counts only'); GLOSSARY.md :314-316 Likely-PII Name ('no value is read'; _Avoid_: PII detection, PII scan). decisions.md :290 (h40 names only), :304 (h41 counts-only approval).",
+      "filePath": "docs/adr/0022-pii-column-protection-before-load.md",
+      "implication": "Docs phase edits ADR-0022:38,:44, ADR-0023:32,:34, GLOSSARY Likely-PII Name; add Sampled PII Warning and Unmarked Column terms; cite decisions.md:304."
+    },
+    {
+      "area": "guard g6/g5: purity",
+      "finding": "application may not import regex/dlt; domain only stdlib (no time/os...), pydantic, yaml, adops.domain. run_pipeline already imports BUILTIN_RULES from domain.redaction (:112).",
+      "filePath": "tests/unit/application/test_application_purity.py",
+      "implication": "Matching/counting in infrastructure; counts value type, Unmarked predicate and sample-size constant in domain; note formatter in application."
+    },
+    {
+      "area": "guard g1/g11: coverage",
+      "finding": "fail_under = 100 branch coverage; only TYPE_CHECKING excluded.",
+      "filePath": "pyproject.toml",
+      "implication": "Unit-test every branch: 1,000-row cap, non-str skip, PK/cursor/_id skip, object-prefix coverage, timeout skip, zero rows, Check-failure note path."
+    },
+    {
+      "area": "guard g3/g4: identifier guard",
+      "finding": "Blocks public IPv4s in .md and docs/**/*.json. Built-in ip rule examples use 192.0.2.10 and 203.0.113.7 (redaction.py:147).",
+      "filePath": "scripts/identifier_guard.py",
+      "implication": "Doc/roadmap ip examples use documentation ranges only."
+    },
+    {
+      "area": "guard g7: connector job budget",
+      "finding": "Each connector job timeout 15 minutes.",
+      "filePath": ".github/workflows/ci.yml",
+      "implication": "One sampled-warning case per family reusing existing fixtures."
+    },
+    {
+      "area": "needs: public validated-match function",
+      "finding": "missing: only private _found/_passes and the failing redact/_apply path.",
+      "filePath": "src/adops/infrastructure/pii_redact.py",
+      "implication": "First phase adds a public non-raising match function with unit tests; redact() untouched."
+    },
+    {
+      "area": "needs: row map reports counts back",
+      "finding": "missing: map only added when pii.columns non-empty; _TablePii frozen with no counter; SyncResult has no counts field; FedTable._row has no hook. Building blocks present (in-thread maps, SyncResult single return channel).",
+      "filePath": "src/adops/application/ports.py",
+      "implication": "A phase adds the defaulted SyncResult field and a per-call counter passed into _load_table/_resource and FedTable.resource."
+    },
+    {
+      "area": "needs: domain Unmarked Column predicate",
+      "finding": "missing as public function; private _covered exists; PiiPlan unusable (drops keep).",
+      "filePath": "src/adops/domain/pii.py",
+      "implication": "Pure domain function deciding unmarked (table, column-key), excluding PK, cursor, _id."
+    },
+    {
+      "area": "needs: Step note path to all surfaces",
+      "finding": "present: StepOutcome.notes / CheckFailedError.notes -> StepReport.notes -> result_lines -> Run Log, OTel, MCP run_status.",
+      "filePath": "src/adops/application/run_pipeline.py",
+      "implication": "No interface change; only fix CheckFailedError propagation of Sync-time notes."
+    },
+    {
+      "area": "needs: Built-in Rules and validators",
+      "finding": "present: BUILTIN_RULES, VALIDATORS, regex timeout via compiled_pattern.",
+      "filePath": "src/adops/domain/redaction.py",
+      "implication": "Reuse as-is."
+    },
+    {
+      "area": "needs: h41 base branch",
+      "finding": "present: current branch h41-pii-redaction-rules at 1d6c9e5.",
+      "implication": "Branch h42 from h41-pii-redaction-rules; rebase onto main if PR #6 merges first."
+    },
+    {
+      "area": "needs: decision allowing value sampling",
+      "finding": "present: decisions.md:304 (h41).",
+      "filePath": "docs/roadmaps/agentic-dataops/decisions.md",
+      "implication": "ADRs only catch up to it."
+    }
+  ],
+  "repoGuards": [
+    {
+      "id": "g1",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml + pyproject.toml [tool.coverage]",
+      "trigger": "on pull request / push to main (unit job)",
+      "effect": "requires",
+      "enforces": "Unit tests pass with 100% branch coverage (fail_under = 100, only 'if TYPE_CHECKING:' excluded), using a Postgres service DSN.",
+      "paths": [],
+      "command": "uv run pytest tests/unit --cov --cov-report=term-missing"
+    },
+    {
+      "id": "g2",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml + pyproject.toml [tool.ruff]",
+      "trigger": "on pull request / push to main (unit job)",
+      "effect": "blocks",
+      "enforces": "ruff check must pass (rules E,F,W,I,B,UP; line-length 100; py312).",
+      "paths": [],
+      "command": "uv run ruff check"
+    },
+    {
+      "id": "g3",
+      "mechanism": "git-hook",
+      "source": ".githooks/pre-commit -> scripts/identifier_guard.py",
+      "trigger": "pre-commit",
+      "effect": "blocks",
+      "enforces": "Blocks commits whose staged .md files, docs/**/*.json or site text files contain public IPv4s, EC2/private-DNS hostnames, 12-digit account ids, or values from local .env files.",
+      "paths": [
+        "**/*.md",
+        "docs/**/*.json",
+        "site/**"
+      ],
+      "command": "uv run python scripts/identifier_guard.py --staged"
+    },
+    {
+      "id": "g4",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (unit job) + pages.yml",
+      "trigger": "on pull request / push to main",
+      "effect": "blocks",
+      "enforces": "Identifier Guard runs over all tracked in-scope files (same rules as g3, minus .env values).",
+      "paths": [
+        "**/*.md",
+        "docs/**/*.json",
+        "site/**"
+      ],
+      "command": "uv run python scripts/identifier_guard.py"
+    },
+    {
+      "id": "g5",
+      "mechanism": "lint-rule",
+      "source": "tests/unit/domain/test_domain_purity.py",
+      "trigger": "on unit test run",
+      "effect": "blocks",
+      "enforces": "src/adops/domain/*.py may import only stdlib (not os, sys, io, pathlib, random, time, subprocess, socket, sqlite3), pydantic, yaml and adops.domain, and must never call now/utcnow/today.",
+      "paths": [
+        "src/adops/domain/*.py"
+      ]
+    },
+    {
+      "id": "g6",
+      "mechanism": "lint-rule",
+      "source": "tests/unit/application/test_application_purity.py",
+      "trigger": "on unit test run",
+      "effect": "blocks",
+      "enforces": "src/adops/application/*.py may import only stdlib (not os, sys, io, pathlib, subprocess, socket, sqlite3), adops.domain and adops.application — so regex/dlt/pymongo stay in infrastructure.",
+      "paths": [
+        "src/adops/application/*.py"
+      ]
+    },
+    {
+      "id": "g7",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (connector-mysql, connector-mssql, connector-mongo)",
+      "trigger": "on pull request / push to main",
+      "effect": "requires",
+      "enforces": "Connector Test Suite passes against MySQL 8.4 + MariaDB 11.4 (-k mysql), SQL Server 2022 (-k mssql) and MongoDB 8 (-k mongodb), each job with a 15-minute timeout.",
+      "paths": [
+        "tests/connectors/"
+      ],
+      "command": "uv run pytest tests/connectors -k <mysql|mssql|mongodb>"
+    },
+    {
+      "id": "g8",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (e2e matrix)",
+      "trigger": "on pull request / push to main",
+      "effect": "requires",
+      "enforces": "Docker e2e jobs 'sync and Server on DuckDB' and 'Server on Postgres' pass within 20 minutes each.",
+      "paths": [
+        "tests/e2e/"
+      ]
+    },
+    {
+      "id": "g9",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (unit job, wheel step)",
+      "trigger": "on pull request / push to main",
+      "effect": "requires",
+      "enforces": "The built wheel must contain every listed demo/plain/server/github template file.",
+      "paths": [
+        "src/adops/templates/"
+      ]
+    },
+    {
+      "id": "g10",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml",
+      "trigger": "on pull request / push to main",
+      "effect": "requires",
+      "enforces": "uv sync --locked: uv.lock must match pyproject.toml (a new dependency needs a lock update).",
+      "paths": [
+        "pyproject.toml",
+        "uv.lock"
+      ]
+    },
+    {
+      "id": "g11",
+      "mechanism": "written-rule",
+      "source": "docs/roadmaps/agentic-dataops/decisions.md (horizon 1)",
+      "trigger": "always",
+      "effect": "blocks",
+      "enforces": "No pragma: no cover except TYPE_CHECKING; secrets reach Dagster ops only by closure, never run config.",
+      "paths": [
+        "src/adops/"
+      ]
+    },
+    {
+      "id": "g12",
+      "mechanism": "written-rule",
+      "source": "docs/roadmaps/agentic-dataops/decisions.md (horizon 15)",
+      "trigger": "always",
+      "effect": "blocks",
+      "enforces": "Skill templates never quote a banned command (git add -A, --env stage/prod, gh release), checked by text tests in tests/.",
+      "paths": [
+        "src/adops/templates/**/SKILL.md"
+      ]
+    }
+  ],
+  "requiredMaterials": [],
+  "phases": [
+    {
+      "id": "unmarked-column-rule-and-sample-counts",
+      "order": 0,
+      "name": "Add Unmarked Column rule and sample count type",
+      "goal": "Give the domain layer a pure rule that decides whether a Sync table column is an Unmarked Column, a plain value type for one Match Count, and the fixed Sample size of 1,000 rows, so every later phase decides which columns to sample and carries counts the same way.",
+      "rationale": "Both the SQL and the Mongo sampling code, and the code that formats the warning, must agree on which columns count as unmarked and on what a count looks like. Putting that rule and type in the pure domain layer once stops two copies drifting apart. The existing PII plan cannot be reused for this because it drops columns marked keep in stage/prod.",
+      "filesAffected": [
+        "src/adops/domain/pii.py",
+        "tests/unit/domain/test_pii_unmarked.py"
+      ],
+      "changes": [
+        "Make the private object-entry coverage helper _covered in domain/pii.py public (rename to covered_by_entry or similar) and update its one caller unmarked_likely_pii.",
+        "Add a pure function is_unmarked_column(table: SyncTable, column_key: str) -> bool that returns False when the column (or an object-entry prefix of it) has any pii: entry of any form (drop|hash|keep|redact), when it is the table's primary key, its Incremental cursor, or Mongo _id (MONGODB_ID), and True otherwise; Child columns are keyed '<child>.<column>'.",
+        "Add a frozen dataclass SampledPiiCount(table: str, column: str, rule: str, hits: int, rows_sampled: int, timed_out: bool) holding counts and names only, never a value.",
+        "Add the constant PII_SAMPLE_ROWS = 1000.",
+        "Write a new test module tests/unit/domain/test_pii_unmarked.py covering every branch: each pii: form, object-entry prefix coverage, primary key, cursor, _id, Child keys, and a plain unmarked column."
+      ],
+      "boundedContext": "Sync PII protection",
+      "layer": "domain",
+      "blastRadius": "small",
+      "inputs": [
+        "discovery: domain/pii.py _covered and MONGODB_ID",
+        "discovery: PiiPlan unusable for unmarked columns"
+      ],
+      "expectedResult": "domain/pii.py's Unmarked Column rule (is_unmarked_column with its SampledPiiCount type and PII_SAMPLE_ROWS constant), with 100% branch-covered unit tests.",
+      "dependsOn": [],
+      "guardNotes": [
+        "g5: only stdlib dataclasses and adops.domain imports; no time/os/regex.",
+        "g1: new test module covers every branch of the predicate.",
+        "g11: no pragma: no cover added.",
+        "g2: ruff clean."
+      ],
+      "rubric": [
+        {
+          "id": "unmarked-rule-exclusions",
+          "label": "is_unmarked_column excludes every marked and key column, and nothing else",
+          "ruleStatement": "is_unmarked_column(table, column_key) returns False for a column covered by any pii: entry (drop, hash, keep, {redact: [...]}), either directly or through an object-entry prefix. It also returns False for the table's primary key, its Incremental cursor and Mongo _id. It returns True for every other column, including Child columns keyed '<child>.<column>'. 10 = every branch has a named test, including the Child-table boundaries below; 8 = all forms and keys are tested but one boundary is untested; below 7 = a pii form or a key is not excluded.",
+          "passCriteria": [
+            "tests/unit/domain/test_pii_unmarked.py has one case each for pii: drop, hash, keep and {redact: [email]} on the column, and each returns False",
+            "a pii: entry on object `contact` makes `contact__email` return False, while a pii: entry on `contact__email` does NOT make `contact` or `contact__phone` return False",
+            "a Child column `items.sku` returns False when pii: has an `items.sku` entry, and True when pii: only has a main-table `sku` entry",
+            "the primary key, the cursor column (when table.cursor is set) and `_id` each return False; a table with cursor None still returns True for an ordinary column",
+            "a Child column whose bare name equals the main table's primary key (e.g. `items.id` when primary_key is `id`) returns True, because the key exclusion applies to the main table only",
+            "uv run pytest tests/unit/domain/test_pii_unmarked.py --cov=adops.domain.pii --cov-branch reports no missed branch in is_unmarked_column"
+          ],
+          "failureExamples": [
+            "Checks only `column_key in table.pii`, so `contact__email` under a pii: entry on object `contact` is reported as unmarked (plausible: the object-entry prefix case is easy to forget)",
+            "Compares the bare column name of `items.id` to table.primary_key and wrongly excludes a Child column",
+            "Treats `{redact: [...]}` as not a pii entry because it is a mapping, not one of drop/hash/keep"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "one-coverage-helper",
+          "label": "Object-entry coverage has one public implementation",
+          "ruleStatement": "The private _covered helper in src/adops/domain/pii.py is made public. It is the only object-entry-prefix logic, used by both unmarked_likely_pii and is_unmarked_column, and no second copy of the prefix loop exists. 10 = one helper, both callers use it, and tests still pin its existing behaviour; 8 = shared, but its docstring or name is unclear; below 7 = a copied loop.",
+          "passCriteria": [
+            "grep -n 'def _covered' src/adops/domain/pii.py returns nothing, and the public helper is called from both unmarked_likely_pii and is_unmarked_column",
+            "src/adops/domain/pii.py has no second object-entry prefix-coverage loop besides the public helper",
+            "the existing likely-PII note tests (test_run_pipeline.py around lines 4644-4700, incl. test_a_mongo_main_table_column_under_a_hashed_object_is_covered) pass unchanged"
+          ],
+          "failureExamples": [
+            "is_unmarked_column re-implements the prefix set with slightly different splitting, so `contact__email` is covered for warnings but not for sampling",
+            "The helper is renamed but unmarked_likely_pii still calls a leftover private alias"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "counts-only-type",
+          "label": "SampledPiiCount can hold counts and names only",
+          "ruleStatement": "SampledPiiCount is a frozen dataclass with exactly these fields: table, column and rule (str), hits and rows_sampled (int), and timed_out (bool). PII_SAMPLE_ROWS = 1000 is the single source of the sample size. 10 = exact field set, frozen, and no literal 1000 used anywhere else; 8 = correct type with a minor extra (e.g. an ordering helper); below 7 = any field that could hold a Source value.",
+          "passCriteria": [
+            "dataclasses.fields(SampledPiiCount) names are exactly table, column, rule, hits, rows_sampled, timed_out",
+            "assigning to a field of a SampledPiiCount instance raises dataclasses.FrozenInstanceError (a test checks this)",
+            "grep -rn '1000\\|1_000' src/adops/domain/pii.py shows only the PII_SAMPLE_ROWS definition"
+          ],
+          "failureExamples": [
+            "An `example: str | None` field is added 'for debugging', and a later phase fills it with the matched text",
+            "timed_out is stored as a str message containing the value that timed out"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "domain-layer-purity",
+          "label": "The rule stays a pure domain decision",
+          "ruleStatement": "The new code lives in src/adops/domain/pii.py. It depends only on domain types (SyncTable, MONGODB_ID) and stdlib dataclasses, and takes no Source facts, dlt resource or regex. 10 = the signature is (SyncTable, str) -> bool and the type can be imported from adops.domain.pii without loading infrastructure; below 7 = any outward import.",
+          "passCriteria": [
+            "is_unmarked_column's signature takes a SyncTable and a str only (no SourceFacts, no row values)",
+            "it uses the existing MONGODB_ID constant (\"_id\") rather than a new string literal",
+            "uv run pytest tests/unit/domain/test_domain_purity.py passes",
+            "SampledPiiCount is defined in src/adops/domain/pii.py, not in application/ports.py or in infrastructure"
+          ],
+          "failureExamples": [
+            "SampledPiiCount is placed in application/ports.py, so the infrastructure counter has to import the application layer",
+            "is_unmarked_column calls likely_pii_name, mixing the name warning into the sampling rule"
+          ],
+          "minScore": 8
+        }
+      ],
+      "healerHint": "The likeliest miss is the object-entry prefix and Child-key boundaries in is_unmarked_column; route it through the now-public _covered helper and add the `items.id`-vs-primary-key test."
+    },
+    {
+      "id": "builtin-rule-match-counter",
+      "order": 1,
+      "name": "Add Built-in Rule match counter for sampled rows",
+      "goal": "Add an infrastructure counter that, for one Sync table, looks at string values of Unmarked Columns in the first 1,000 rows, checks each against the shipped Built-in Rules (email, phone, card, ip, iban) with their validators, and produces SampledPiiCount results, never raising and never keeping a value.",
+      "rationale": "The existing redaction code changes values and fails the Sync when a regex runs past the Rule Time Limit (0.1 s per value), which is right for redact: columns but wrong for a warning that must never fail a run. A separate non-raising yes/no match check plus a per-table counter gives sampling its own safe path while leaving redaction untouched.",
+      "filesAffected": [
+        "src/adops/infrastructure/pii_redact.py",
+        "src/adops/infrastructure/pii_sample.py",
+        "tests/unit/infrastructure/test_pii_sample.py"
+      ],
+      "changes": [
+        "In pii_redact.py add a public function has_match(rule, value, time_limit=RULE_TIME_LIMIT) returning HIT, MISS or TIMED_OUT: iterate compiled_pattern(rule.pattern).finditer(value, timeout=time_limit) lazily, return HIT on the first match that passes the rule's validator (_passes), catch TimeoutError and return TIMED_OUT; matched text never leaves the function; leave redact()/_apply unchanged.",
+        "Create infrastructure/pii_sample.py with a PiiSampleCounter built per table from the table name and an is-unmarked callable; method observe(column_key, value) ignores non-str values and columns that are not unmarked, stops counting once PII_SAMPLE_ROWS rows were seen (row counting via a separate row_seen() call per row), and for each rule in domain.redaction.BUILTIN_RULES (fixed order, never merge_rules or user pii_rules) records hits; once a rule times out for a column it is skipped for that column and marked timed_out.",
+        "Wrap all counting in the counter so any unexpected error is swallowed and recorded as skipped, never raised (the run must not fail).",
+        "Add counts() returning a tuple of SampledPiiCount for (column, rule) pairs that had hits or timed out; return () when nothing was found.",
+        "Write the new test module tests/unit/infrastructure/test_pii_sample.py covering has_match hit/miss/validator-reject/timeout and every counter branch: the 1,000-row cap, non-str skip, marked-column skip, timeout skip, no-hit empty result, and a test that no counted value appears in any returned field."
+      ],
+      "boundedContext": "Sync PII protection",
+      "layer": "infrastructure",
+      "blastRadius": "small",
+      "inputs": [
+        "phase unmarked-column-rule-and-sample-counts: SampledPiiCount, PII_SAMPLE_ROWS",
+        "discovery: pii_redact.py _found/_passes/compiled_pattern",
+        "discovery: domain/redaction.py BUILTIN_RULES"
+      ],
+      "expectedResult": "infrastructure/pii_sample.py PiiSampleCounter (using the new non-raising pii_redact.has_match) returns per-column, per-rule Match Counts for one table, with 100% branch-covered tests.",
+      "dependsOn": [
+        "unmarked-column-rule-and-sample-counts"
+      ],
+      "guardNotes": [
+        "g6: regex use stays in infrastructure; nothing is added to application.",
+        "g1: test_pii_sample.py covers every branch including timeout and the row cap.",
+        "g11: no pragma: no cover added.",
+        "g10: no new dependency (regex already locked)."
+      ],
+      "rubric": [
+        {
+          "id": "has-match-semantics",
+          "label": "has_match returns HIT only for a validated match and never raises",
+          "ruleStatement": "pii_redact.has_match(rule, value, time_limit=RULE_TIME_LIMIT) returns HIT when any match passes the rule's validator, MISS otherwise, and TIMED_OUT when the regex runs past the limit. It never raises TimeoutError and never returns matched text. redact()/_apply still raise RuleTimedOut. 10 = all four outcomes are tested, including a case where a later match is the one that validates; 8 = outcomes tested but that later-match case is missing; below 7 = it can raise or it returns text.",
+          "passCriteria": [
+            "a test calls has_match on BUILTIN_RULES['card'] with '4111 1111 1111 1112 and 4111 1111 1111 1111' and gets HIT (the first match fails Luhn, the second passes)",
+            "has_match on BUILTIN_RULES['card'] with '4111 1111 1111 1112' alone returns MISS",
+            "a test with a catastrophic pattern (e.g. '(a|aa)+$' on 'a'*40+'b') and a tiny time_limit gets TIMED_OUT without an exception",
+            "the existing redact timeout test still passes: redact() raises RuleTimedOut on the same slow input, and git diff shows _apply in src/adops/infrastructure/pii_redact.py unchanged"
+          ],
+          "failureExamples": [
+            "Returns the validator result of only the first regex match, so a value whose first card-like number fails Luhn but whose second passes is a MISS (plausible: an early `return` inside the loop)",
+            "Reuses _found(), which lets TimeoutError escape from finditer, so one slow value aborts the counter"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "row-cap-and-hit-counting",
+          "label": "Hits count rows, capped at the first 1,000 rows of the table",
+          "ruleStatement": "A Match Count's hits is the number of sampled rows whose value had at least one validated match. rows_sampled stops at PII_SAMPLE_ROWS rows of the table, counted by row_seen() calls, not by observe() calls. 10 = tests pin several matches in one value, the 1,000/1,001 boundary and a multi-column table; below 7 = the cap counts values, or hits counts matches.",
+          "passCriteria": [
+            "a value containing two email addresses adds 1 to hits, not 2",
+            "after 1,001 row_seen() calls, each followed by an email value, counts() reports hits == 1000 and rows_sampled == 1000",
+            "a table with 5 unmarked columns still samples 1,000 rows (the cap is per row, not per observed value)",
+            "a table with 3 rows reports rows_sampled == 3"
+          ],
+          "failureExamples": [
+            "The cap is checked against the number of observe() calls, so a 5-column table stops after 200 rows (plausible: one counter used for both)",
+            "rows_sampled reports every row seen, including rows past the cap"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "builtin-rules-only-and-skips",
+          "label": "Only Built-in Rules, on string values of unmarked columns",
+          "ruleStatement": "The counter goes through domain.redaction.BUILTIN_RULES in its fixed order (email, phone, card, ip, iban) and never uses merge_rules or a Pipeline's pii_rules. It ignores non-str values and columns the is-unmarked callable rejects. Once a rule times out on a column it is not tried again on that column, and that (column, rule) pair is reported timed_out. 10 = each skip branch is tested and a user rule named 'email' is proven to be ignored; below 7 = user rules can reach sampling.",
+          "passCriteria": [
+            "grep -n 'merge_rules\\|pii_rules' src/adops/infrastructure/pii_sample.py returns nothing",
+            "int, None, bytes and dict values passed to observe() change no count",
+            "a column the is-unmarked callable rejects never appears in counts(), even when its value is an email",
+            "in a test where has_match returns TIMED_OUT for one (column, rule), has_match is called for that pair only once across later rows, and counts() has that pair with timed_out=True",
+            "counts() returns () when no value matched and nothing timed out"
+          ],
+          "failureExamples": [
+            "After a timeout the rule is retried on every later row, so one slow column costs 1,000 × 0.1 s (plausible: timed_out is recorded but not checked)",
+            "The counter calls merge_rules(user_rules), so a user's redefined `email` pattern is used for warnings"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "never-raises-never-keeps-values",
+          "label": "Counting cannot fail a run or retain a value",
+          "ruleStatement": "Any exception inside observe(), row_seen() or counts() is swallowed and recorded as a skip. No attribute of the counter and no returned field holds a Source value or matched text. 10 = a test injects an arbitrary exception from has_match, and a sentinel-value test inspects every returned field and the counter's vars(); below 7 = only TimeoutError is handled.",
+          "passCriteria": [
+            "a test monkeypatches has_match to raise RuntimeError, and observe() returns normally",
+            "a test feeds a sentinel string such as 'jane.sentinel@example.com' and asserts it appears neither in repr(counter.counts()) nor in repr(vars(counter))",
+            "tests/unit/infrastructure/test_pii_sample.py reaches 100% branch coverage of pii_sample.py (uv run pytest tests/unit --cov reports no missing line in that file)"
+          ],
+          "failureExamples": [
+            "Catches TimeoutError and regex.error but lets a UnicodeEncodeError from an odd value escape and fail the Sync",
+            "Keys an internal dict by the matched text to remove duplicate hits"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "infrastructure-placement",
+          "label": "Regex work stays in infrastructure and redaction is untouched",
+          "ruleStatement": "pii_sample.py lives in src/adops/infrastructure and imports only stdlib, adops.domain and adops.infrastructure.pii_redact. The phase changes nothing in src/adops/application and nothing in redact(), _apply or check_rule. 10 = git diff shows only additions in pii_redact.py; below 7 = the application layer imports pii_sample, or redaction behaviour changes.",
+          "passCriteria": [
+            "git diff --stat for the phase lists no file under src/adops/application/",
+            "grep -n '^from adops.application\\|^from adops.interface' src/adops/infrastructure/pii_sample.py returns nothing",
+            "git diff src/adops/infrastructure/pii_redact.py shows the existing redact, _apply and check_rule bodies unchanged"
+          ],
+          "failureExamples": [
+            "has_match is built by refactoring _apply's try/except into a shared helper, which changes the RuleTimedOut message",
+            "The counter imports SyncResult from application.ports to build its own result"
+          ],
+          "minScore": 8
+        }
+      ],
+      "healerHint": "Most likely the counter retries a timed-out rule on every later row, or caps on observe() calls instead of row_seen(); keep a per-(column, rule) timed-out set and a separate row counter."
+    },
+    {
+      "id": "sampled-pii-warning-step-note",
+      "order": 2,
+      "name": "Add Sampled PII Warning note to Sync Steps",
+      "goal": "Let a Sync return Match Counts through its result and turn them into one counts-only Sampled PII Warning Step note that reaches every existing surface (CLI result lines, Run Log, MCP run_status, OTel logs), including when a load Check fails the Step.",
+      "rationale": "The Sync port result is the single channel from a Source adapter back to the run, so counts need a field there before any adapter can report them. Formatting the note in the application layer, next to the existing likely-PII name warning, keeps wording and the never-show-a-value rule in one place. Today notes returned by a Sync are lost when a load Check fails, so that path must carry the note too.",
+      "filesAffected": [
+        "src/adops/application/ports.py",
+        "src/adops/application/run_pipeline.py",
+        "tests/unit/application/fakes.py",
+        "tests/unit/application/test_sampled_pii_notes.py"
+      ],
+      "changes": [
+        "Add a defaulted field sampled_pii: tuple[SampledPiiCount, ...] = () to the SyncResult frozen dataclass in application/ports.py (not on LoadFacts).",
+        "In run_pipeline.py add SAMPLED_PII_NOTE wording and a formatter beside LIKELY_PII_NOTE producing one note per Step listing table, column, rule and 'hits of rows_sampled', and for timed_out entries 'rule skipped on column (time limit)'; no note when the tuple is empty.",
+        "In PlannedStep._sync attach the formatted note to StepOutcome notes, and attach it to CheckFailedError.notes (and VolumeAnomalyError via its base) before _raise_if_failed raises, so a failed Step still shows it.",
+        "Add a sampled_pii field (default empty) to RecordingSync and FakeRunHandle.sync in tests/unit/application/fakes.py so existing tests stay green.",
+        "Write the new module tests/unit/application/test_sampled_pii_notes.py: note present with hits, timeout wording, no note on empty counts, note kept on a load-Check failure, outcome and exit status unchanged, a no-value assertion over result lines, and a regression test that the Step Fingerprint and Settings Marker are unchanged by sampling. Also run a Step with seeded Match Counts through the Run Log record builder and the OTel log builder (export_result_lines) and assert no seeded value appears."
+      ],
+      "boundedContext": "Sync PII protection",
+      "layer": "application",
+      "blastRadius": "medium",
+      "inputs": [
+        "phase unmarked-column-rule-and-sample-counts: SampledPiiCount",
+        "discovery: run_pipeline.py LIKELY_PII_NOTE and CheckFailedError notes gap",
+        "discovery: fakes.py RecordingSync"
+      ],
+      "expectedResult": "A Sync Step whose SyncResult carries Match Counts shows one counts-only Sampled PII Warning note in its StepReport notes, on success and on a load-Check failure, without changing the outcome.",
+      "dependsOn": [
+        "unmarked-column-rule-and-sample-counts"
+      ],
+      "guardNotes": [
+        "g6: application imports only adops.domain and stdlib; no regex or dlt.",
+        "g1: new test module covers formatter branches and the Check-failure path; test_run_pipeline.py is not grown.",
+        "g11: no pragma: no cover added.",
+        "g8: no interface change; e2e surfaces consume the same notes path."
+      ],
+      "compensation": "The SyncResult field is defaulted; reverting removes the field and note formatter with no stored data to migrate.",
+      "rubric": [
+        {
+          "id": "one-counts-only-note",
+          "label": "Exactly one counts-only note per Step, with fixed wording",
+          "ruleStatement": "A Sync Step whose SyncResult.sampled_pii is non-empty gets exactly one Sampled PII Warning note. The note names each table, column, rule and 'hits of rows_sampled'; a timed-out entry says the rule was skipped on that column (time limit). An empty tuple adds no note. 10 = a test pins a stable order, and one note with both a hit entry and a timeout entry is tested; 8 = correct, but the order is untested; below 7 = several notes per Step, or a note when there are no counts.",
+          "passCriteria": [
+            "tests/unit/application/test_sampled_pii_notes.py: a RecordingSync returning two tables' counts gives StepReport.notes with exactly one note that has text like 'customers.notes email 12 of 1000' for each entry",
+            "a timed_out entry shows the rule and column with the time-limit wording and no hit numbers",
+            "sampled_pii=() gives StepReport.notes with no Sampled PII Warning note (the existing likely-PII note is unaffected)",
+            "the order of entries in the note stays the same when the counts tuple is shuffled (sorted by table, column, rule)"
+          ],
+          "failureExamples": [
+            "One note per table, so a 3-table Step prints 3 warning lines (plausible: the formatter is called inside the per-table loop)",
+            "Entries appear in counter insertion order, so the note text differs between SQL and Mongo for the same data"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "note-survives-check-failure",
+          "label": "The note survives a failed load Check",
+          "ruleStatement": "When the Step's load Checks fail after sync() returned counts (CheckFailedError or VolumeAnomalyError raised by _raise_if_failed), the StepReport with status CHECK_FAILED still carries the note. Today PlannedStep._sync adds result.notes only on the success path, so this needs explicit wiring. 10 = both error classes are tested; below 7 = the note is lost on failure.",
+          "passCriteria": [
+            "a test with a RecordingSync whose load_facts fail a load Check, and whose sampled_pii is non-empty, gets a StepReport with status CHECK_FAILED whose notes include the Sampled PII Warning",
+            "the same holds for a volume anomaly failure (VolumeAnomalyError)",
+            "on the failure path, the likely-PII name note, when present, still comes before the sampled note"
+          ],
+          "failureExamples": [
+            "The note is added only where StepOutcome is built at the end of _sync, so a failed row-count Check drops it (plausible: it copies how result.notes behave today)",
+            "Wiring is added for CheckFailedError, but VolumeAnomalyError is raised from a different branch and misses it"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "outcome-unchanged",
+          "label": "Sampling never changes status, Checks, exit code or fingerprints",
+          "ruleStatement": "A Step with sampled_pii hits has the same StepStatus, CheckResults, rows_loaded and run exit code as the same Step with sampled_pii=(), and its Step Fingerprint and Settings Marker are unchanged. 10 = a paired test compares both runs field by field; below 7 = the warning is a CheckResult or changes the fingerprint.",
+          "passCriteria": [
+            "a test runs the same Step with and without seeded counts and asserts equal status, checks, rows_loaded and exit code",
+            "no CheckResult and no CheckName value is added for the warning (grep -n 'SAMPLED' src/adops/domain/checks.py returns nothing)",
+            "a regression test asserts that the Step Fingerprint and Settings Marker computed for the Step are identical with and without seeded counts"
+          ],
+          "failureExamples": [
+            "The warning is modelled as a WARN CheckResult, which then shows in the 'check ... :' lines and in Check counts",
+            "A test asserts only the status, while the exit code changes because a warning flag is set on RunResult"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "no-value-on-any-surface",
+          "label": "The note reaches every surface and carries no value",
+          "ruleStatement": "The note travels through the existing StepReport.notes path to the CLI result lines (run_command.result_lines), the Run Log record and OTel export_result_lines. A test proves no seeded Source value appears on any of them. 10 = the result lines, the Run Log record and the OTel exporter's input are each asserted; 8 = two of the three; below 7 = only StepReport is checked.",
+          "passCriteria": [
+            "a test feeds a Step result through adops.interface.run_command.result_lines and finds the note on an indented line under the Step line",
+            "the same result passes through the Run Log record builder and the OTel exporter's export_result_lines input, and each contains the note text",
+            "a sentinel value seeded into the test's source rows or facts is absent from all three outputs",
+            "MCP run_status reuses the same result lines (state the reading in the test docstring or assert it), so the no-value test covers it"
+          ],
+          "failureExamples": [
+            "Only StepReport.notes is asserted, so a later surface that filters notes by prefix could silently drop the warning",
+            "The note includes a sample snippet such as 'e.g. j***@example.com', leaking part of a value"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "port-and-layer",
+          "label": "The SyncResult change is backward compatible and layer-clean",
+          "ruleStatement": "SyncResult gets a defaulted sampled_pii field after child_load_facts, so existing positional constructions keep working. The field is typed with the domain SampledPiiCount, and LoadFacts is unchanged. run_pipeline.py does the formatting and imports no regex or dlt. 10 = no existing SyncResult call site is edited; below 7 = a positional caller breaks, or the type is imported from infrastructure.",
+          "passCriteria": [
+            "the existing `SyncResult(rows_loaded, load_facts, tuple(notes), child_load_facts)` call in src/adops/infrastructure/dlt_sync.py compiles unchanged",
+            "grep -n 'sampled_pii' src/adops/application/ports.py shows the field inside SyncResult and not inside LoadFacts",
+            "ports.py imports SampledPiiCount from adops.domain.pii",
+            "uv run pytest tests/unit/application/test_application_purity.py passes"
+          ],
+          "failureExamples": [
+            "sampled_pii is inserted before notes, so dlt_sync's positional call passes notes into sampled_pii",
+            "The note wording is built in dlt_sync.py and passed through SyncResult.notes, splitting the wording across layers"
+          ],
+          "minScore": 8
+        }
+      ],
+      "healerHint": "The likeliest miss is the note being lost when _raise_if_failed raises inside _sync; attach the formatted note to the CheckFailedError before it is raised, exactly as __call__ does for the likely-PII note."
+    },
+    {
+      "id": "sample-sql-sync-rows",
+      "order": 3,
+      "name": "Count Built-in Rule matches in SQL Sync rows",
+      "goal": "Make every SQL Sync table (MySQL, SQL Server, and the shared dlt path used by Postgres) count Match Counts in its row map while rows load, and return them in SyncResult.sampled_pii, proven against real MySQL and SQL Server.",
+      "rationale": "SQL rows already pass through a per-table dlt row map before load, but that map is only attached when a table has pii: columns, so unmarked tables are never seen. Attaching a counting map to every table, which returns each row unchanged, samples data without an extra Source query and only sees the new rows an Incremental run loads.",
+      "filesAffected": [
+        "src/adops/infrastructure/dlt_sync.py",
+        "tests/unit/infrastructure/test_dlt_sync_pii_sample.py",
+        "tests/connectors/test_pii.py"
+      ],
+      "changes": [
+        "In DltSync.sync create one PiiSampleCounter per table per sync() call (never stored on the DltSync instance) using is_unmarked_column for that SyncTable.",
+        "Pass the counter through _load_table into _resource and always add a counting map (resource.add_map) that calls row_seen and observe for each column and returns the row unchanged; keep the existing apply_row PII map for tables with pii: columns and run counting before treatment so marked columns are simply skipped.",
+        "Collect counts from all table counters into SyncResult(sampled_pii=...).",
+        "Write the new module tests/unit/infrastructure/test_dlt_sync_pii_sample.py on the sqlite source: tables with and without pii: columns, primary key and cursor never counted, Incremental run counting only new rows, zero-row run producing no counts, loaded data identical with and without sampling, and a Built-in Rule timeout leaving the Sync successful.",
+        "Add one @sql_only case to tests/connectors/test_pii.py reusing the people fixture with an email/phone in an unmarked column, asserting the Step note shows the counts and no seeded value."
+      ],
+      "boundedContext": "Sync PII protection",
+      "layer": "infrastructure",
+      "blastRadius": "medium",
+      "inputs": [
+        "phase builtin-rule-match-counter: PiiSampleCounter",
+        "phase sampled-pii-warning-step-note: SyncResult.sampled_pii",
+        "discovery: dlt_sync.py _resource/_load_table add_map only when pii.columns"
+      ],
+      "expectedResult": "SQL Syncs return Match Counts for Unmarked Columns in SyncResult.sampled_pii, shown as a Sampled PII Warning note in the MySQL and SQL Server connector cases.",
+      "dependsOn": [
+        "builtin-rule-match-counter",
+        "sampled-pii-warning-step-note"
+      ],
+      "guardNotes": [
+        "g7: one parametrized @sql_only case reusing the existing people fixture keeps each connector job within 15 minutes.",
+        "g1: new unit module covers every new branch; test_dlt_sync.py is not grown.",
+        "g11: no pragma: no cover added.",
+        "g2: ruff clean."
+      ],
+      "rubric": [
+        {
+          "id": "every-sql-table-counted",
+          "label": "Tables with and without pii: columns are sampled",
+          "ruleStatement": "DltSync attaches a counting map to every SQL table resource, not only to tables with pii: columns (today add_map runs only when pii.columns is set), and returns all counts in SyncResult.sampled_pii. 10 = sqlite tests cover a table with no pii:, a table with pii: columns and a two-table Step; below 7 = tables with no pii: setting are never counted.",
+          "passCriteria": [
+            "tests/unit/infrastructure/test_dlt_sync_pii_sample.py: a sqlite table with no pii: setting and an email in a text column returns a SampledPiiCount for that column",
+            "a table with pii: {email: hash} and an unmarked `notes` column holding an email returns a count for `notes` and none for `email`",
+            "a two-table Step returns counts for both tables in one SyncResult.sampled_pii"
+          ],
+          "failureExamples": [
+            "The counting map is added inside the existing `if pii.columns:` block, so the common case of a table with no pii: setting never warns (plausible: it is the easiest place to add it)",
+            "Only the last table's counts are returned because the result is overwritten in the per-table loop"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "sample-scope",
+          "label": "Keys excluded, only new rows counted, empty run silent",
+          "ruleStatement": "The primary key and cursor are never counted, an Incremental run counts only the rows it loads, and a run that loads zero rows produces no counts. 10 = each is tested on sqlite with explicit rows_sampled values; below 7 = an Incremental rerun counts old rows again.",
+          "passCriteria": [
+            "a string primary key and a string cursor holding email-shaped values produce no SampledPiiCount",
+            "after a first Incremental run of 5 rows, adding 2 rows and running again gives rows_sampled == 2",
+            "a second run with no new rows returns sampled_pii == ()"
+          ],
+          "failureExamples": [
+            "The counter is stored on the DltSync instance, so the second sync() call's rows_sampled includes the first call's rows (plausible: it is built once in __init__)",
+            "row_seen() is called per column, so rows_sampled is a multiple of the row count"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "loaded-data-unchanged",
+          "label": "Sampling returns each row unchanged and never fails the Sync",
+          "ruleStatement": "Warehouse contents after a Sync are identical with and without sampling, and PII treatments still apply to marked columns. A Built-in Rule timeout during sampling leaves the Sync successful, while a redact: column still fails on timeout as in h41. 10 = all four are tested; below 7 = any loaded value differs.",
+          "passCriteria": [
+            "a sqlite test compares the Warehouse rows of a table synced with the counting map against the rows loaded with sampling off (or the expected fixture), and they are equal, types included",
+            "a hashed column still lands as its HMAC after the change",
+            "a test that forces has_match to return TIMED_OUT for one column gets a successful SyncResult with a timed_out count",
+            "an existing redact timeout test (RuleTimedOut) still fails the Sync",
+            "uv run pytest tests/unit/infrastructure/test_dlt_sync.py passes unchanged"
+          ],
+          "failureExamples": [
+            "The counting map returns a new dict with values converted by str(), so integers land as text",
+            "Counting runs after apply_row, and a redact column's redacted text is counted as unmarked"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "wording-stays-in-application",
+          "label": "Infrastructure returns counts, never wording",
+          "ruleStatement": "dlt_sync.py hands counts back only through SyncResult(sampled_pii=...) and builds no warning text; the note's wording lives only in run_pipeline.py. 10 = no note text in infrastructure, and a new counter per sync() call; below 7 = a note string appended to SyncResult.notes.",
+          "passCriteria": [
+            "grep -n ' of \\|time limit' src/adops/infrastructure/dlt_sync.py shows no new Sampled PII Warning wording",
+            "PiiSampleCounter is created inside DltSync.sync (or a helper it calls) and never assigned to self",
+            "the DltSync(...) construction in src/adops/infrastructure/environment_warehouse.py is unchanged"
+          ],
+          "failureExamples": [
+            "dlt_sync formats 'email 3 of 1000' and appends it to notes, so the note shows twice once run_pipeline also formats sampled_pii"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "real-database-proof",
+          "label": "MySQL and SQL Server connector cases see the note",
+          "ruleStatement": "One parametrized @sql_only case in tests/connectors/test_pii.py, reusing the people fixture, syncs an unmarked column holding an email or phone. It asserts the Step note shows table, column, rule and counts, and no seeded value. 10 = the case passes on both dialects within the job budget and asserts exact counts; 8 = it asserts the note and the absence of the value, but not exact numbers; below 7 = sqlite only.",
+          "passCriteria": [
+            "uv run pytest tests/connectors/test_pii.py -k mysql passes with the new case",
+            "uv run pytest tests/connectors/test_pii.py -k mssql passes with the new case",
+            "the case asserts the note contains the column name, 'email' (or 'phone') and the exact hits and rows_sampled numbers for the seeded rows",
+            "the case asserts the seeded email or phone string appears in no note of the StepReport"
+          ],
+          "failureExamples": [
+            "The connector case asserts `any('email' in n for n in report.notes)`, which the existing likely-PII name note already satisfies for a column named `email`, so the case passes without sampling working (plausible with a column named `email`; use an unmarked column with a neutral name like `remarks`)"
+          ],
+          "minScore": 8
+        }
+      ],
+      "healerHint": "The likeliest miss is leaving the counting map inside the `if pii.columns:` branch of _resource, or building the counter once per DltSync; always call add_map, and create a new counter per table on each sync() call."
+    },
+    {
+      "id": "sample-mongo-sync-rows",
+      "order": 4,
+      "name": "Count Built-in Rule matches in Mongo Sync rows",
+      "goal": "Make Mongo Syncs count Match Counts for Unmarked Columns in both main and Child tables while rows are built, return them in SyncResult.sampled_pii, and prove it against real MongoDB on a draft PR with green CI. Amend ADR-0022/0023 and GLOSSARY.md, which still say values are never scanned.",
+      "rationale": "Mongo rows, including Child tables made by flattening nested arrays, all pass through one row builder (FedTable._row), so one hook there covers every table without an extra read. Without it Mongo Syncs, and especially Child tables, would silently never warn.",
+      "filesAffected": [
+        "src/adops/infrastructure/mongo_feed.py",
+        "src/adops/infrastructure/dlt_sync.py",
+        "tests/unit/infrastructure/test_mongo_feed_pii_sample.py",
+        "tests/connectors/test_mongodb_documents.py",
+        "docs/adr/0022-pii-column-protection-before-load.md",
+        "docs/adr/0023-redaction-rules-for-free-text-columns.md",
+        "GLOSSARY.md"
+      ],
+      "changes": [
+        "Pass a per-loaded-table counter map from _load_documents into FedTable.resource; in FedTable._row, when a leaf value has no treatment and is a str, call observe on the counter for that loaded table (place.table) with keys '<child>.<column>' for Child tables; call row_seen once per built row so each table caps at 1,000 rows.",
+        "Exclude main _id and the cursor path via is_unmarked_column; Child key columns added by _keys are never counted.",
+        "Return all Mongo table counts in SyncResult.sampled_pii from _sync_documents.",
+        "Write the new module tests/unit/infrastructure/test_mongo_feed_pii_sample.py using mongo_fakes: main and Child hits, scalar-list 'value' column, object-entry coverage, _id/cursor skip, cap, and timeout skip.",
+        "Add one Mongo case (main plus a Child table) to tests/connectors/test_mongodb_documents.py reusing sync_orders, asserting the note's counts and that no seeded value appears.",
+        "Amend ADR-0022 (lines saying values are never scanned/read) and ADR-0023 (sampled warning 'planned separately') to say Unmarked Columns are sampled (first 1,000 rows, Built-in Rules) with counts-only reporting; update GLOSSARY Likely-PII Name and add Sampled PII Warning and Unmarked Column terms; cite decisions.md h41 approval.",
+        "Push the h42 branch (based on h41-pii-redaction-rules), open a draft PR, and confirm CI is green (unit, connector-mysql, connector-mssql, connector-mongo, e2e)."
+      ],
+      "boundedContext": "Sync PII protection",
+      "layer": "infrastructure",
+      "blastRadius": "medium",
+      "inputs": [
+        "phase builtin-rule-match-counter: PiiSampleCounter",
+        "phase sample-sql-sync-rows: SyncResult.sampled_pii wiring in dlt_sync.py and the SQL connector cases",
+        "discovery: mongo_feed.py FedTable._row single row hook",
+        "discovery: ADR-0022/0023/GLOSSARY sentences to amend"
+      ],
+      "expectedResult": "Mongo Syncs show a Sampled PII Warning note for main and Child Unmarked Columns in the Mongo connector case on a green draft PR, and ADR-0022/0023 plus GLOSSARY describe counts-only sampling.",
+      "dependsOn": [
+        "builtin-rule-match-counter",
+        "sampled-pii-warning-step-note",
+        "sample-sql-sync-rows"
+      ],
+      "guardNotes": [
+        "g7: one Mongo case reusing sync_orders keeps the connector-mongo job within 15 minutes.",
+        "g1: new unit module covers every new branch in mongo_feed.py.",
+        "g11: no pragma: no cover added.",
+        "g8: e2e matrix untouched; must stay green on the draft PR.",
+        "g3/g4: doc examples use only documentation IP ranges (192.0.2.x, 203.0.113.x), no hostnames or account ids."
+      ],
+      "rubric": [
+        {
+          "id": "main-and-child-counted",
+          "label": "Main and Child tables each get their own counts and cap",
+          "ruleStatement": "Mongo Syncs count Unmarked Columns of the main table and of every Child table. Counts are keyed by the loaded table (place.table), with Child columns keyed '<child>.<column>', and each table caps at 1,000 built rows. 10 = main, Child, the scalar-list 'value' column and the per-table cap are all tested; below 7 = Child tables are never counted.",
+          "passCriteria": [
+            "tests/unit/infrastructure/test_mongo_feed_pii_sample.py: a document with an email in a main-table field and in an array item yields one count for the main table and one for the Child table, each with the right table name",
+            "an array of plain strings (a scalar-list Child table, column `value`) containing emails is counted under that Child table",
+            "1,200 documents, each with 2 array items, give rows_sampled == 1000 for the Child table and rows_sampled == 1000 for the main table",
+            "uv run pytest tests/unit --cov reports 100% for src/adops/infrastructure/mongo_feed.py"
+          ],
+          "failureExamples": [
+            "row_seen() is called once per document, so a Child table with 3 items per document caps at 1,000 documents (3,000 rows) and rows_sampled is wrong (plausible: the hook is placed in _document_row)",
+            "Child-column counts are filed under the main table name"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "mongo-exclusions",
+          "label": "Treated, key and non-string Mongo values are never counted",
+          "ruleStatement": "These are never counted: _id, the cursor path, Child key columns added by _keys, any column the pii: setting covers (directly or through an object entry), and non-str values (ObjectId, Decimal128, datetime, numbers). Values are observed before a treatment is applied, never after. 10 = each exclusion has a test with an email-shaped value; below 7 = redacted or hashed output is counted.",
+          "passCriteria": [
+            "a string `_id` and a string cursor field holding emails give no count",
+            "Child parent-id and list-position key columns never appear in counts()",
+            "a field under a pii: entry on its object (e.g. `contact` hashed, with `contact.email` holding an email) gives no count",
+            "an ObjectId and a datetime value give no count"
+          ],
+          "failureExamples": [
+            "observe is called after treat_value, so a redact: column's output text is counted as unmarked (plausible: it is placed at the `if leaf:` assignment for all columns)",
+            "ObjectId is converted with str() before counting because later code turns it into text"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "mongo-data-and-reads-unchanged",
+          "label": "No extra read and no change to loaded rows",
+          "ruleStatement": "Sampling adds no Mongo query, and the rows FedTable builds are identical with and without the counter. A counting error or a rule timeout never fails the Sync. 10 = fake call counts and built rows are both compared; below 7 = any built row differs.",
+          "passCriteria": [
+            "a mongo_fakes test shows the same number of find/aggregate calls with and without counting",
+            "FedTable's built rows for a fixed set of documents are equal with and without a counter",
+            "a forced TIMED_OUT for one column still returns a successful SyncResult with a timed_out count",
+            "uv run pytest tests/unit/infrastructure/test_dlt_sync_mongo_incremental.py passes unchanged"
+          ],
+          "failureExamples": [
+            "The counter needs a separate read of 1,000 sample documents before the load"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "mongo-result-wiring",
+          "label": "Counts return through SyncResult and nowhere else",
+          "ruleStatement": "_sync_documents in dlt_sync.py returns every Mongo table's counts in SyncResult.sampled_pii. mongo_feed.py builds no note text, and the counter map is created per sync and per loaded table. 10 = every table's counts are collected and there is no wording in infrastructure; below 7 = Child-table counts are lost where the result is built.",
+          "passCriteria": [
+            "the return in _sync_documents passes sampled_pii with counts for the main and Child tables",
+            "grep -n ' of \\|time limit' src/adops/infrastructure/mongo_feed.py shows no Sampled PII Warning wording",
+            "the counter map is passed into FedTable.resource as an argument, not stored in a module-level variable or a DltSync attribute"
+          ],
+          "failureExamples": [
+            "Only the main table's counter is collected into SyncResult because Child resources are built in a different loop"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "mongo-proof-and-ci",
+          "label": "Real MongoDB case and green CI on a draft PR",
+          "ruleStatement": "One Mongo case in tests/connectors/test_mongodb_documents.py, reusing sync_orders, shows the note for a main table and a Child table, with counts and no seeded value. The draft PR's CI is green for unit, connector-mysql, connector-mssql, connector-mongo and e2e. 10 = exact counts asserted for both tables and all checks green on the first run; below 7 = any required check is red.",
+          "passCriteria": [
+            "uv run pytest tests/connectors -k mongodb passes with the new case",
+            "the case asserts the note names the main-table column and the Child-table column (e.g. `orders__items`), with their rule and counts",
+            "the case asserts the seeded email string appears in no note",
+            "gh pr checks <draft PR number> shows unit, connector-mysql, connector-mssql, connector-mongo and both e2e jobs passing"
+          ],
+          "failureExamples": [
+            "The case uses a field named `email`, so the likely-PII name note alone makes a loose `'email' in note` assertion pass without sampling working",
+            "The draft PR is based on main rather than h41-pii-redaction-rules, so the diff includes all of h41 and CI tests the wrong base"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "docs-describe-sampling",
+          "label": "ADRs and Glossary say values are sampled, counts only",
+          "ruleStatement": "ADR-0022 no longer says values are never scanned, ADR-0023 no longer calls the sampled warning planned, and GLOSSARY.md defines Sampled PII Warning and Unmarked Column. All examples pass the Identifier Guard. 10 = each old sentence is replaced with the 1,000-row, Built-in-Rules, counts-only behaviour and the timeout skip; below 7 = an old 'never scanned' claim remains.",
+          "passCriteria": [
+            "grep -n 'Values are never scanned' docs/adr/0022-pii-column-protection-before-load.md returns nothing",
+            "grep -n 'planned separately' docs/adr/0023-redaction-rules-for-free-text-columns.md returns nothing",
+            "GLOSSARY.md has '**Sampled PII Warning**' and '**Unmarked Column**' entries, and the Likely-PII Name entry mentions the sampled warning",
+            "uv run python scripts/identifier_guard.py passes"
+          ],
+          "failureExamples": [
+            "ADR-0022 line 44 is edited, but ADR-0023's 'still never searched' bullet still contradicts it",
+            "A Glossary example uses a real-looking IP outside 192.0.2.x / 203.0.113.x and the guard blocks the commit"
+          ],
+          "minScore": 7
+        }
+      ],
+      "healerHint": "The likeliest miss is calling row_seen() once per document instead of once per built row per loaded table, which breaks Child-table caps; call row_seen where each table's row dict is completed."
+    }
+  ],
+  "successCriteria": [
+    "Done when ALL of these hold. (1) A SQL Sync (MySQL and SQL Server proven on real databases; Postgres covered by the shared dlt code path and sqlite unit tests only, no real Postgres run) and a Mongo Sync (main and Child tables) whose Unmarked Columns hold values matching a Built-in Rule produce one Step note per Step naming table, column, rule and hits out of rows sampled, holding no Source value, matched text or hash. (2) Columns with any pii: entry (drop|hash|keep|redact), non-string values, the primary key, the Incremental cursor and Mongo _id are never counted; user pii_rules are never used for sampling. (3) Only the first 1,000 rows per table per run are sampled (fixed constant); Incremental runs count only the new rows they load (Mongo Incremental counts may include the re-read boundary documents); a zero-row run adds no sampled note. (4) Sampling adds no extra Source query and does not change loaded data, the Step Fingerprint, the Settings Marker, Check verdicts, the run outcome or the exit code. (5) A Built-in Rule hitting the Rule Time Limit while counting is skipped for that column with a counts-only note naming rule and column; the run continues; redact: columns still fail the Sync on timeout as in h41. (6) The note reaches CLI result lines, the Run Log, MCP run_status and OTel logs (stage/prod) through the existing StepOutcome notes path, in every Environment; a test asserts no sampled value appears on any surface. (7) Domain and application layers import no regex or dlt; unit line+branch coverage stays 100% with no new pragma. (8) The shared Connector Test Suite has MySQL, SQL Server and Mongo cases (Mongo incl. a Child table) seeing the note and its counts, within the 15-minute connector job budget, on a draft PR (based on the h41 branch) with green CI. (9) ADR-0022, ADR-0023 and GLOSSARY.md are amended to say values are sampled with counts-only reporting (replacing 'values are never scanned'). No release, no AWS trial.",
+    "Add Unmarked Column rule and sample count type: domain/pii.py's Unmarked Column rule (is_unmarked_column with its SampledPiiCount type and PII_SAMPLE_ROWS constant), with 100% branch-covered unit tests.",
+    "Add Built-in Rule match counter for sampled rows: infrastructure/pii_sample.py PiiSampleCounter (using the new non-raising pii_redact.has_match) returns per-column, per-rule Match Counts for one table, with 100% branch-covered tests.",
+    "Add Sampled PII Warning note to Sync Steps: A Sync Step whose SyncResult carries Match Counts shows one counts-only Sampled PII Warning note in its StepReport notes, on success and on a load-Check failure, without changing the outcome.",
+    "Count Built-in Rule matches in SQL Sync rows: SQL Syncs return Match Counts for Unmarked Columns in SyncResult.sampled_pii, shown as a Sampled PII Warning note in the MySQL and SQL Server connector cases.",
+    "Count Built-in Rule matches in Mongo Sync rows: Mongo Syncs show a Sampled PII Warning note for main and Child Unmarked Columns in the Mongo connector case on a green draft PR, and ADR-0022/0023 plus GLOSSARY describe counts-only sampling."
+  ],
+  "deferred": [
+    "Not-PII acknowledgment setting (user chose to accept noise).",
+    "Tunable sample size or Rule Time Limit.",
+    "Sampling with user pii_rules (Built-in Rules only).",
+    "A separate preflight sample query or reservoir/LIMIT sampling.",
+    "Sampling in adops validate (stays offline, h37).",
+    "Assistant/MCP-driven on-demand sampling.",
+    "Sampling for Sources not yet built (PyAirbyte etc.).",
+    "Turning the warning into a Check or changing outcome/exit code.",
+    "Showing any value, matched text, position or hash.",
+    "Changing h41 redact: timeout behaviour, regex-engine port, redaction throughput work.",
+    "PyPI release and AWS trial.",
+    "Postgres-as-Source connector case — Postgres is not a connector Source dialect; unit-covered via sqlite",
+    "Exact 'only new rows' sampling for Mongo Incremental boundary documents — approximate counts acceptable for a warning",
+    "Sampling for not-yet-built Sources — those Sources do not exist yet"
+  ],
+  "revision": 0
+}

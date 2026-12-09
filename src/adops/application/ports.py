@@ -10,7 +10,7 @@ from adops.domain.checks import CheckResult, LoadFacts, SourceFacts
 from adops.domain.deploy_rerun import DeployState
 from adops.domain.document_shape import ChildLoadFacts
 from adops.domain.freshness import AlertedState
-from adops.domain.pii import ColumnTreatment
+from adops.domain.pii import ColumnTreatment, SampledPiiCount
 from adops.domain.pipeline import SyncStep, SyncTable
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.reverse_sync_diff import Diff, PreviewSample, Row
@@ -129,6 +129,7 @@ class SyncResult:
     load_facts: Mapping[str, LoadFacts]
     notes: tuple[str, ...] = ()
     child_load_facts: Mapping[str, ChildLoadFacts] = field(default_factory=dict)
+    sampled_pii: tuple[SampledPiiCount, ...] = ()
 
 
 @runtime_checkable

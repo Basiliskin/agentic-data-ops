@@ -399,6 +399,7 @@ async def test_run_in_dev_returns_the_steps_as_plain_json(project, seams, locks)
                 "rows_loaded": {"customers": 20},
                 "error": None,
                 "preview": None,
+                "notes": [],
             }
         ],
     }

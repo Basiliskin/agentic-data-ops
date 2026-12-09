@@ -268,3 +268,20 @@ def test_a_runaway_rule_fails_the_sync_naming_the_rule_and_not_the_value(
     assert "Redaction Rule runaway ran past its time limit on one value" in error
     assert secret not in error
     assert project_on_disk.columns(STAGE, "people") == {}
+
+
+SAMPLED_NOTE = (
+    "Sampled values in columns with no pii: setting match personal data rules "
+    "(counts only): people.note card 1 of 3; people.note email 3 of 3"
+)
+
+
+@sql_only
+def test_an_unmarked_text_column_holding_emails_gets_a_counts_only_note(project_on_disk, people):
+    step = sync_people("full_refresh", email="drop", phone="drop")
+
+    report = passed(project_on_disk.run(step, environment=STAGE))
+
+    assert SAMPLED_NOTE in report.notes
+    seeded = [*RAW_EMAILS, "4111 1111 1111 1111", *(row[3] for row in people)]
+    assert not [value for value in seeded if any(value in note for note in report.notes)]

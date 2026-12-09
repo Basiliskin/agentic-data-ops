@@ -4,14 +4,16 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import dlt
 import sqlalchemy as sa
 from dlt.common.destination import Destination
 from dlt.common.normalizers.naming.snake_case import NamingConvention
 from dlt.destinations.sql_client import SqlClientBase
+from dlt.extract.items_transform import MapItem
 from dlt.pipeline.exceptions import PipelineStepFailed
 from dlt.pipeline.helpers import retry_schema_update
 from dlt.sources.sql_database import sql_table
@@ -33,6 +35,7 @@ from adops.application.run_pipeline import SyncFailedError
 from adops.domain.branch_environment import SchemaLayout
 from adops.domain.checks import LoadFacts, SourceFacts, SyncMode
 from adops.domain.document_shape import ChildLoadFacts
+from adops.domain.pii import is_unmarked_column
 from adops.domain.pipeline import (
     AcceptedValuesCheck,
     DeclaredCheck,
@@ -44,7 +47,7 @@ from adops.domain.pipeline import (
 from adops.domain.redaction import RuleTimedOut
 from adops.domain.schema_snapshot import DLT_COLUMN_PREFIX, normalize_column_type
 from adops.infrastructure.mongo_cursor import cursor_bound, cursor_path, rewind_start
-from adops.infrastructure.mongo_feed import FedTable, MongoFeed
+from adops.infrastructure.mongo_feed import FedTable, MongoFeed, pii_key
 from adops.infrastructure.mongo_source import CursorBound
 from adops.infrastructure.pii_reset import reset_table
 from adops.infrastructure.pii_rows import (
@@ -54,6 +57,7 @@ from adops.infrastructure.pii_rows import (
     plan_marker,
     text_hints,
 )
+from adops.infrastructure.pii_sample import PiiSampleCounter
 
 NAMING = NamingConvention()
 SOURCE_CONNECT_TIMEOUT_SECONDS = 10
@@ -266,18 +270,31 @@ class DltSync:
         rows_loaded: dict[str, int] = {}
         load_facts: dict[str, LoadFacts] = {}
         notes: list[str] = []
+        sampled: list[PiiSampleCounter] = []
         marker = self._marker(step)
         try:
             for table in step.tables:
                 pii = _TablePii(self._pii.treatments(step.name, table.name), self._pii.salt, marker)
                 rewind = self._rewind_for(table)
+                sample = sample_counter(table)
+                sampled.append(sample)
                 rows_loaded[table.name], load_facts[table.name], aborted = self._guarded(
-                    step, table, "load failed", _load_table, pipeline, engine, table, rewind, pii
+                    step,
+                    table,
+                    "load failed",
+                    _load_table,
+                    pipeline,
+                    engine,
+                    table,
+                    rewind,
+                    pii,
+                    sample,
                 )
                 notes += aborted
         finally:
             engine.dispose()
-        return SyncResult(rows_loaded, load_facts, tuple(notes))
+        counts = tuple(count for sample in sampled for count in sample.counts())
+        return SyncResult(rows_loaded, load_facts, tuple(notes), sampled_pii=counts)
 
     def make_columns_nullable(
         self,
@@ -354,9 +371,12 @@ class DltSync:
         settled = self._settled.pop(step.name, None)
         notes = list(settled or ())
         marker = self._marker(step)
+        sampled: list[PiiSampleCounter] = []
         for table in step.tables:
             pii = _TablePii(self._pii.treatments(step.name, table.name), self._pii.salt, marker)
             fed = self._guarded(step, table, "load failed", self._documents.take, step, table)
+            samples = document_samples(table, fed)
+            sampled += samples.values()
             rows_loaded[table.name], load_facts[table.name], children, aborted = self._guarded(
                 step,
                 table,
@@ -367,10 +387,12 @@ class DltSync:
                 fed,
                 pii,
                 settled is None,
+                samples,
             )
             child_load_facts.update(children)
             notes += aborted
-        return SyncResult(rows_loaded, load_facts, tuple(notes), child_load_facts)
+        counts = tuple(count for sample in sampled for count in sample.counts())
+        return SyncResult(rows_loaded, load_facts, tuple(notes), child_load_facts, counts)
 
     def _marker(self, step: SyncStep) -> str:
         return plan_marker({t.name: self._pii.treatments(step.name, t.name) for t in step.tables})
@@ -438,12 +460,29 @@ class _TablePii:
 NO_TABLE_PII = _TablePii({}, None, NO_PII)
 
 
+def sample_counter(table: SyncTable) -> PiiSampleCounter:
+    return PiiSampleCounter(table.name, partial(is_unmarked_column, table))
+
+
+def document_samples(table: SyncTable, fed: FedTable) -> dict[str, PiiSampleCounter]:
+    """One counter per table a collection loads into; a Child column is judged by its pii: key."""
+    return {
+        loaded: PiiSampleCounter(loaded, partial(_unmarked_document_column, table, loaded))
+        for loaded in fed.facts.tables
+    }
+
+
+def _unmarked_document_column(table: SyncTable, loaded: str, column: str) -> bool:
+    return is_unmarked_column(table, pii_key(table.name, loaded, column))
+
+
 def _load_table(
     pipeline: dlt.Pipeline,
     engine: sa.Engine,
     table: SyncTable,
     rewind: CursorRewind | None,
     pii: _TablePii,
+    sample: PiiSampleCounter,
 ) -> tuple[int, LoadFacts, tuple[str, ...]]:
     _reach_source(engine, table)
     source_rows = None
@@ -454,7 +493,7 @@ def _load_table(
         _save_cursor(pipeline, table, _cursor_start(engine, table, rewind.start))
     before = _measure_warehouse(pipeline, table)
     _save_marker(pipeline, pii.marker)
-    row_counts = _run(pipeline, _resource(engine, table, pii))
+    row_counts = _run(pipeline, _resource(engine, table, pii, sample))
     _remove_loaded_packages(pipeline)
     after = _measure_warehouse(pipeline, table, table.checks)
     facts = _load_facts(before, after, source_rows)
@@ -462,14 +501,21 @@ def _load_table(
 
 
 def _load_documents(
-    pipeline: dlt.Pipeline, table: SyncTable, fed: FedTable, pii: _TablePii, settle: bool
+    pipeline: dlt.Pipeline,
+    table: SyncTable,
+    fed: FedTable,
+    pii: _TablePii,
+    settle: bool,
+    samples: Mapping[str, PiiSampleCounter],
 ) -> tuple[int, LoadFacts, Mapping[str, ChildLoadFacts], tuple[str, ...]]:
     aborted = _finish_pending_load(pipeline, pii.marker) if settle else ()
     if fed.rewind_start is not None:
         _save_cursor(pipeline, table, fed.rewind_start)
     before = _measure_warehouse(pipeline, table)
     _save_marker(pipeline, pii.marker)
-    row_counts = _run(pipeline, fed.resource(_loaded_types(pipeline), pii.columns, pii.salt))
+    row_counts = _run(
+        pipeline, fed.resource(_loaded_types(pipeline), pii.columns, pii.salt, samples)
+    )
     _remove_loaded_packages(pipeline)
     after = _measure_warehouse(pipeline, table, table.checks)
     with warehouse_client(pipeline) as client:
@@ -649,7 +695,12 @@ def _cursor_start(engine: sa.Engine, table: SyncTable, start: datetime) -> date 
     )
 
 
-def _resource(engine: sa.Engine, table: SyncTable, pii: _TablePii = NO_TABLE_PII) -> Any:
+def _resource(
+    engine: sa.Engine,
+    table: SyncTable,
+    pii: _TablePii = NO_TABLE_PII,
+    sample: PiiSampleCounter | None = None,
+) -> Any:
     # A dropped column is left out of the select, so dlt never sees a hint that would create it.
     resource = sql_table(
         credentials=engine,
@@ -658,12 +709,29 @@ def _resource(engine: sa.Engine, table: SyncTable, pii: _TablePii = NO_TABLE_PII
         primary_key=table.primary_key,
         **_disposition(table),
     )
+    resource.add_step(_AfterIncremental(partial(_counted, sample or sample_counter(table))))
     if pii.columns:
-        resource.add_map(lambda row: apply_row(row, pii.columns, pii.salt))
+        resource.add_step(_AfterIncremental(lambda row: apply_row(row, pii.columns, pii.salt)))
     hints = text_hints(pii.columns)
     if hints:
         resource.apply_hints(columns=hints)
     return resource
+
+
+class _AfterIncremental(MapItem):
+    """A row map placed after dlt's incremental step, so it never sees a row that step drops.
+
+    An Incremental read starts at the saved cursor value, so it reads the last loaded row again.
+    """
+
+    placement_affinity: ClassVar[float] = 1.05
+
+
+def _counted(sample: PiiSampleCounter, row: Mapping[str, Any]) -> Mapping[str, Any]:
+    sample.row_seen()
+    for column, value in row.items():
+        sample.observe(column, value)
+    return row
 
 
 def _disposition(table: SyncTable) -> dict[str, Any]:

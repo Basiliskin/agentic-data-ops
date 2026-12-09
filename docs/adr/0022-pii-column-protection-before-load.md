@@ -35,13 +35,15 @@ tables:
 
 **Unfinished loads.** A load package extracted earlier but not yet loaded may hold values read under other `pii:` settings, possibly raw. Each package is marked with the treatments it was read under (never the salt), and a package whose mark differs from the current run's is thrown away before the Sync reads again, with a note saying so. A table reload throws away any unfinished load first.
 
-**Likely-PII names only warn.** `adops validate` warns about column names the YAML writes down (primary key, cursor, pins, renames, Check columns, Child keys) that look like personal data (`email`, `phone`, `address`, `birth_date`, `client_ip`, `first_name`, …) and have no `pii:` entry. Each Sync run adds one note listing the Source's columns that look like personal data and have no `pii:` entry, by name only. Neither is a Check, neither changes the exit code, and neither ever reads values.
+**Likely-PII names only warn.** `adops validate` warns about column names the YAML writes down (primary key, cursor, pins, renames, Check columns, Child keys) that look like personal data (`email`, `phone`, `address`, `birth_date`, `client_ip`, `first_name`, …) and have no `pii:` entry. Each Sync run adds one note listing the Source's columns that look like personal data and have no `pii:` entry, by name only. Neither is a Check and neither changes the exit code.
+
+**Sampled PII Warning.** A Sync also samples the first 1,000 rows it loads into each table (main and Child tables alike) and checks the values of every Unmarked Column, a column with no `pii:` entry that is not the primary key, the cursor or `_id`, against the Built-in Rules (`email`, `phone`, `card`, `ip`, `iban`). The run adds one note with counts only, such as `orders.memo email 3 of 1000`: column, rule and how many sampled rows matched, never a value. A rule that hits its time limit on a column is reported as skipped for that column. The warning never fails a run and changes no exit code. An Incremental run samples only the rows it loads. Approved in decisions.md (horizon 41, counts-only value sampling).
 
 **What this does not do.**
 
 - Raw values already in a table with no accepted pii change and no tightened treatment stay there. Adding `pii:` to such a column first loads raw values, then reloads under the change above, but nothing scrubs a table `pii:` never touched.
 - Warehouse backups, time travel or snapshots, and dlt's load history and load packages already loaded, are not scrubbed.
-- Values are never scanned to find personal data; only names are. The one exception is a `redact:` column (ADR-0023), whose values are searched by the Redaction Rules its owner named.
+- Values are not searched beyond the Sampled PII Warning above, which reads only the first 1,000 rows per table and reports counts, and a `redact:` column (ADR-0023), whose values are searched by the Redaction Rules its owner named.
 - dbt models, Transform outputs and Reverse Sync payloads are not masked separately: they read the already-protected raw tables.
 - PyAirbyte, REST API and CDC Sources are not built yet; they get `pii:` when they are.
 - Column-level Warehouse access control, salt rotation, reversible tokenization and compliance reporting are out of scope.

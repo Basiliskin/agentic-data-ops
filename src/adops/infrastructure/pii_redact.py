@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 from collections.abc import Callable, Sequence
+from enum import Enum
 from typing import Any
 
 import regex
@@ -22,6 +23,12 @@ from adops.domain.redaction import (
 RULE_TIME_LIMIT = 0.1
 
 type NamedRules = Sequence[tuple[str, RedactionRule]]
+
+
+class Match(Enum):
+    HIT = "hit"
+    MISS = "miss"
+    TIMED_OUT = "timed out"
 
 
 def hash_value(salt: str | None, value: Any) -> str | None:
@@ -99,6 +106,17 @@ def check_rule(name: str, rule: RedactionRule, time_limit: float = RULE_TIME_LIM
         if any(_passes(rule, text) for text in found):
             problems.append(f"{name}: no_match example {example!r} is matched")
     return problems
+
+
+def has_match(rule: RedactionRule, value: str, time_limit: float = RULE_TIME_LIMIT) -> Match:
+    """Whether any match passes the rule's validator; a slow pattern is reported, never raised."""
+    try:
+        for found in compiled_pattern(rule.pattern).finditer(value, timeout=time_limit):
+            if _passes(rule, found.group()):
+                return Match.HIT
+    except TimeoutError:
+        return Match.TIMED_OUT
+    return Match.MISS
 
 
 def _found(rule: RedactionRule, text: str, time_limit: float) -> list[str]:
