@@ -504,3 +504,28 @@ def test_a_runaway_rule_fails_the_sync_naming_the_rule_and_not_the_value(source,
     assert "Redaction Rule runaway ran past its time limit on one value" in str(report.error)
     assert secret not in str(report.error)
     assert project_on_disk.columns("stage", "orders") == {}
+
+
+SAMPLED_NOTE = (
+    "Sampled values in columns with no pii: setting match personal data rules "
+    "(counts only): orders.memo email 1 of 2; orders__items.remark email 2 of 3"
+)
+
+
+def test_unmarked_fields_holding_emails_get_a_counts_only_note(source, project_on_disk):
+    seeded = ("ann@example.com", "bob@example.com", "cy@ex.org")
+    insert(
+        source,
+        "orders",
+        {
+            "_id": 1,
+            "memo": f"reach {seeded[0]}",
+            "items": [{"sku": "a", "remark": seeded[1]}, {"sku": "b", "remark": "none"}],
+        },
+        {"_id": 2, "memo": "nothing", "items": [{"sku": "c", "remark": seeded[2]}]},
+    )
+
+    report = passed_report(project_on_disk.run(sync_orders(), environment="stage"))
+
+    assert SAMPLED_NOTE in report.notes
+    assert not [text for text in seeded if any(text in note for note in report.notes)]

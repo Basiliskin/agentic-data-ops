@@ -312,8 +312,16 @@ An Environment where a `keep` column is hashed: dev, every Branch Environment, a
 _Avoid_: non-prod, safe environment
 
 **Likely-PII Name**:
-A column name with a whole word that usually means personal data, such as `email`, `phone`, `address`, `birth`, `ip` or `first_name`. `adops validate` and each Sync run warn about one with no PII Setting; the warning never fails anything, and no value is read.
+A column name with a whole word that usually means personal data, such as `email`, `phone`, `address`, `birth`, `ip` or `first_name`. `adops validate` and each Sync run warn about one with no PII Setting; the warning never fails anything. It reads names only; the Sampled PII Warning is the one that reads values.
 _Avoid_: PII detection, PII scan
+
+**Unmarked Column**:
+A column of a Sync table that no PII Setting covers, directly or through an entry on its object, and that is not the primary key, the cursor or `_id`. Only Unmarked Columns are sampled for the Sampled PII Warning.
+_Avoid_: unprotected column
+
+**Sampled PII Warning**:
+A Sync Step note that counts how many of the first 1,000 rows loaded into each table have an Unmarked Column value a Built-in Rule matches, such as `orders.memo email 3 of 1000`. It reports names and counts only, never a value, skips a rule on a column when the rule hits its time limit, and never fails a run (ADR-0022).
+_Avoid_: PII scan, PII detection
 
 **Redaction Rule**:
 A named regular expression whose matches inside a text value are replaced before load by a column with `pii: {redact: [...]}` (ADR-0023). It has a Replacement Style, an optional Validator and optional `match` / `no_match` examples that `adops validate` checks. Defined under `pii_rules:` in `adops.yaml`, or one of the Built-in Rules. Any change to a column's rules reloads its table.

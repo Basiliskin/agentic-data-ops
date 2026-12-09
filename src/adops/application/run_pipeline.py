@@ -100,6 +100,7 @@ from adops.domain.loader import (
 )
 from adops.domain.pii import (
     EnvironmentKind,
+    SampledPiiCount,
     environment_kind,
     first_keep_sync_index,
     loaded_shape,
@@ -122,6 +123,10 @@ from adops.domain.transform import TransformStep, evaluate_dbt_tests
 
 NOT_IN_SOURCE = SourceFacts(table_exists=False, columns=frozenset())
 LIKELY_PII_NOTE = "Columns that look like personal data have no pii: setting: {columns}"
+SAMPLED_PII_NOTE = (
+    "Sampled values in columns with no pii: setting match personal data rules "
+    "(counts only): {entries}"
+)
 URL_PATTERN = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
 SNAPSHOT_STORE = "schema snapshot store"
 CRASHED = TransformResult(tests=(), crashed=True, failed_models=())
@@ -450,14 +455,19 @@ class PlannedStep:
                 )
             checks += documents.child_checks(result.child_load_facts)
         checks += self._volume_checks(result.rows_loaded, reloaded)
-        _raise_if_failed(self.name, checks, result.rows_loaded)
+        sampled_notes = sampled_pii_notes(result.sampled_pii)
+        try:
+            _raise_if_failed(self.name, checks, result.rows_loaded)
+        except CheckFailedError as error:
+            error.notes = (*error.notes, *sampled_notes)
+            raise
         self._save_shapes(shapes, accepted)
         applied = tuple(
             f"Applied accepted-change record {record_id} in {self.environment}"
             for found in accepted.values()
             for record_id in found.record_ids
         )
-        notes = (*applied, *reload_notes, *result.notes)
+        notes = (*applied, *reload_notes, *result.notes, *sampled_notes)
         return StepOutcome(tuple(checks), dict(result.rows_loaded), notes=notes)
 
     def _reload_for_pii(
@@ -780,6 +790,21 @@ def _raise_if_only_empty_tables(pipeline: str, step: str, checks: Sequence[Check
     failed = [check for check in checks if check.status is CheckStatus.FAIL]
     if failed and all(check.check == CheckName.SOURCE_NOT_EMPTY for check in failed):
         raise EmptySourceTableError(pipeline, step, failed[0].table, checks)
+
+
+def sampled_pii_notes(counts: Iterable[SampledPiiCount]) -> tuple[str, ...]:
+    """One counts-only note for a Step's Match Counts, ordered by table, column and rule."""
+    ordered = sorted(counts, key=lambda count: (count.table, count.column, count.rule))
+    if not ordered:
+        return ()
+    return (SAMPLED_PII_NOTE.format(entries="; ".join(map(_sampled_entry, ordered))),)
+
+
+def _sampled_entry(count: SampledPiiCount) -> str:
+    column = f"{count.table}.{count.column}"
+    if count.timed_out:
+        return f"{column} {count.rule} rule skipped on column (time limit)"
+    return f"{column} {count.rule} {count.hits} of {count.rows_sampled}"
 
 
 def _raise_if_failed(

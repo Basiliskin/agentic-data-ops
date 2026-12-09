@@ -30,7 +30,7 @@ from adops.domain.document_shape import (
     document_label,
 )
 from adops.domain.freshness import AlertedState
-from adops.domain.pii import ColumnTreatment
+from adops.domain.pii import ColumnTreatment, SampledPiiCount
 from adops.domain.pipeline import Pipeline, SyncStep, SyncTable
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.reverse_sync_diff import Diff, Row
@@ -228,6 +228,7 @@ class RecordingSync:
     reloaded: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
     reload_notes: tuple[str, ...] = ()
     fail_reload: Exception | None = None
+    sampled_pii: tuple[SampledPiiCount, ...] = ()
 
     def preflight(
         self, step: SyncStep, source: ResolvedConnection, warehouse: ResolvedWarehouse
@@ -262,6 +263,7 @@ class RecordingSync:
             load_facts=facts,
             notes=self.notes,
             child_load_facts=self.child_load_facts,
+            sampled_pii=self.sampled_pii,
         )
 
     def make_columns_nullable(

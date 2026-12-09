@@ -147,6 +147,7 @@ class StepReply(TypedDict):
     rows_loaded: dict[str, int]
     error: str | None
     preview: PreviewReply | None
+    notes: list[str]
 
 
 class RunReply(TypedDict):
@@ -904,6 +905,7 @@ def _step_reply(step: StepReport) -> StepReply:
         "rows_loaded": dict(step.rows_loaded),
         "error": step.error,
         "preview": None if step.preview is None else _preview_reply(step.preview),
+        "notes": list(step.notes),
     }
 
 

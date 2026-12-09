@@ -102,8 +102,8 @@
 - 2026-12-06 | horizon 37 | What did the Full Refresh horizon actually ship? Did the Child-table snapshot rows, DocumentFacts and the Child Checks land as planned, and is there a temporary fixed-reason refusal — see horizon-37 roadmap.md
 - 2026-12-08 | horizon 40 | REPLAN needed: add a phase after pii-change-as-breaking-change that removes the old dropped/hashed Warehouse column and reloads an Incremental table from the start once its pii: change is accepted — resolved
 - 2026-12-08 | horizon 40 | Hashing a column whose loaded type is already text is not detected as a pii change, so old raw values stay in Incremental tables; fix in h40 or later? — resolved
-- 2026-12-09 | horizon 41 | h42 sampled warning: sample from rows already flowing through the row maps, or a separate preflight sample query (extra Source read, Heavy-reads concern)?
-- 2026-12-09 | horizon 41 | h42 sampled warning: sample size and selection (first N, reservoir, LIMIT); useful on Incremental runs that load few or zero rows?
-- 2026-12-09 | horizon 41 | h42 sampled warning: which columns (unmarked strings only? Mongo Child/nested? exclude key, cursor, _id) and which rules (built-ins only or merged library)?
-- 2026-12-09 | horizon 41 | h42 sampled warning: a Rule Time Limit hit while sampling — h41 fails the Sync on timeout, h40 says PII warnings never fail; how to reconcile?
-- 2026-12-09 | horizon 41 | h42 sampled warning: where it surfaces (Run Log, CLI, MCP run_status, OTel), in which Environments, and how an owner silences a false positive without keep's dev hashing
+- 2026-12-09 | horizon 41 | h42 sampled warning: sample from rows already flowing through the row maps, or a separate preflight sample query (extra Source read, Heavy-reads concern)? — resolved by decision 2026-12-09
+- 2026-12-09 | horizon 41 | h42 sampled warning: sample size and selection (first N, reservoir, LIMIT); useful on Incremental runs that load few or zero rows? — resolved by decision 2026-12-09
+- 2026-12-09 | horizon 41 | h42 sampled warning: which columns (unmarked strings only? Mongo Child/nested? exclude key, cursor, _id) and which rules (built-ins only or merged library)? — resolved by decision 2026-12-09
+- 2026-12-09 | horizon 41 | h42 sampled warning: a Rule Time Limit hit while sampling — h41 fails the Sync on timeout, h40 says PII warnings never fail; how to reconcile? — resolved by decision 2026-12-09
+- 2026-12-09 | horizon 41 | h42 sampled warning: where it surfaces (Run Log, CLI, MCP run_status, OTel), in which Environments, and how an owner silences a false positive without keep's dev hashing — resolved by decision 2026-12-09

@@ -1,0 +1,413 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.json",
+  "roadmapTask": "Horizon 42: sampled PII warning — warn about Sync columns with no pii: entry whose values match the Built-in Rules, reporting counts only, never failing a run",
+  "createdAt": "2026-12-09T17:08:57Z",
+  "updatedAt": "2026-12-09T18:49:42Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "unmarked-column-rule-and-sample-counts",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-09T17:08:57Z",
+      "baseRef": "1d6c9e58fe29d7ec964e7e461004a111c4857ecd",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/{blockers,decisions,discoveries,state}.md, next-horizon-brief rename, horizon-42 roadmap json/md, .DS_Store files. Changed: src/adops/domain/pii.py, tests/unit/domain/test_pii_unmarked.py (new). _covered renamed to public covered_by_entry (unmarked_likely_pii uses it); added is_unmarked_column(table, column_key), frozen SampledPiiCount, PII_SAMPLE_ROWS = 1000. Child keys in tests use the real <table>__<child>.<column> form (customers__items.sku): SyncTable validation rejects a bare items.sku pii key.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-09T17:23:18Z",
+      "gateRun": "ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov (4597 passed, 100% branch); uv run ruff check; uv run python scripts/identifier_guard.py; test_domain_purity.py. g7 connector and g8 e2e not run locally (domain-only phase; CI-only).",
+      "gradeResult": {
+        "phaseId": "unmarked-column-rule-and-sample-counts",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "unmarked-rule-exclusions",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "one-coverage-helper",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "counts-only-type",
+            "score": 10,
+            "pass": true,
+            "evidence": "exact ordered field list pinned by a test, so any added field fails CI"
+          },
+          {
+            "dimensionId": "domain-layer-purity",
+            "score": 9,
+            "pass": true
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "builtin-rule-match-counter",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-09T17:25:10Z",
+      "baseRef": "1d6c9e58fe29d7ec964e7e461004a111c4857ecd",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/archive/next-horizon-brief-horizon-42.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/domain/pii.py,tests/.DS_Store,.DS_Store,docs/.DS_Store,docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.status.last_good.json,tests/unit/domain/test_pii_unmarked.py | changed: src/adops/infrastructure/pii_redact.py (added Match enum + has_match), src/adops/infrastructure/pii_sample.py (new PiiSampleCounter), tests/unit/infrastructure/test_pii_sample.py (new, 20 tests). Non-raising validated-match check plus a per-table counter of Built-in Rule hits over the first 1,000 rows of unmarked columns. | graded 10/9/9/10/10 first pass; 4617 unit tests, 100% coverage; g7/g8 not run (no connector/e2e change)",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-09T17:34:53Z",
+      "gateRun": [
+        {
+          "name": "g1 unit+coverage",
+          "command": "ADOPS_TEST_POSTGRES_DSN=postgresql://postgres:adops@localhost:55432/postgres uv run pytest tests/unit --cov --cov-report=term-missing",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g2 ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g4 identifier guard (covers g3 rules)",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g10 lock",
+          "command": "uv sync --locked --dry-run",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "builtin-rule-match-counter",
+        "dimensionScores": [
+          {
+            "dimensionId": "has-match-semantics",
+            "score": 10,
+            "pass": true,
+            "evidence": "Later-validating card HIT, Luhn-reject MISS, no-match MISS, TIMED_OUT on (a|aa)+$; redact still raises RuleTimedOut; pii_redact diff additions only. Above a 9: both MISS kinds pinned plus the later-match HIT."
+          },
+          {
+            "dimensionId": "row-cap-and-hit-counting",
+            "score": 9,
+            "pass": true,
+            "evidence": "Two emails = 1 hit; 1,001 rows gives 1000/1000; 5 columns x 1,000 rows 1000/1000; 3-row table rows_sampled=3. Not 10: multi-column test does not cross the cap."
+          },
+          {
+            "dimensionId": "builtin-rules-only-and-skips",
+            "score": 9,
+            "pass": true,
+            "evidence": "No merge_rules/pii_rules; non-str ignored; rejected column absent; TIMED_OUT pair called once; () when nothing. Not 10: no test builds a user rule named email."
+          },
+          {
+            "dimensionId": "never-raises-never-keeps-values",
+            "score": 10,
+            "pass": true,
+            "evidence": "RuntimeError from has_match swallowed; sentinel absent from counts() and vars(); 100% branch coverage. Above a 9: UnicodeEncodeError from is_unmarked and a counts() build failure also handled."
+          },
+          {
+            "dimensionId": "infrastructure-placement",
+            "score": 10,
+            "pass": true,
+            "evidence": "Imports only collections.abc, adops.domain, pii_redact; nothing under application changed. Above a 9: redact/_apply/check_rule byte-identical."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "sampled-pii-warning-step-note",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-09T17:35:38Z",
+      "baseRef": "1d6c9e58fe29d7ec964e7e461004a111c4857ecd",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/archive/next-horizon-brief-horizon-42.md docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md src/adops/domain/pii.py src/adops/infrastructure/pii_redact.py tests/.DS_Store .DS_Store docs/.DS_Store docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.status.last_good.json src/adops/infrastructure/pii_sample.py tests/unit/domain/test_pii_unmarked.py tests/unit/infrastructure/test_pii_sample.py  || Changed: src/adops/application/ports.py, src/adops/application/run_pipeline.py, src/adops/interface/mcp_server.py, tests/unit/application/fakes.py, tests/unit/interface/test_mcp_server.py, tests/unit/application/test_sampled_pii_notes.py (new); docs/roadmaps/agentic-dataops/discoveries.md (one amendment discovery line). SyncResult.sampled_pii (defaulted, last field); run_pipeline.sampled_pii_notes formats one sorted counts-only note (SAMPLED_PII_NOTE), appended after Sync notes on success and to CheckFailedError/VolumeAnomalyError notes before _raise_if_failed raises; MCP StepReply gains notes (amendment 1). || Compensation known: remove SyncResult.sampled_pii, sampled_pii_notes/SAMPLED_PII_NOTE and StepReply.notes; no stored data.",
+      "amendments": [
+        {
+          "at": "2026-12-09T17:37:22Z",
+          "by": "execute",
+          "reason": "The contract assumed MCP run_status reuses the CLI result lines; it does not: mcp_server._step_reply (:899-907) builds a StepReply with no notes, so no Step note (likely-PII either) reaches the Assistant. The goal names MCP run_status as a surface.",
+          "grounding": "src/adops/interface/mcp_server.py:143-149 StepReply and :899-907 _step_reply have no notes field; discovery \"needs: Step note path to all surfaces\" listed MCP run_status as consuming result lines, which is wrong.",
+          "before": {
+            "filesAffected": [
+              "src/adops/application/ports.py",
+              "src/adops/application/run_pipeline.py",
+              "tests/unit/application/fakes.py",
+              "tests/unit/application/test_sampled_pii_notes.py"
+            ],
+            "changes": [
+              "Add a defaulted field sampled_pii: tuple[SampledPiiCount, ...] = () to the SyncResult frozen dataclass in application/ports.py (not on LoadFacts).",
+              "In run_pipeline.py add SAMPLED_PII_NOTE wording and a formatter beside LIKELY_PII_NOTE producing one note per Step listing table, column, rule and 'hits of rows_sampled', and for timed_out entries 'rule skipped on column (time limit)'; no note when the tuple is empty.",
+              "In PlannedStep._sync attach the formatted note to StepOutcome notes, and attach it to CheckFailedError.notes (and VolumeAnomalyError via its base) before _raise_if_failed raises, so a failed Step still shows it.",
+              "Add a sampled_pii field (default empty) to RecordingSync and FakeRunHandle.sync in tests/unit/application/fakes.py so existing tests stay green.",
+              "Write the new module tests/unit/application/test_sampled_pii_notes.py: note present with hits, timeout wording, no note on empty counts, note kept on a load-Check failure, outcome and exit status unchanged, a no-value assertion over result lines, and a regression test that the Step Fingerprint and Settings Marker are unchanged by sampling. Also run a Step with seeded Match Counts through the Run Log record builder and the OTel log builder (export_result_lines) and assert no seeded value appears."
+            ]
+          },
+          "after": {
+            "filesAffected": [
+              "src/adops/application/ports.py",
+              "src/adops/application/run_pipeline.py",
+              "tests/unit/application/fakes.py",
+              "tests/unit/application/test_sampled_pii_notes.py",
+              "src/adops/interface/mcp_server.py",
+              "tests/unit/interface/test_mcp_server.py"
+            ],
+            "changes": [
+              "Add a defaulted field sampled_pii: tuple[SampledPiiCount, ...] = () to the SyncResult frozen dataclass in application/ports.py (not on LoadFacts).",
+              "In run_pipeline.py add SAMPLED_PII_NOTE wording and a formatter beside LIKELY_PII_NOTE producing one note per Step listing table, column, rule and 'hits of rows_sampled', and for timed_out entries 'rule skipped on column (time limit)'; no note when the tuple is empty.",
+              "In PlannedStep._sync attach the formatted note to StepOutcome notes, and attach it to CheckFailedError.notes (and VolumeAnomalyError via its base) before _raise_if_failed raises, so a failed Step still shows it.",
+              "Add a sampled_pii field (default empty) to RecordingSync and FakeRunHandle.sync in tests/unit/application/fakes.py so existing tests stay green.",
+              "Write the new module tests/unit/application/test_sampled_pii_notes.py: note present with hits, timeout wording, no note on empty counts, note kept on a load-Check failure, outcome and exit status unchanged, a no-value assertion over result lines, and a regression test that the Step Fingerprint and Settings Marker are unchanged by sampling. Also run a Step with seeded Match Counts through the Run Log record builder and the OTel log builder (export_result_lines) and assert no seeded value appears.",
+              "Add a notes: list[str] field to the MCP StepReply TypedDict and fill it from StepReport.notes in mcp_server._step_reply, so run_status (and run) replies carry the Sampled PII Warning; update the exact-reply test in tests/unit/interface/test_mcp_server.py and assert the note reaches run_reply with no seeded value."
+            ]
+          }
+        }
+      ],
+      "unplannedFiles": [],
+      "completedAt": "2026-12-09T17:47:21Z",
+      "gradeResult": {
+        "phaseId": "sampled-pii-warning-step-note",
+        "dimensionScores": [
+          {
+            "dimensionId": "one-counts-only-note",
+            "score": 10,
+            "pass": true,
+            "evidence": "One sorted note; mixed hit+timeout entry tested; shuffle/reverse pins order; timeout with hits shows no numbers."
+          },
+          {
+            "dimensionId": "note-survives-check-failure",
+            "score": 10,
+            "pass": true,
+            "evidence": "CheckFailedError and VolumeAnomalyError both tested on raised error and run_step report; likely-PII note first; preflight failure pinned to carry no sampled note."
+          },
+          {
+            "dimensionId": "outcome-unchanged",
+            "score": 9,
+            "pass": true,
+            "evidence": "Paired test on status/checks/rows/error/retryable/succeeded; fingerprints and Settings Marker equal across two prod runs; CLI exit code not asserted directly."
+          },
+          {
+            "dimensionId": "no-value-on-any-surface",
+            "score": 10,
+            "pass": true,
+            "evidence": "Real PiiSampleCounter over a sentinel email; note asserted on CLI lines, Run Log, OTel input and MCP run_reply; sentinel absent from all four."
+          },
+          {
+            "dimensionId": "port-and-layer",
+            "score": 9,
+            "pass": true,
+            "evidence": "Defaulted last field, not on LoadFacts, domain type import, dlt_sync positional calls unchanged, purity test green; fakes.RecordingSync call gained a keyword."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": "ADOPS_TEST_POSTGRES_DSN=… uv run pytest tests/unit --cov (4628 passed, 1 skipped, 100% branch); uv run ruff check; uv run python scripts/identifier_guard.py — g7 connector and g8 e2e not run locally (CI)"
+    },
+    {
+      "phaseId": "sample-sql-sync-rows",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-09T17:48:14+00:00",
+      "baseRef": "1d6c9e58fe29d7ec964e7e461004a111c4857ecd",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/next-horizon-brief.md docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md src/adops/application/ports.py src/adops/application/run_pipeline.py src/adops/domain/pii.py src/adops/infrastructure/pii_redact.py src/adops/interface/mcp_server.py tests/.DS_Store tests/unit/application/fakes.py tests/unit/interface/test_mcp_server.py .DS_Store docs/.DS_Store docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.status.last_good.json src/adops/infrastructure/pii_sample.py tests/unit/application/test_sampled_pii_notes.py tests/unit/domain/test_pii_unmarked.py tests/unit/infrastructure/test_pii_sample.py  | Changed: src/adops/infrastructure/dlt_sync.py, tests/unit/infrastructure/test_dlt_sync_pii_sample.py (new), tests/connectors/test_pii.py. Every SQL table resource gets a counting map (new PiiSampleCounter per table per sync() call); SyncResult.sampled_pii carries every table's counts. The counting map and the existing apply_row map are both added as an _AfterIncremental MapItem (placement_affinity 1.05) so they run after dlt's incremental dedupe: a plain add_map runs before it and counted the re-read boundary row (caught by the Incremental test). Order is count then treat, as the contract says. No amendment. Local: unit 4636 passed at 100% coverage, ruff clean, connectors -k mysql 11 passed, -k mssql 9 passed.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-09T18:09:48+00:00",
+      "gradeResult": {
+        "phaseId": "sample-sql-sync-rows",
+        "dimensionScores": [
+          {
+            "dimensionId": "every-sql-table-counted",
+            "score": 9,
+            "pass": true,
+            "evidence": "Counting step added outside the pii.columns branch; one counter per table flattened into SyncResult.sampled_pii; sqlite tests cover no-pii table, marked+unmarked table, two-table Step."
+          },
+          {
+            "dimensionId": "sample-scope",
+            "score": 10,
+            "pass": true,
+            "evidence": "String pk/cursor give no counts; Incremental 5 then 2 gives rows_sampled 2 using ONE adapter (rules out counter on instance); empty rerun gives (). The dlt boundary-row issue was found and fixed with an affinity-1.05 MapItem that runs after dedupe, checked against dlt pipe.py."
+          },
+          {
+            "dimensionId": "loaded-data-unchanged",
+            "score": 9,
+            "pass": true,
+            "evidence": "Rows and information_schema types are equal with sampling on and off; HMAC still applied; a forced TIMED_OUT leaves the Sync successful; test_dlt_sync.py unchanged and passing, including the h41 RuleTimedOut tests. No test asserts count-before-treat order directly."
+          },
+          {
+            "dimensionId": "wording-stays-in-application",
+            "score": 9,
+            "pass": true,
+            "evidence": "No wording in dlt_sync; counts only via sampled_pii; counter built per sync() call; environment_warehouse.py unchanged."
+          },
+          {
+            "dimensionId": "real-database-proof",
+            "score": 10,
+            "pass": true,
+            "evidence": "The @sql_only case passed on mysql (11 passed) and mssql (9 passed). It asserts the full note string with exact hits and rows_sampled, and checks every seeded value against every note."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": [
+        {
+          "name": "g2 ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g1 unit+coverage",
+          "command": "uv run pytest tests/unit --cov",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g7 connector mysql",
+          "command": "uv run pytest tests/connectors/test_pii.py -k mysql",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g7 connector mssql",
+          "command": "uv run pytest tests/connectors/test_pii.py -k mssql",
+          "exit": 0,
+          "pass": true
+        }
+      ]
+    },
+    {
+      "phaseId": "sample-mongo-sync-rows",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-09T18:10:38Z",
+      "baseRef": "1d6c9e58fe29d7ec964e7e461004a111c4857ecd",
+      "baseDirty": true,
+      "notes": "already dirty at start (phases 1-4 of h42, uncommitted): docs/roadmaps/agentic-dataops/archive/next-horizon-brief-horizon-42.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/ports.py,src/adops/application/run_pipeline.py,src/adops/domain/pii.py,src/adops/infrastructure/dlt_sync.py,src/adops/infrastructure/pii_redact.py,src/adops/interface/mcp_server.py,tests/.DS_Store,tests/connectors/test_pii.py,tests/unit/application/fakes.py,tests/unit/interface/test_mcp_server.py,.DS_Store,docs/.DS_Store,docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-42-sampled-pii-warning-roadmap.status.last_good.json,src/adops/infrastructure/pii_sample.py,tests/unit/application/test_sampled_pii_notes.py,tests/unit/domain/test_pii_unmarked.py,tests/unit/infrastructure/test_dlt_sync_pii_sample.py,tests/unit/infrastructure/test_pii_sample.py || Changed: src/adops/infrastructure/mongo_feed.py (FedTable.resource takes samples; _row observes untreated leaf values; row_seen per main row and per Child item; pii_key helper), src/adops/infrastructure/dlt_sync.py (document_samples per loaded table in _sync_documents, passed through _load_documents, counts returned in SyncResult.sampled_pii), tests/unit/infrastructure/test_mongo_feed_pii_sample.py (new, 10 tests), tests/connectors/test_mongodb_documents.py (one sync_orders case: orders.memo + orders__items.remark), ADR-0022, ADR-0023, GLOSSARY.md (Sampled PII Warning, Unmarked Column). Amendment 1: Child counts store the plain column (note would print the table twice). Local: unit 4646 passed 100% cov; Mongo connector 28 passed on mongo:8; identifier guard ok. Draft PR not yet opened at this write. || Amendment 2: PR base is main (h41 merged as #6). Draft PR #7, branch h42-sampled-pii-warning, commit 163b962. || Graded 10/9/9/9/10/9 by fresh helper; grading payload: notes + 2 amendments + 7 files, ~330 diff lines.",
+      "amendments": [
+        {
+          "at": "2026-12-09T18:22:41Z",
+          "by": "execute",
+          "reason": "Observing a Child value under the key <child>.<column> would make the Step note print the Child table twice (orders__items.orders__items.remark), because the note formatter from phase sampled-pii-warning-step-note already prefixes SampledPiiCount.table. The counter is keyed by the loaded table and stores the plain column; the <child>.<column> key is still what decides whether the column is unmarked. Same goal.",
+          "grounding": "src/adops/application/run_pipeline.py _sampled_entry builds f\"{count.table}.{count.column}\"; src/adops/infrastructure/pii_sample.py stores the observed key as SampledPiiCount.column.",
+          "before": {
+            "changes": [
+              "Pass a per-loaded-table counter map from _load_documents into FedTable.resource; in FedTable._row, when a leaf value has no treatment and is a str, call observe on the counter for that loaded table (place.table) with keys '<child>.<column>' for Child tables; call row_seen once per built row so each table caps at 1,000 rows.",
+              "Exclude main _id and the cursor path via is_unmarked_column; Child key columns added by _keys are never counted.",
+              "Return all Mongo table counts in SyncResult.sampled_pii from _sync_documents.",
+              "Write the new module tests/unit/infrastructure/test_mongo_feed_pii_sample.py using mongo_fakes: main and Child hits, scalar-list 'value' column, object-entry coverage, _id/cursor skip, cap, and timeout skip.",
+              "Add one Mongo case (main plus a Child table) to tests/connectors/test_mongodb_documents.py reusing sync_orders, asserting the note's counts and that no seeded value appears.",
+              "Amend ADR-0022 (lines saying values are never scanned/read) and ADR-0023 (sampled warning 'planned separately') to say Unmarked Columns are sampled (first 1,000 rows, Built-in Rules) with counts-only reporting; update GLOSSARY Likely-PII Name and add Sampled PII Warning and Unmarked Column terms; cite decisions.md h41 approval.",
+              "Push the h42 branch (based on h41-pii-redaction-rules), open a draft PR, and confirm CI is green (unit, connector-mysql, connector-mssql, connector-mongo, e2e)."
+            ]
+          },
+          "after": {
+            "changes": [
+              "Pass a per-loaded-table counter map (dlt_sync.document_samples, built in _sync_documents and handed through _load_documents) into FedTable.resource; in FedTable._row, when a leaf value has no treatment, call observe on the counter for place.table with the plain column name — the Child counter judges the column by its pii: key <child>.<column> (mongo_feed.pii_key); call row_seen once per built row (main row in _document_row, each Child item in _items) so each table caps at 1,000 rows.",
+              "Exclude main _id and the cursor path via is_unmarked_column; Child key columns added by _keys are never counted.",
+              "Return all Mongo table counts in SyncResult.sampled_pii from _sync_documents.",
+              "Write the new module tests/unit/infrastructure/test_mongo_feed_pii_sample.py using mongo_fakes: main and Child hits, scalar-list 'value' column, object-entry coverage, _id/cursor skip, cap, and timeout skip.",
+              "Add one Mongo case (main plus a Child table) to tests/connectors/test_mongodb_documents.py reusing sync_orders, asserting the note's counts and that no seeded value appears.",
+              "Amend ADR-0022 (lines saying values are never scanned/read) and ADR-0023 (sampled warning 'planned separately') to say Unmarked Columns are sampled (first 1,000 rows, Built-in Rules) with counts-only reporting; update GLOSSARY Likely-PII Name and add Sampled PII Warning and Unmarked Column terms; cite decisions.md h41 approval.",
+              "Push the h42 branch (based on h41-pii-redaction-rules), open a draft PR, and confirm CI is green (unit, connector-mysql, connector-mssql, connector-mongo, e2e)."
+            ]
+          }
+        },
+        {
+          "at": "2026-12-09T18:23:29Z",
+          "by": "execute",
+          "reason": "The planned PR base h41-pii-redaction-rules no longer exists: PR #6 was merged into main (a81e2b8, 2026-12-09) and the branch deleted. main is the h41 merge commit with a tree identical to 1d6c9e5, so a draft PR on main shows only horizon 42, which is what the h41 base was for. Same goal.",
+          "grounding": "gh pr view 6: state MERGED; git ls-remote shows no h41 branch; git diff 1d6c9e5 origin/main is empty; gh pr diff 7 lists only the 29 h42 files.",
+          "before": {
+            "changes": [
+              "Push the h42 branch (based on h41-pii-redaction-rules), open a draft PR, and confirm CI is green (unit, connector-mysql, connector-mssql, connector-mongo, e2e)."
+            ]
+          },
+          "after": {
+            "changes": [
+              "Push branch h42-sampled-pii-warning (commit 163b962 on top of 1d6c9e5), open draft PR #7 against main (now the h41 merge), and confirm CI is green (unit, connector-mysql, connector-mssql, connector-mongo, e2e)."
+            ]
+          }
+        }
+      ],
+      "unplannedFiles": [],
+      "completedAt": "2026-12-09T18:49:42Z",
+      "gradeResult": {
+        "phaseId": "sample-mongo-sync-rows",
+        "overallPass": true,
+        "scores": [
+          {
+            "dimension": "main-and-child-counted",
+            "score": 10,
+            "minScore": 8,
+            "evidence": "Main/Child hits, scalar-list value column and the 1,200-doc x2-item cap (1000/1000 each) tested; cap test has more Child rows than documents, so a per-document row_seen would fail it; mongo_feed.py 100% covered."
+          },
+          {
+            "dimension": "mongo-exclusions",
+            "score": 9,
+            "minScore": 8,
+            "evidence": "_id, cursor, Child keys, hashed object field, redacted column, ObjectId and datetime each tested with no count; list-position key and nested cursor not separately asserted."
+          },
+          {
+            "dimension": "mongo-data-and-reads-unchanged",
+            "score": 9,
+            "minScore": 8,
+            "evidence": "Built rows equal and find_calls==1 with and without counters; forced TIMED_OUT keeps the sync successful with timed_out counts; incremental suite passes unchanged; aggregate calls not compared."
+          },
+          {
+            "dimension": "mongo-result-wiring",
+            "score": 9,
+            "minScore": 8,
+            "evidence": "document_samples per loaded table passed as an argument through _load_documents into fed.resource; all counts returned in SyncResult.sampled_pii; no wording in infrastructure; amendment 1 justified."
+          },
+          {
+            "dimension": "mongo-proof-and-ci",
+            "score": 10,
+            "minScore": 8,
+            "evidence": "Connector case asserts the exact note for orders.memo and orders__items.remark and no seeded value, using non-PII field names; PR #7 CI run 48373199708 attempt 1 all green (unit, connector-mongo/mssql/mysql x2, both e2e)."
+          },
+          {
+            "dimension": "docs-describe-sampling",
+            "score": 9,
+            "minScore": 7,
+            "evidence": "Old sentences gone; ADR-0022 Sampled PII Warning paragraph; ADR-0023 points to it; GLOSSARY entries added; identifier guard passes; Glossary 'skips a rule' wording slightly looser than the timed_out report."
+          }
+        ]
+      },
+      "gateRun": [
+        {
+          "name": "unit+coverage",
+          "pass": true
+        },
+        {
+          "name": "ruff check",
+          "pass": true
+        },
+        {
+          "name": "identifier guard",
+          "pass": true
+        },
+        {
+          "name": "connector mongodb",
+          "pass": true
+        },
+        {
+          "name": "CI on draft PR #7",
+          "pass": true
+        },
+        {
+          "name": "no new pragma",
+          "pass": true
+        }
+      ]
+    }
+  ]
+}

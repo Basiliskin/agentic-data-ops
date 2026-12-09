@@ -303,3 +303,9 @@
 - 2026-12-09 | horizon 41 | pii_rules stay out of the Settings Marker; each Sync Step's Step Fingerprint folds in the definitions of the rules it uses, so only Pipelines using an edited rule rerun — user choice
 - 2026-12-09 | horizon 41 | Sampled PII warnings may read Source values if they report counts only (supersedes names-only for value sampling); built in horizon 42, not 41 — user choice
 - 2026-12-09 | horizon 41 | h41 runs as 7 phases (the ceiling) by user choice; done bar same as h40: 100% unit coverage + MySQL/SQL Server/Mongo connector cases on a draft PR, no release — user choice
+- 2026-12-09 | horizon 42 | Sampled PII Warning counts Built-in Rule matches on rows already flowing through the Sync row maps; no extra Source query; Incremental runs check only new rows — user choice
+- 2026-12-09 | horizon 42 | Sampled PII Warning checks the first 1,000 rows per table per run (PII_SAMPLE_ROWS, a code constant, no setting); Mongo main and Child tables both sampled — user choice
+- 2026-12-09 | horizon 42 | A Rule Time Limit hit while sampling skips that rule for that column with a counts-only note; the run continues; redact: columns still fail the Sync on timeout (h41 stands) — user choice
+- 2026-12-09 | horizon 42 | No not-PII acknowledgment setting in h42; the Sampled PII Warning repeats until the column gets a pii: entry — user choice
+- 2026-12-09 | horizon 42 | Sampling uses only the shipped BUILTIN_RULES, never user pii_rules; only str values of columns with no pii: entry; primary key, cursor and Mongo _id never sampled; never a Check, — see horizon-42 roadmap.md
+- 2026-12-09 | horizon 42 | h42 done bar same as h41: 100% unit coverage + MySQL/SQL Server/Mongo connector cases on a draft PR based on h41-pii-redaction-rules; ADR-0022/0023 amended, no new ADR; no release — user choice

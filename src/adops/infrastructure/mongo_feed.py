@@ -50,6 +50,7 @@ from adops.infrastructure.mongo_source import (
     open_collection,
 )
 from adops.infrastructure.pii_rows import HASHED_DLT_TYPE, Treatments, hash_value, treat_value
+from adops.infrastructure.pii_sample import PiiSampleCounter
 
 DLT_TYPES: Mapping[str, str] = MappingProxyType(
     {
@@ -176,6 +177,7 @@ class FedTable:
     _variants: dict[str, dict[str, str]] = field(default_factory=dict)
     _pii: Treatments = field(default_factory=dict)
     _salt: str | None = None
+    _samples: Mapping[str, PiiSampleCounter] = field(default_factory=dict)
 
     @property
     def documents_read(self) -> int:
@@ -186,6 +188,7 @@ class FedTable:
         loaded_types: Mapping[str, Mapping[str, str]],
         pii: Treatments | None = None,
         salt: str | None = None,
+        samples: Mapping[str, PiiSampleCounter] | None = None,
     ) -> Any:
         """The load of the documents; `loaded_types` are dlt's column types already loaded.
 
@@ -194,8 +197,9 @@ class FedTable:
         does, and a redact column flattens and changes type as if unmarked. An
         Incremental table replaces until it has a saved cursor, giving its Child tables root
         keys, and merges on _id after. `pii` is keyed as pins are: `email`, `orders__items.sku`.
+        `samples` counts each loaded table's untreated values, keyed by table name.
         """
-        self._pii, self._salt = pii or {}, salt
+        self._pii, self._salt, self._samples = pii or {}, salt, samples or {}
         for table, table_facts in self.facts.tables.items():
             loaded = loaded_types.get(table, {})
             self._variants[table] = {
@@ -288,9 +292,7 @@ class FedTable:
         return hints
 
     def _pii_for(self, table: str, column: str) -> ColumnTreatment | None:
-        if table == self.settings.table:
-            return self._pii.get(column)
-        return self._pii.get(f"{table}{PIN_TABLE_SEPARATOR}{column}")
+        return self._pii.get(pii_key(self.settings.table, table, column))
 
     def _under_pii(self, table: str, column: str) -> bool:
         """The column is a drop or hash column, or part of an object one drops or hashes whole."""
@@ -302,6 +304,7 @@ class FedTable:
 
     def _document_row(self, values: Mapping[str, Any]) -> dict[str, Any]:
         root = _Place(self.settings.table, (), 0, values.get("_id"), ())
+        self._row_seen(root.table)
         return self._row(root, values, (), ())
 
     def _row(
@@ -334,6 +337,8 @@ class FedTable:
                 or place.level >= self.settings.max_depth
             )
             if leaf:
+                if done is None:
+                    self._observe(place.table, column, value)
                 row[key] = value
             elif isinstance(value, dict):
                 row[key] = self._row(place, value, segments, field_path)
@@ -357,6 +362,7 @@ class FedTable:
                 (*parent.positions, position),
             )
             keys = self._keys(place)
+            self._row_seen(child)
             if isinstance(item, dict):
                 rows.append({**keys, **self._row(place, item, (), field_path)})
             else:
@@ -364,6 +370,16 @@ class FedTable:
                 opaque = isinstance(item, list)
                 rows.append({**keys, **self._row(place, wrapped, (), field_path, opaque)})
         return rows
+
+    def _row_seen(self, table: str) -> None:
+        sample = self._samples.get(table)
+        if sample is not None:
+            sample.row_seen()
+
+    def _observe(self, table: str, column: str, value: Any) -> None:
+        sample = self._samples.get(table)
+        if sample is not None:
+            sample.observe(column, value)
 
     def _keys(self, place: "_Place") -> dict[str, Any]:
         keys: dict[str, Any] = {PARENT_ID_COLUMN: place.parent_id}
@@ -375,6 +391,13 @@ class FedTable:
     def _variant_suffix(self, table: str, column: str) -> str:
         variant = self._variants.get(table, {}).get(column)
         return "" if variant is None else variant[len(column) :]
+
+
+def pii_key(main: str, table: str, column: str) -> str:
+    """How a pii: setting names a column: `email` in the main table, `orders__items.sku` below."""
+    if table == main:
+        return column
+    return f"{table}{PIN_TABLE_SEPARATOR}{column}"
 
 
 def _root_key_hint() -> dict[str, Any]:
