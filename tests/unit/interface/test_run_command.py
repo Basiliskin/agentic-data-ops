@@ -56,6 +56,7 @@ from adops.domain.deploy_rerun import DeployState, settings_marker
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_pipeline, load_project_settings
 from adops.domain.pipeline import Pipeline
+from adops.domain.redaction import BUILTIN_RULES
 from adops.domain.reverse_sync_diff import Row
 from adops.domain.schema_snapshot import TableShape
 from adops.domain.transform import DbtTestFacts, DbtTestStatus
@@ -1112,7 +1113,7 @@ class BranchBuilds:
 
 def stage_fingerprints(project: Path, pipeline_text: str) -> dict[str, str]:
     steps = load_pipeline(pipeline_text).steps
-    return dict(current_fingerprints(steps, ProjectTree(project)))
+    return dict(current_fingerprints(steps, ProjectTree(project), BUILTIN_RULES))
 
 
 @pytest.fixture

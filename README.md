@@ -336,6 +336,35 @@ run after an upgrade. A reload loses rows the Source has already deleted. Backup
 touched are not scrubbed. The details are in
 [ADR-0022](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0022-pii-column-protection-before-load.md).
 
+A free-text column (a support note, a comment) can keep its text and lose only the personal data
+inside it. `redact:` names the Redaction Rules to run on it, in order; each match is replaced before
+the row is loaded. The Built-in Rules are `email`, `phone`, `card` (only numbers that pass the Luhn
+check), `ip` and `iban` (only numbers that pass the IBAN check). Add your own in `adops.yaml` under
+`pii_rules:`; a rule with a Built-in Rule's name replaces it:
+
+```yaml
+# adops.yaml
+pii_rules:
+  order_ref:
+    pattern: 'ORD-\d{6}'
+    replace: {style: mask, keep: 2}  # or token (<order_ref>), hash, {style: fixed, text: "..."}
+    match: ["see ORD-123456"]        # adops validate checks the rule finds these...
+    no_match: ["ORD-12"]             # ...and finds nothing in these
+
+# pipelines/shop.yaml, on a Sync table
+            pii:
+              notes: {redact: [email, card, order_ref]}
+```
+
+Redaction is the same in every Environment. Any change to what a column's redaction does (a rule
+added, removed or reordered, or a used rule's definition edited, examples included) reloads that
+table from the Source on the next run, so no row keeps text redacted the old way, and only the
+Pipelines whose Steps use an edited rule count as changed. Each rule gets 0.1 s per value; a value
+that takes longer fails the Sync with a message naming the rule, never the value. A MongoDB object
+or list column is not searched: name its text fields (`customer__note`, `orders__items.note`)
+instead. The details are in
+[ADR-0023](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0023-redaction-rules-for-free-text-columns.md).
+
 ## Upgrade a Project to a new adops release
 
 After `pip install --upgrade adops`, run `adops upgrade` in the Project folder. It replaces the
@@ -378,7 +407,8 @@ update the Server with [Upgrade a Server](https://github.com/Basiliskin/agentic-
 - **Sources**: Postgres, MySQL/MariaDB, SQL Server or MongoDB (Full Refresh or Incremental).
 - **Warehouse**: Postgres, or DuckDB for a no-setup file.
 - **Personal data**: a per-column `pii:` setting drops or hashes (HMAC-SHA256) a value before it
-  is loaded; `keep` is raw only in stage and prod.
+  is loaded, or redacts emails, cards and your own patterns inside free text; `keep` is raw only in
+  stage and prod.
 - **Environments**: dev, stage and prod are fully separate. **Branch Environments** build a pull
   request into `br_<branch>__*` schemas in stage's warehouse, rebuild only changed Steps and read
   stage's results for the rest.

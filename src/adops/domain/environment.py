@@ -14,6 +14,7 @@ from pydantic import (
 
 from adops.domain.errors import RuleViolation
 from adops.domain.names import IDENTIFIER
+from adops.domain.redaction import RedactionRule
 from adops.domain.secret_reference import SecretReference
 
 REQUIRED_ENVIRONMENTS = ("dev",)
@@ -158,6 +159,7 @@ class ProjectSettings(BaseModel):
     timezone: str = DEFAULT_TIMEZONE
     alert_webhook_env: SecretReference | None = None
     pii_salt_env: SecretReference | None = None
+    pii_rules: dict[Annotated[str, StringConstraints(min_length=1)], RedactionRule] | None = None
 
     @field_validator("timezone")
     @classmethod

@@ -47,6 +47,7 @@ from adops.domain.deploy_rerun import (
 from adops.domain.environment import ProjectSettings
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_pipeline, load_project_settings
+from adops.domain.redaction import merge_rules
 from adops.domain.run_log import is_plain_name
 
 OpenWarehouse = Callable[
@@ -312,9 +313,10 @@ def run_on_branch(
 
     def run(opened: RunWarehouse) -> RunResult:
         fingerprinting = opened.fingerprinting
-        plan = plan_branch_run(pipeline_text, opened.environment, fingerprinting)
+        rules = merge_rules(settings.pii_rules)[0]
+        plan = plan_branch_run(pipeline_text, opened.environment, fingerprinting, rules)
         running = () if plan.first_changed is None else steps[plan.first_changed :]
-        pii = build_pii_plan(running, STAGE, True, settings.pii_salt_env, env)
+        pii = build_pii_plan(running, STAGE, True, settings.pii_salt_env, env, settings.pii_rules)
         return run_pipeline(
             pipeline_text,
             settings_text,
@@ -385,7 +387,12 @@ def run_in_environment(
                 records,
             )
         pii = build_pii_plan(
-            load_pipeline(pipeline_text).steps, environment, False, settings.pii_salt_env, env
+            load_pipeline(pipeline_text).steps,
+            environment,
+            False,
+            settings.pii_salt_env,
+            env,
+            settings.pii_rules,
         )
         return run_pipeline(
             pipeline_text,
@@ -456,7 +463,8 @@ def plan_deploy_run(
 ) -> DeployRun:
     """Where a changed-only deploy of one Pipeline starts, from its Environment's Deploy State."""
     pipeline = load_pipeline(pipeline_text)
-    marker = settings_marker(load_project_settings(settings_text), environment)
+    settings = load_project_settings(settings_text)
+    marker = settings_marker(settings, environment)
     unseen = [
         record.id
         for record in records
@@ -464,7 +472,9 @@ def plan_deploy_run(
     ]
     plan = plan_deploy(
         pipeline,
-        current_fingerprints(pipeline.steps, fingerprinting.files),
+        current_fingerprints(
+            pipeline.steps, fingerprinting.files, merge_rules(settings.pii_rules)[0]
+        ),
         saved_fingerprints,
         marker != state.settings_marker,
         unseen,

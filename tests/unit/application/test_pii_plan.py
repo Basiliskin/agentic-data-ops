@@ -5,6 +5,7 @@ from adops.application.secrets import MissingSecretError
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_pipeline
 from adops.domain.pii import PiiTreatment
+from adops.domain.redaction import BUILTIN_RULES, RedactionRule, resolve
 from adops.domain.secret_reference import SecretReference
 from adops.interface import run_command
 
@@ -122,3 +123,73 @@ def test_the_salt_never_prints():
     assert SALT not in repr(plan)
     assert SALT not in str(plan)
     assert SALT not in f"{plan}"
+
+
+# Redact columns: rules resolved before the Sync; the salt only for a rule that hashes
+
+HASHED_TICKET = {"ticket": RedactionRule(pattern=r"TCK-\d+", replace="hash")}
+REDACT_TICKET = ", pii: {notes: {redact: [ticket]}}"
+
+
+def test_a_token_only_redact_plan_resolves_its_rules_and_looks_up_no_salt():
+    steps = pipeline_steps(", pii: {notes: {redact: [email, phone]}}")
+
+    plan = build_pii_plan(steps, "prod", False, SALT_ENV, NoLookups())
+
+    assert plan.treatments("customers", "customers") == {
+        "notes": resolve(["email", "phone"], BUILTIN_RULES)
+    }
+    assert plan.salt is None
+    assert not plan.hashes
+
+
+def test_a_redact_column_uses_the_projects_own_rules_over_the_built_ins():
+    fixed = {"style": "fixed", "text": "[at]"}
+    own = {"email": RedactionRule.model_validate({"pattern": "@", "replace": fixed})}
+
+    plan = build_pii_plan(
+        pipeline_steps(", pii: {notes: {redact: [email]}}"), "dev", False, None, NoLookups(), own
+    )
+
+    assert plan.treatments("customers", "customers") == {"notes": resolve(["email"], own)}
+    assert plan.treatments("customers", "customers") != {"notes": resolve(["email"], BUILTIN_RULES)}
+
+
+def test_a_hash_style_redact_rule_needs_the_salt_like_a_hashed_column():
+    steps = pipeline_steps(REDACT_TICKET)
+
+    plan = build_pii_plan(steps, "prod", False, SALT_ENV, {"PII_SALT": SALT}, HASHED_TICKET)
+
+    assert plan.hashes
+    assert plan.salt == SALT
+
+
+def test_a_hash_style_redact_rule_without_pii_salt_env_says_to_add_it():
+    steps = pipeline_steps(REDACT_TICKET)
+
+    with pytest.raises(PipelineValidationError) as raised:
+        build_pii_plan(steps, "prod", False, None, {"PII_SALT": SALT}, HASHED_TICKET)
+
+    assert raised.value.problems == (NO_SALT_SETTING,)
+    assert raised.value.problems[0].startswith(
+        "adops.yaml: pii_salt_env: pii: hashes columns in this run"
+    )
+
+
+def test_a_hash_style_redact_rule_with_its_salt_variable_unset_is_a_missing_secret():
+    steps = pipeline_steps(REDACT_TICKET)
+
+    with pytest.raises(MissingSecretError, match="PII_SALT"):
+        build_pii_plan(steps, "prod", False, SALT_ENV, {}, HASHED_TICKET)
+
+
+def test_a_redact_column_naming_an_unknown_rule_stops_the_plan():
+    steps = pipeline_steps(orders_pii=REDACT_TICKET)
+
+    with pytest.raises(PipelineValidationError) as raised:
+        build_pii_plan(steps, "prod", False, None, NoLookups())
+
+    assert raised.value.problems == (
+        "Step orders, table orders: pii: ticket is not a Built-in Rule or a pii_rules entry "
+        "in adops.yaml",
+    )

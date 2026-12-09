@@ -32,8 +32,9 @@ from adops.application.run_pipeline import (
 )
 from adops.application.secrets import MissingSecretError
 from adops.domain.errors import PipelineValidationError
-from adops.domain.loader import load_pipeline
+from adops.domain.loader import load_pipeline, load_project_settings
 from adops.domain.pii import PiiTreatment
+from adops.domain.redaction import BUILTIN_RULES, merge_rules
 
 STAGE_BLOCK = f"""  stage:
     warehouse:
@@ -87,7 +88,7 @@ DBT_FILES = {
 def stage_fingerprints(**changed: str) -> FakeFingerprintStore:
     """stage's saved Step Fingerprints for BRANCH_PIPELINE, with `changed` Steps edited since."""
     steps = load_pipeline(BRANCH_PIPELINE).steps
-    current = dict(current_fingerprints(steps, FakeProjectFiles({"dbt": DBT_FILES})))
+    current = dict(current_fingerprints(steps, FakeProjectFiles({"dbt": DBT_FILES}), BUILTIN_RULES))
     return FakeFingerprintStore({"shop": {**current, **changed}})
 
 
@@ -468,7 +469,7 @@ def keep_source(salt: str | None = PII_SALT) -> FakeProjectSource:
 
 def keep_fingerprints(**changed: str) -> FakeFingerprintStore:
     steps = load_pipeline(KEEP_PIPELINE).steps
-    current = dict(current_fingerprints(steps, FakeProjectFiles({"dbt": DBT_FILES})))
+    current = dict(current_fingerprints(steps, FakeProjectFiles({"dbt": DBT_FILES}), BUILTIN_RULES))
     return FakeFingerprintStore({"shop": {**current, **changed}})
 
 
@@ -512,3 +513,50 @@ def test_a_stage_run_loads_keep_columns_raw_without_a_salt(locks):
 
     assert result.succeeded
     assert warehouse.pii_plans == [PiiPlan()]
+
+
+REDACT_PIPELINE = BRANCH_PIPELINE.replace(
+    "primary_key: id}", "primary_key: id, pii: {notes: {redact: [ticket]}}}", 1
+)
+
+
+def ticket_rules(pattern: str) -> str:
+    return f"pii_rules:\n  ticket: {{pattern: '{pattern}'}}\n"
+
+
+def redact_fingerprints(pattern: str) -> FakeFingerprintStore:
+    """stage's Step Fingerprints for REDACT_PIPELINE, saved when ticket had `pattern`."""
+    library = merge_rules(load_project_settings(ticket_rules(pattern) + BRANCH_SETTINGS).pii_rules)[
+        0
+    ]
+    steps = load_pipeline(REDACT_PIPELINE).steps
+    current = current_fingerprints(steps, FakeProjectFiles({"dbt": DBT_FILES}), library)
+    return FakeFingerprintStore({"shop": dict(current)})
+
+
+def redact_source(pattern: str) -> FakeProjectSource:
+    return FakeProjectSource(
+        settings=ticket_rules(pattern) + BRANCH_SETTINGS,
+        pipelines={"shop": REDACT_PIPELINE},
+        variables=dict(BRANCH_ENV),
+    )
+
+
+def test_a_branch_with_stages_rule_definitions_runs_nothing(locks):
+    warehouse = branch_warehouse(locks, redact_fingerprints(r"TCK-\d+"))
+    context = run_context(warehouse, source=redact_source(r"TCK-\d+"))
+
+    result = run_once(context, "shop", "dev", "feat")
+
+    assert {status for _, status in statuses(result)} == {StepStatus.DEFERRED}
+
+
+def test_a_branch_editing_a_used_rule_re_syncs_from_the_step_using_it(locks):
+    warehouse = branch_warehouse(locks, redact_fingerprints(r"TCK-\d+"))
+    context = run_context(warehouse, source=redact_source(r"TCK-\d{4}"))
+
+    result = run_once(context, "shop", "dev", "feat")
+
+    assert result.succeeded
+    assert warehouse.first_changed == [0, 0]
+    assert StepStatus.DEFERRED not in {status for _, status in statuses(result)}

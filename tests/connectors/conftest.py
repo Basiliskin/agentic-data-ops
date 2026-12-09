@@ -187,14 +187,22 @@ class ProjectOnDisk:
     def dialect(self) -> ModuleType:
         return DIALECTS[self.source.kind]
 
-    def write(self, steps: Sequence[dict[str, Any]], *, salt: str | None = PII_SALT) -> None:
+    def write(
+        self,
+        steps: Sequence[dict[str, Any]],
+        *,
+        salt: str | None = PII_SALT,
+        pii_rules: dict[str, Any] | None = None,
+    ) -> None:
         warehouses = {
             name: {"warehouse": {"type": "duckdb", "path": f"{name}.duckdb"}, "sources": {}}
             for name in ("dev", "stage")
         }
         for environment in warehouses.values():
             environment["sources"][SOURCE] = self.dialect.source_block(self.source)
-        settings = {"pii_salt_env": PII_SALT_ENV, "environments": warehouses}
+        settings: dict[str, Any] = {"pii_salt_env": PII_SALT_ENV, "environments": warehouses}
+        if pii_rules is not None:
+            settings["pii_rules"] = pii_rules
         (self.directory / "adops.yaml").write_text(yaml.safe_dump(settings))
         pipelines = self.directory / "pipelines"
         pipelines.mkdir(exist_ok=True)
@@ -211,8 +219,9 @@ class ProjectOnDisk:
         environment: str = "dev",
         branch: str | None = None,
         salt: str | None = PII_SALT,
+        pii_rules: dict[str, Any] | None = None,
     ) -> RunResult:
-        self.write(steps, salt=salt)
+        self.write(steps, salt=salt, pii_rules=pii_rules)
         context = run_context(self.directory, InOrderOrchestrator(), lock_timeout=30)
         return run_and_record(context, PIPELINE, environment, branch)
 

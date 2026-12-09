@@ -291,8 +291,8 @@ _Avoid_: backfill run (the whole run is not exempt), reload
 ### Personal data
 
 **PII Setting**:
-A Sync table's `pii:` entry for one column, `drop`, `hash` or `keep`, applied to each row before it is loaded (ADR-0022). A Child-table column is named `<child_table>.<column>`. Refused on the primary key, the Incremental cursor, a MongoDB `_id`, a type-pinned column and a rename target.
-_Avoid_: masking rule, PII policy
+A Sync table's `pii:` entry for one column, `drop`, `hash`, `keep` (ADR-0022) or `{redact: [rule names]}` (ADR-0023), applied to each row before it is loaded. A Child-table column is named `<child_table>.<column>`. Refused on the primary key, the Incremental cursor, a MongoDB `_id`, a type-pinned column and a rename target.
+_Avoid_: PII policy; masking rule (a mask is one Replacement Style of a Redaction Rule, not a PII Setting)
 
 **PII Salt**:
 The one secret every Hashed Column is keyed with, named by `pii_salt_env` in `adops.yaml` and the same in every Environment, so hashed values still join. A run that hashes without it stops before any row is written.
@@ -314,6 +314,26 @@ _Avoid_: non-prod, safe environment
 **Likely-PII Name**:
 A column name with a whole word that usually means personal data, such as `email`, `phone`, `address`, `birth`, `ip` or `first_name`. `adops validate` and each Sync run warn about one with no PII Setting; the warning never fails anything, and no value is read.
 _Avoid_: PII detection, PII scan
+
+**Redaction Rule**:
+A named regular expression whose matches inside a text value are replaced before load by a column with `pii: {redact: [...]}` (ADR-0023). It has a Replacement Style, an optional Validator and optional `match` / `no_match` examples that `adops validate` checks. Defined under `pii_rules:` in `adops.yaml`, or one of the Built-in Rules. Any change to a column's rules reloads its table.
+_Avoid_: masking rule, PII pattern, scrubber
+
+**Built-in Rule**:
+A Redaction Rule adops ships: `email`, `phone`, `card` (with the Luhn Validator), `ip` and `iban` (with the IBAN Validator). A `pii_rules:` entry with the same name replaces it, and `adops validate` warns that it does.
+_Avoid_: default rule, standard pattern
+
+**Replacement Style**:
+What a Redaction Rule writes in place of a match: `token` (`<rule name>`, the default), `hash` (the HMAC of the match under the PII Salt), `mask` (all but the last `keep` characters replaced by `char`) or `fixed` (a set `text`).
+_Avoid_: mask (that is one style), replacement mode
+
+**Validator**:
+A checksum, `luhn` or `iban`, that a Redaction Rule's match must pass to be replaced. A match that fails it, such as a 16-digit number that is not a card number, stays as it is.
+_Avoid_: check (a Check is a data test on a loaded table), filter
+
+**Rule Time Limit**:
+The 0.1 s a Redaction Rule may spend on one value. A value that takes longer fails the Sync Step before anything is loaded, with an error naming the rule and never the value.
+_Avoid_: regex timeout, catastrophic backtracking guard
 
 **Branch Re-sync**:
 The rule that a Branch Environment that runs at all starts no later than the first Sync Step with a `keep` column, loading it hashed itself instead of deferring to stage's raw table.

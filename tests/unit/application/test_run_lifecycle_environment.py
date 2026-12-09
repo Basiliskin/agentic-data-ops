@@ -35,6 +35,7 @@ from adops.domain.deploy_rerun import DeployState, settings_marker
 from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_pipeline, load_project_settings
 from adops.domain.pii import PiiTreatment
+from adops.domain.redaction import BUILTIN_RULES
 
 PROD = "prod"
 PROD_SECRET = "s3cr3t-prod-warehouse-sentinel"
@@ -364,7 +365,7 @@ def deployed(prod: FakeEnvironmentWarehouse, store: FakeDeployStateStore) -> Non
     marker = settings_marker(load_project_settings(PROD_SETTINGS), PROD)
     store.state = DeployState(marker)
     steps = load_pipeline(SCHEDULED).steps
-    for step, fingerprint in dict(current_fingerprints(steps, prod.files)).items():
+    for step, fingerprint in dict(current_fingerprints(steps, prod.files, BUILTIN_RULES)).items():
         prod.fingerprints.save("shop", step, fingerprint)
     prod.deploy_state = store
 
@@ -508,3 +509,68 @@ def test_hashing_without_pii_salt_env_in_adops_yaml_says_to_add_it(warehouse):
 
     assert raised.value.problems == (NO_SALT_SETTING,)
     assert warehouse.sync_calls == []
+
+
+REDACT_TICKET = "        pii: {email: {redact: [ticket]}}\n"
+TICKET_RULE = "pii_rules:\n  ticket: {pattern: 'TCK-\\d+'}\n"
+
+
+def test_a_redact_column_naming_an_unknown_rule_stops_the_run_before_any_sync(warehouse, locks):
+    orchestrator = MarkingOrchestrator(locks)
+    context = run_context(warehouse, source=pii_source(REDACT_TICKET), orchestrator=orchestrator)
+
+    with pytest.raises(PipelineValidationError) as raised:
+        run_in_environment(context, "shop", "dev")
+
+    assert raised.value.problems == (
+        "Step customers, table customers: pii: ticket is not a Built-in Rule or a pii_rules "
+        "entry in adops.yaml",
+    )
+    assert warehouse.sync_calls == [] and warehouse.pii_plans == []
+    assert warehouse.sync.calls == []
+    assert orchestrator.plans == []
+
+
+def test_a_run_hands_the_sync_the_redaction_of_its_own_rule_without_a_salt(warehouse):
+    source = pii_source(REDACT_TICKET, salt=None, settings=TICKET_RULE + PROD_SETTINGS)
+
+    assert run_in_environment(run_context(warehouse, source=source), "shop", "dev").succeeded
+
+    [plan] = warehouse.pii_plans
+    assert plan is not None and plan.salt is None
+    [(name, rule)] = plan.treatments("customers", "customers")["email"].rules
+    assert (name, rule.pattern) == ("ticket", r"TCK-\d+")
+
+
+def redact_ticket_source(pattern: str) -> FakeProjectSource:
+    pipeline = with_pii(REDACT_TICKET).replace(
+        "name: shop\n", "name: shop\nschedule: daily at 06:00\n"
+    )
+    return FakeProjectSource(
+        settings=f"pii_rules:\n  ticket: {{pattern: '{pattern}'}}\n" + PROD_SETTINGS,
+        pipelines={"shop": pipeline},
+        variables=dict(PROD_ENV),
+    )
+
+
+def test_a_redact_pipelines_saved_fingerprints_match_the_next_deploys(prod):
+    source = redact_ticket_source(r"TCK-\d+")
+    marker = settings_marker(load_project_settings(source.settings_text()), PROD)
+    prod.deploy_state = FakeDeployStateStore(DeployState(marker))
+    assert run_in_environment(run_context(prod, source=source), "shop", PROD).succeeded
+
+    result = run_in_environment(run_context(prod, source=source), "shop", PROD, changed=True)
+
+    assert statuses(result) == [(step, StepStatus.UNCHANGED) for step in STEPS]
+
+
+def test_a_deploy_after_editing_a_used_rule_restarts_at_its_sync_step(prod):
+    ran = redact_ticket_source(r"TCK-\d+")
+    marker = settings_marker(load_project_settings(ran.settings_text()), PROD)
+    prod.deploy_state = FakeDeployStateStore(DeployState(marker))
+    assert run_in_environment(run_context(prod, source=ran), "shop", PROD).succeeded
+
+    edited = redact_ticket_source(r"TCK-\d{4}")
+    result = run_in_environment(run_context(prod, source=edited), "shop", PROD, changed=True)
+
+    assert statuses(result) == [(step, StepStatus.PASSED) for step in STEPS]

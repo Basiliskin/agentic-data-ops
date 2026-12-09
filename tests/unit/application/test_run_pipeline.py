@@ -117,6 +117,7 @@ from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_pipeline, load_project_settings
 from adops.domain.pii import EnvironmentKind, PiiTreatment
 from adops.domain.pipeline import Pipeline
+from adops.domain.redaction import BUILTIN_RULES, RedactionRule, merge_rules, resolve
 from adops.domain.reverse_sync_diff import Diff, PreviewSample, compute_diff, writes_allowed
 from adops.domain.schema_snapshot import TableShape
 
@@ -1647,7 +1648,7 @@ def dbt_files(
 
 
 def fingerprints_of(files: ProjectFiles) -> dict[str, str]:
-    return dict(current_fingerprints(load_pipeline(BRANCH_PIPELINE).steps, files))
+    return dict(current_fingerprints(load_pipeline(BRANCH_PIPELINE).steps, files, BUILTIN_RULES))
 
 
 def store_matching(files: ProjectFiles, **changed: str) -> FakeFingerprintStore:
@@ -1695,7 +1696,7 @@ def run_branch(
     env=BRANCH_ENV,
 ) -> RunResult:
     fingerprinting = StepFingerprinting(store, files)
-    branch = plan_branch_run(BRANCH_PIPELINE, BRANCH, fingerprinting)
+    branch = plan_branch_run(BRANCH_PIPELINE, BRANCH, fingerprinting, BUILTIN_RULES)
     return run_pipeline(
         BRANCH_PIPELINE,
         settings,
@@ -1768,7 +1769,9 @@ def test_the_fingerprint_stage_saves_is_the_one_a_branch_compares():
     store, files = FakeFingerprintStore(), dbt_files()
     run_with_fingerprints(store, files)
 
-    branch = plan_branch_run(BRANCH_PIPELINE, BRANCH, StepFingerprinting(store, files))
+    branch = plan_branch_run(
+        BRANCH_PIPELINE, BRANCH, StepFingerprinting(store, files), BUILTIN_RULES
+    )
 
     assert branch == BranchRun(BRANCH, fingerprints_of(files), None)
 
@@ -1778,7 +1781,9 @@ def test_a_changed_dbt_file_changes_only_the_transform_steps_fingerprint():
     run_with_fingerprints(store, dbt_files())
 
     edited = dbt_files(model=b"select 2")
-    branch = plan_branch_run(BRANCH_PIPELINE, BRANCH, StepFingerprinting(store, edited))
+    branch = plan_branch_run(
+        BRANCH_PIPELINE, BRANCH, StepFingerprinting(store, edited), BUILTIN_RULES
+    )
 
     assert branch.first_changed == 1
     assert edited.reads == ["dbt", "dbt"]
@@ -1839,7 +1844,9 @@ def test_a_branch_before_any_stage_run_rebuilds_every_step_from_the_real_source(
     store, files = FakeFingerprintStore(), dbt_files()
     sync, orchestrator, engine = RecordingSync(), CountingOrchestrator(), FakeReverseSync()
 
-    branch = plan_branch_run(BRANCH_PIPELINE, BRANCH, StepFingerprinting(store, files))
+    branch = plan_branch_run(
+        BRANCH_PIPELINE, BRANCH, StepFingerprinting(store, files), BUILTIN_RULES
+    )
     result = run_branch(store, files, sync, orchestrator, engine)
 
     assert branch == BranchRun(BRANCH, {}, 0)
@@ -2566,7 +2573,7 @@ FOUR_STEP_NAMES = [*STEP_NAMES, "report"]
 
 
 def four_step_fingerprints(files: ProjectFiles) -> dict[str, str]:
-    return dict(current_fingerprints(load_pipeline(FOUR_STEP_PIPELINE).steps, files))
+    return dict(current_fingerprints(load_pipeline(FOUR_STEP_PIPELINE).steps, files, BUILTIN_RULES))
 
 
 def run_four_steps(
@@ -2702,7 +2709,7 @@ def test_a_branch_run_after_a_failed_stage_run_forgets_nothing_and_rebuilds_from
     stage_calls = list(store.calls)
 
     fingerprinting = StepFingerprinting(store, files)
-    branch = plan_branch_run(FOUR_STEP_PIPELINE, BRANCH, fingerprinting)
+    branch = plan_branch_run(FOUR_STEP_PIPELINE, BRANCH, fingerprinting, BUILTIN_RULES)
     result = run_four_steps(store, files, BRANCH, branch=branch)
 
     assert branch.first_changed == 2
@@ -2958,7 +2965,7 @@ def test_branch_runs_record_no_load():
         FakeTransform(),
         FakeReverseSync(),
         fingerprinting,
-        plan_branch_run(BRANCH_PIPELINE, BRANCH, fingerprinting),
+        plan_branch_run(BRANCH_PIPELINE, BRANCH, fingerprinting, BUILTIN_RULES),
         load_history=history,
     )
 
@@ -3041,7 +3048,7 @@ def test_a_branch_run_exports_no_telemetry_and_has_no_run_id():
         FakeTransform(),
         FakeReverseSync(),
         fingerprinting,
-        plan_branch_run(BRANCH_PIPELINE, BRANCH, fingerprinting),
+        plan_branch_run(BRANCH_PIPELINE, BRANCH, fingerprinting, BUILTIN_RULES),
         load_history=FakeLoadHistory(),
         telemetry=telemetry,
     )
@@ -3396,7 +3403,7 @@ class SegmentRun:
 
 
 def segment_fingerprints(files: ProjectFiles) -> dict[str, str]:
-    return dict(current_fingerprints(load_pipeline(SEGMENT_PIPELINE).steps, files))
+    return dict(current_fingerprints(load_pipeline(SEGMENT_PIPELINE).steps, files, BUILTIN_RULES))
 
 
 def test_a_loads_segment_runs_and_reports_only_the_syncs_before_the_first_transform():
@@ -4230,9 +4237,9 @@ def plan_keep_branch(
 ) -> BranchRun:
     files = files or dbt_files()
     pipeline_text = keep_pipeline(keep_in)
-    current = dict(current_fingerprints(load_pipeline(pipeline_text).steps, files))
+    current = dict(current_fingerprints(load_pipeline(pipeline_text).steps, files, BUILTIN_RULES))
     store = FakeFingerprintStore({"shop": {**current, **changed}})
-    return plan_branch_run(pipeline_text, BRANCH, StepFingerprinting(store, files))
+    return plan_branch_run(pipeline_text, BRANCH, StepFingerprinting(store, files), BUILTIN_RULES)
 
 
 @pytest.mark.parametrize(
@@ -4258,10 +4265,10 @@ def test_a_branch_starts_no_later_than_the_first_sync_step_with_a_keep_column(
 def test_a_hash_only_pii_setting_does_not_make_a_branch_re_sync():
     pipeline_text = keep_pipeline("orders").replace("keep", "hash")
     files = dbt_files()
-    current = dict(current_fingerprints(load_pipeline(pipeline_text).steps, files))
+    current = dict(current_fingerprints(load_pipeline(pipeline_text).steps, files, BUILTIN_RULES))
     store = FakeFingerprintStore({"shop": {**current, "report": "old"}})
 
-    branch = plan_branch_run(pipeline_text, BRANCH, StepFingerprinting(store, files))
+    branch = plan_branch_run(pipeline_text, BRANCH, StepFingerprinting(store, files), BUILTIN_RULES)
 
     assert branch.first_changed == 3
 
@@ -4309,6 +4316,22 @@ def run_pii(pipeline, store, environment=STAGE, records=(), settings=PII_SETTING
         FixedClock(),
         records=records,
     )
+
+
+def test_a_redact_column_with_a_project_rule_syncs_and_saves_its_snapshot():
+    settings = "pii_rules:\n  ticket: {pattern: 'TCK-\\d+'}\n" + PII_SETTINGS
+    pipeline = with_pii("customers", "{email: {redact: [ticket, email]}}")
+    store = baseline_store()
+    before = dict(store.shapes)
+
+    result = run_pii(pipeline, store, settings=settings)
+
+    assert result.succeeded
+    assert store.shapes == before
+    library, _ = merge_rules({"ticket": RedactionRule(pattern="TCK-\\d+")})
+    assert store.treatments[("shop", "shop", "customers")] == {
+        "email": resolve(["ticket", "email"], library)
+    }
 
 
 def test_adding_drop_to_a_loaded_column_is_its_drop_until_a_record_accepts_it():
@@ -4944,3 +4967,58 @@ def test_a_mongo_child_table_saves_its_own_treatments():
 
     assert store.treatments[("shop", "docs", "orders")] == {"email": PiiTreatment.HASH}
     assert store.treatments[("shop", "docs", "orders__items")] == {"sku": PiiTreatment.HASH}
+
+
+REDACT_EMAIL = with_pii("customers", "{email: {redact: [ticket, email]}}")
+
+
+def run_redacting(sync, store, pattern="TCK-\\d+", **options):
+    settings = f"pii_rules:\n  ticket: {{pattern: '{pattern}'}}\n" + PII_SETTINGS
+    return run_pipeline(REDACT_EMAIL, settings, STAGE, ENV, sync, store, FixedClock(), **options)
+
+
+def test_redacting_a_loaded_column_reloads_its_table_and_skips_the_volume_check():
+    sync = text_sync(load_facts={"customers": healthy_load(5000)})
+    baseline = FakeLoadBaselineReader({"customers": [20, 20, 20, 20, 20]})
+
+    result = run_redacting(sync, text_store(), load_baseline=baseline)
+
+    assert result.succeeded
+    assert sync.reloaded == [("customers", ("customers",))]
+    assert result.steps[0].notes == (RELOADED_CUSTOMERS,)
+    volume = checks_of(result, "customers")[CheckName.VOLUME_ANOMALY]
+    assert volume.message == "customers: volume_anomaly skipped — a pii change reloads this table"
+
+
+def test_a_second_run_with_the_same_redaction_reloads_nothing():
+    store = text_store()
+    run_redacting(text_sync(), store)
+    sync = text_sync()
+
+    result = run_redacting(sync, store)
+
+    assert result.succeeded
+    assert sync.reloaded == []
+
+
+def test_editing_a_used_rules_pattern_reloads_the_table_on_the_next_run():
+    store = text_store()
+    run_redacting(text_sync(), store)
+    sync = text_sync()
+
+    result = run_redacting(sync, store, pattern="TICKET-\\d+")
+
+    assert result.succeeded
+    assert sync.reloaded == [("customers", ("customers",))]
+
+
+def test_removing_a_redaction_reloads_the_table():
+    store = text_store()
+    run_redacting(text_sync(), store)
+    sync = text_sync()
+
+    result = run_pii_with(sync, PIPELINE, store)
+
+    assert result.succeeded
+    assert sync.reloaded == [("customers", ("customers",))]
+    assert store.treatments[CUSTOMERS_KEY] == {}

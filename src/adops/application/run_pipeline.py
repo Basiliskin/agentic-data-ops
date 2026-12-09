@@ -1,6 +1,6 @@
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import assert_never
@@ -17,6 +17,7 @@ from adops.application.pii_cleanup import (
     in_step_order,
     snapshot_treatments,
     tables_to_reload,
+    tables_to_reload_for_redaction,
     tables_to_reload_for_tightening,
 )
 from adops.application.ports import (
@@ -102,11 +103,13 @@ from adops.domain.pii import (
     environment_kind,
     first_keep_sync_index,
     loaded_shape,
-    table_treatments,
     unmarked_source_pii,
+    used_rules,
+    whole_column_treatments,
 )
 from adops.domain.pipeline import Pipeline, Step, SyncStep, SyncTable
 from adops.domain.pipeline_dependency import first_transform_index
+from adops.domain.redaction import BUILTIN_RULES, RedactionRule, merge_rules
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.reverse_sync_diff import Diff, compute_diff, preview_sample, writes_allowed
 from adops.domain.schema_snapshot import (
@@ -374,6 +377,7 @@ class PlannedStep:
     load_baseline: LoadBaselineReader | None = None
     backfill_table: str | None = None
     is_branch: bool = False
+    pii_rules: Mapping[str, RedactionRule] = field(default_factory=lambda: BUILTIN_RULES)
 
     @property
     def name(self) -> str:
@@ -405,7 +409,7 @@ class PlannedStep:
             shapes = {
                 table.name: loaded_shape(
                     TableShape(source_facts[table.name].column_types),
-                    table_treatments(table, self.environment_kind),
+                    whole_column_treatments(table, self.environment_kind),
                 )
                 for table in self.step.tables
             }
@@ -469,10 +473,12 @@ class PlannedStep:
             )
             for table in snapshots
         }
+        kind = self.environment_kind
         tables = in_step_order(
             self.step,
-            tables_to_reload(self.step, found, self.environment_kind),
-            tables_to_reload_for_tightening(self.step, recorded, found, self.environment_kind),
+            tables_to_reload(self.step, found, kind),
+            tables_to_reload_for_tightening(self.step, recorded, found, kind),
+            tables_to_reload_for_redaction(self.step, recorded, kind, self.pii_rules),
         )
         if not tables:
             return (), ()
@@ -612,7 +618,7 @@ class PlannedStep:
             table,
             shape,
             applied_record_ids=() if found is None else found.record_ids,
-            treatments=snapshot_treatments(self.step, table, self.environment_kind),
+            treatments=snapshot_treatments(self.step, table, self.environment_kind, self.pii_rules),
         )
 
     def _guard[T](self, call: Callable[[], T], component: str | None = None) -> T:
@@ -870,6 +876,7 @@ def run_pipeline(
         raise ValueError("only a run that is neither a Branch run nor a deploy run can resume")
     pipeline = load_pipeline(pipeline_text)
     settings = load_project_settings(settings_text)
+    rules = merge_rules(settings.pii_rules)[0]
     if branch is None:
         environment = pick_environment(settings.environments, environment_name)
         first: int | None = (
@@ -916,9 +923,10 @@ def run_pipeline(
         load_baseline,
         backfill_table,
         is_branch=branch is not None,
+        pii_rules=rules,
     )
     if fingerprinting is not None and saves_stage_fingerprint(environment_name):
-        plan = _saving_fingerprints(plan, pipeline, fingerprinting)
+        plan = _saving_fingerprints(plan, pipeline, fingerprinting, rules)
     times: StepTimes = {}
     history = load_history if saves_stage_fingerprint(environment_name) else None
     if history is not None:
@@ -1038,11 +1046,14 @@ def _saving_seen_records(
 
 
 def plan_branch_run(
-    pipeline_text: str, environment: str, fingerprinting: StepFingerprinting
+    pipeline_text: str,
+    environment: str,
+    fingerprinting: StepFingerprinting,
+    rules: Mapping[str, RedactionRule],
 ) -> BranchRun:
     pipeline = load_pipeline(pipeline_text)
     stage = fingerprinting.store.load(pipeline.name)
-    current = current_fingerprints(pipeline.steps, fingerprinting.files)
+    current = current_fingerprints(pipeline.steps, fingerprinting.files, rules)
     first = _branch_start(first_changed_step(current, stage), first_keep_sync_index(pipeline.steps))
     if first is not None:
         _ensure_sources_parameterized(pipeline.steps[first:], fingerprinting.files)
@@ -1057,11 +1068,22 @@ def _branch_start(first_changed: int | None, first_keep: int | None) -> int | No
 
 
 def current_fingerprints(
-    steps: Sequence[Step], project_files: ProjectFiles
+    steps: Sequence[Step], project_files: ProjectFiles, rules: Mapping[str, RedactionRule]
 ) -> tuple[tuple[str, str], ...]:
-    """Each Step's name and fingerprint in Step order; a Transform's covers its dbt project."""
+    """Each Step's name and fingerprint in Step order.
+
+    A Transform's covers its dbt project; a Sync's covers the definitions, from the Project's
+    rule library `rules`, of the Redaction Rules it names.
+    """
     return tuple(
-        (step.name, step_fingerprint(canonical_step_json(step), _step_files(step, project_files)))
+        (
+            step.name,
+            step_fingerprint(
+                canonical_step_json(step),
+                _step_files(step, project_files),
+                used_rules(step, rules),
+            ),
+        )
         for step in steps
     )
 
@@ -1085,9 +1107,12 @@ def _ensure_sources_parameterized(running: Sequence[Step], project_files: Projec
 
 
 def _saving_fingerprints(
-    plan: RunPlan, pipeline: Pipeline, fingerprinting: StepFingerprinting
+    plan: RunPlan,
+    pipeline: Pipeline,
+    fingerprinting: StepFingerprinting,
+    rules: Mapping[str, RedactionRule],
 ) -> RunPlan:
-    fingerprints = dict(current_fingerprints(pipeline.steps, fingerprinting.files))
+    fingerprints = dict(current_fingerprints(pipeline.steps, fingerprinting.files, rules))
     names = [step.name for step in pipeline.steps]
     steps = tuple(
         FingerprintSavingStep(
@@ -1172,6 +1197,7 @@ def _build_plan(
     backfill_table: str | None = None,
     *,
     is_branch: bool = False,
+    pii_rules: Mapping[str, RedactionRule] = BUILTIN_RULES,
 ) -> RunPlan:
     running = pipeline.steps[first : _segment_end(pipeline, segment)]
     sources = [environment.sources[step.source] for step in running if isinstance(step, SyncStep)]
@@ -1208,6 +1234,7 @@ def _build_plan(
                     baseline,
                     backfill,
                     is_branch,
+                    pii_rules,
                 )
             )
         elif isinstance(step, TransformStep):

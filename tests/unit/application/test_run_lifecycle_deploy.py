@@ -26,6 +26,7 @@ from adops.application.run_pipeline import (
 from adops.domain.accepted_change_record import AcceptedChangeRecord
 from adops.domain.deploy_rerun import DeployState, settings_marker
 from adops.domain.loader import load_pipeline, load_project_settings
+from adops.domain.redaction import BUILTIN_RULES
 
 PROD = "prod"
 
@@ -62,7 +63,9 @@ def dbt_files(model: bytes = b"select 1") -> FakeProjectFiles:
 
 def deployed_fingerprints(pipeline_text: str = SCHEDULED_PIPELINE) -> FakeFingerprintStore:
     steps = load_pipeline(pipeline_text).steps
-    return FakeFingerprintStore({"shop": dict(current_fingerprints(steps, dbt_files()))})
+    return FakeFingerprintStore(
+        {"shop": dict(current_fingerprints(steps, dbt_files(), BUILTIN_RULES))}
+    )
 
 
 def plan(
@@ -195,3 +198,46 @@ def test_the_settings_marker_is_saved_in_a_person_repair_opening_waiting_as_long
     assert locks.timeouts == [42.0]
     assert locks.pipelines == [None]
     assert [event for event, *_ in locks.events] == ["enter", "exit"]
+
+
+EMAIL_PIPELINE = SCHEDULED_PIPELINE.replace(
+    "        primary_key: id\n",
+    "        primary_key: id\n        pii: {notes: {redact: [email]}}\n",
+)
+PHONE_PIPELINE = EMAIL_PIPELINE.replace("name: shop\n", "name: billing\n", 1).replace(
+    "redact: [email]", "redact: [phone]"
+)
+EMAIL_OVERRIDE = "pii_rules:\n  email: {pattern: '[a-z]+@example[.]com'}\n"
+UNUSED_RULE = "pii_rules:\n  ticket: {pattern: 'TCK-\\d+'}\n"
+
+
+def deploy_start(pipeline_text: str, settings_text: str) -> int | None:
+    """Where a changed-only deploy starts after the Pipeline last ran with only Built-in Rules."""
+    pipeline = load_pipeline(pipeline_text)
+    files = dbt_files()
+    saved = dict(current_fingerprints(pipeline.steps, files, BUILTIN_RULES))
+    deploy = plan_deploy_run(
+        FakeDeployStateStore(DEPLOYED),
+        DEPLOYED,
+        saved,
+        settings_text,
+        pipeline_text,
+        PROD,
+        StepFingerprinting(FakeFingerprintStore({pipeline.name: saved}), files),
+        (),
+    )
+    return deploy.start_index
+
+
+def test_overriding_a_built_in_rule_reruns_only_the_pipeline_that_uses_it():
+    settings = EMAIL_OVERRIDE + SETTINGS
+
+    assert deploy_start(EMAIL_PIPELINE, settings) == 0
+    assert deploy_start(PHONE_PIPELINE, settings) is None
+
+
+def test_adding_a_rule_no_step_uses_reruns_no_pipeline():
+    settings = UNUSED_RULE + SETTINGS
+
+    assert deploy_start(EMAIL_PIPELINE, settings) is None
+    assert deploy_start(PHONE_PIPELINE, settings) is None

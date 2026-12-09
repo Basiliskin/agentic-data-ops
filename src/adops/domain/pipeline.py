@@ -1,5 +1,6 @@
 import re
 from collections import Counter
+from collections.abc import Mapping
 from datetime import timedelta
 from typing import Annotated, Any, Literal
 
@@ -17,7 +18,7 @@ from adops.domain.checks import CHECKS_BY_MODE, CheckName, SkipChecks, SyncMode
 from adops.domain.document_shape import DOCUMENT_TYPES, PIN_TABLE_SEPARATOR, is_child_table
 from adops.domain.errors import RuleViolation
 from adops.domain.names import IDENTIFIER
-from adops.domain.pii import PiiSetting, mongodb_pii_problems, pii_on_keys
+from adops.domain.pii import PiiSetting, mongodb_pii_problems, parse_pii_settings, pii_on_keys
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.schedule import Schedule
 from adops.domain.schema_snapshot import normalize_column_type
@@ -166,6 +167,11 @@ class SyncTable(BaseModel):
             raise RuleViolation(problems)
         return normalized
 
+    @field_validator("pii", mode="before")
+    @classmethod
+    def _pii_forms(cls, pii: Any) -> Any:
+        return parse_pii_settings(pii)
+
     @field_validator("stale_after")
     @classmethod
     def _stale_after_shape(cls, value: str | None) -> str | None:
@@ -229,7 +235,7 @@ class SyncTable(BaseModel):
     def _skippable_document_check(self, check: str) -> bool:
         return self.mode is SyncMode.INCREMENTAL and check == CheckName.CURSOR_FIELD_PRESENT
 
-    def _outside_child_tables(self, setting: str, keys: dict[str, str] | None) -> Problems:
+    def _outside_child_tables(self, setting: str, keys: Mapping[str, object] | None) -> Problems:
         problems: Problems = []
         for key in keys or {}:
             if PIN_TABLE_SEPARATOR not in key:

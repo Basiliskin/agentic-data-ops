@@ -30,7 +30,7 @@ from adops.domain.document_shape import (
     document_label,
 )
 from adops.domain.freshness import AlertedState
-from adops.domain.pii import PiiTreatment
+from adops.domain.pii import ColumnTreatment
 from adops.domain.pipeline import Pipeline, SyncStep, SyncTable
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.reverse_sync_diff import Diff, Row
@@ -302,7 +302,9 @@ class FakeSnapshotStore:
     applied: set[str] = field(default_factory=set)
     applied_reads: int = 0
     saved_record_ids: dict[SnapshotKey, tuple[str, ...]] = field(default_factory=dict)
-    treatments: dict[SnapshotKey, Mapping[str, PiiTreatment] | None] = field(default_factory=dict)
+    treatments: dict[SnapshotKey, Mapping[str, ColumnTreatment] | None] = field(
+        default_factory=dict
+    )
 
     def load(
         self, warehouse: ResolvedWarehouse, pipeline: str, source: str, table: str
@@ -322,7 +324,7 @@ class FakeSnapshotStore:
 
     def load_treatments(
         self, warehouse: ResolvedWarehouse, pipeline: str, source: str, table: str
-    ) -> Mapping[str, PiiTreatment] | None:
+    ) -> Mapping[str, ColumnTreatment] | None:
         self.warehouses.append(warehouse)
         if self.fail_load is not None:
             raise self.fail_load
@@ -344,7 +346,7 @@ class FakeSnapshotStore:
         shape: TableShape,
         *,
         applied_record_ids: Sequence[str] = (),
-        treatments: Mapping[str, PiiTreatment] | None = None,
+        treatments: Mapping[str, ColumnTreatment] | None = None,
     ) -> None:
         self.warehouses.append(warehouse)
         if self.fail_save is not None:

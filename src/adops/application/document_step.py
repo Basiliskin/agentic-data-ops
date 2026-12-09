@@ -22,7 +22,7 @@ from adops.domain.pii import (
     EnvironmentKind,
     PiiTreatment,
     loaded_shape,
-    table_treatments,
+    whole_column_treatments,
 )
 from adops.domain.pipeline import SyncTable
 from adops.domain.schema_snapshot import (
@@ -192,7 +192,7 @@ def load_document_table(
         shape = scope.load(name)
         if shape is not None:
             previous[name] = shape
-    return DocumentTable(table, facts, previous, table_treatments(table, kind))
+    return DocumentTable(table, facts, previous, whole_column_treatments(table, kind))
 
 
 def load_one_table(
@@ -205,7 +205,7 @@ def load_one_table(
     """Like load_document_table, but only for `name`: the main table or one Child table."""
     shape = scope.load(name)
     previous = {} if shape is None else {name: shape}
-    return DocumentTable(table, facts, previous, table_treatments(table, kind))
+    return DocumentTable(table, facts, previous, whole_column_treatments(table, kind))
 
 
 def owning_table(tables: Iterable[str], name: str) -> str | None:

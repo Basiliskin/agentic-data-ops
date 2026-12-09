@@ -37,7 +37,7 @@ from adops.domain.document_shape import (
     document_label,
     snake_case,
 )
-from adops.domain.pii import PiiTreatment
+from adops.domain.pii import ColumnTreatment, PiiTreatment
 from adops.domain.pipeline import SyncStep, SyncTable
 from adops.infrastructure.mongo_cursor import cursor_path
 from adops.infrastructure.mongo_source import (
@@ -49,7 +49,7 @@ from adops.infrastructure.mongo_source import (
     mongo_client,
     open_collection,
 )
-from adops.infrastructure.pii_rows import HASHED_DLT_TYPE, Treatments, hash_value
+from adops.infrastructure.pii_rows import HASHED_DLT_TYPE, Treatments, hash_value, treat_value
 
 DLT_TYPES: Mapping[str, str] = MappingProxyType(
     {
@@ -190,7 +190,8 @@ class FedTable:
         """The load of the documents; `loaded_types` are dlt's column types already loaded.
 
         A column whose type changed since it was loaded goes into its own variant column
-        (`price__v_text`), so the old column is never rewritten; a pii: column never does. An
+        (`price__v_text`), so the old column is never rewritten; a drop or hash column never
+        does, and a redact column flattens and changes type as if unmarked. An
         Incremental table replaces until it has a saved cursor, giving its Child tables root
         keys, and merges on _id after. `pii` is keyed as pins are: `email`, `orders__items.sku`.
         """
@@ -286,16 +287,16 @@ class FedTable:
                 hints[name] = {"name": name, "data_type": DLT_TYPES[kind], "nullable": True}
         return hints
 
-    def _pii_for(self, table: str, column: str) -> PiiTreatment | None:
+    def _pii_for(self, table: str, column: str) -> ColumnTreatment | None:
         if table == self.settings.table:
             return self._pii.get(column)
         return self._pii.get(f"{table}{PIN_TABLE_SEPARATOR}{column}")
 
     def _under_pii(self, table: str, column: str) -> bool:
-        """The column is a pii: column, or part of an object one drops or hashes whole."""
+        """The column is a drop or hash column, or part of an object one drops or hashes whole."""
         parts = column.split(TABLE_SEPARATOR)
         return any(
-            self._pii_for(table, TABLE_SEPARATOR.join(parts[:depth])) is not None
+            isinstance(self._pii_for(table, TABLE_SEPARATOR.join(parts[:depth])), PiiTreatment)
             for depth in range(1, len(parts) + 1)
         )
 
@@ -323,6 +324,8 @@ class FedTable:
             if done is PiiTreatment.HASH:
                 row[key] = hash_value(self._salt, value)
                 continue
+            if done is not None:
+                value = treat_value(done, value, self._salt)
             key += self._variant_suffix(place.table, column)
             leaf = (
                 opaque

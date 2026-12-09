@@ -350,3 +350,16 @@ def test_adding_or_renaming_the_pii_salt_reference_changes_the_settings_marker(m
     assert len({MARKER_BEFORE_PII_SALT, salted, renamed}) == 3
     monkeypatch.setenv("PII_SALT", "a-rotated-value")
     assert salt_marker("pii_salt_env: PII_SALT\n") == salted
+
+
+PII_RULES = "pii_rules:\n  ticket: {pattern: 'TCK-\\d+', replace: token}\n"
+
+
+def test_pii_rules_stay_out_of_the_settings_marker():
+    edited_rule = PII_RULES.replace("token", "{style: fixed, text: '[ticket]'}")
+
+    assert salt_marker(PII_RULES) == MARKER_BEFORE_PII_SALT
+    assert salt_marker(edited_rule) == MARKER_BEFORE_PII_SALT
+    assert salt_marker("pii_salt_env: PII_SALT\n" + PII_RULES) == salt_marker(
+        "pii_salt_env: PII_SALT\n" + edited_rule
+    )

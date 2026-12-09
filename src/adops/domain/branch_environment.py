@@ -8,6 +8,7 @@ from adops.domain.environment import FINGERPRINT_ENVIRONMENTS
 from adops.domain.environment import STAGE as STAGE
 from adops.domain.errors import PipelineValidationError
 from adops.domain.pipeline import Step, SyncStep
+from adops.domain.redaction import RedactionRule
 from adops.domain.transform import TransformStep
 
 BRANCH_PREFIX = "br_"
@@ -111,7 +112,12 @@ def canonical_step_json(step: Step) -> str:
     return json.dumps(step.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
 
 
-def step_fingerprint(step_json: str, files: Mapping[str, bytes]) -> str:
+def step_fingerprint(
+    step_json: str,
+    files: Mapping[str, bytes],
+    used_rules: Mapping[str, RedactionRule] | None = None,
+) -> str:
+    """`used_rules` are the Redaction Rules the Step names; none leaves the digest as before."""
     digest = hashlib.sha256()
 
     def add(part: bytes) -> None:
@@ -119,10 +125,17 @@ def step_fingerprint(step_json: str, files: Mapping[str, bytes]) -> str:
         digest.update(part)
 
     add(step_json.encode())
+    if used_rules:
+        add(_rules_json(used_rules).encode())
     for path in sorted(files):
         add(path.encode())
         add(files[path].replace(b"\r\n", b"\n"))
     return digest.hexdigest()
+
+
+def _rules_json(rules: Mapping[str, RedactionRule]) -> str:
+    definitions = {name: rule.model_dump(mode="json") for name, rule in rules.items()}
+    return json.dumps(definitions, sort_keys=True, separators=(",", ":"))
 
 
 def first_changed_step(current: Sequence[tuple[str, str]], stage: Mapping[str, str]) -> int | None:

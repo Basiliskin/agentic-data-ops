@@ -51,6 +51,7 @@ from adops.domain.document_shape import ChildLoadFacts
 from adops.domain.environment import DuckDbConnection
 from adops.domain.pii import PiiTreatment
 from adops.domain.pipeline import SyncStep
+from adops.domain.redaction import BUILTIN_RULES, Redaction, RedactionRule, RuleTimedOut, resolve
 from adops.domain.schema_snapshot import (
     TableShape,
     find_breaking_changes,
@@ -2394,6 +2395,134 @@ def test_a_hashed_mongo_field_of_mixed_types_loads_as_text(duckdb_mongo_shop):
         (hmac_hex(7),),
         (hmac_hex("x7"),),
     ]
+
+
+def at_x(pattern: str = "@x") -> Redaction:
+    return Redaction((("at_x", RedactionRule(pattern=pattern)),))
+
+
+def redact_plan(step_name: str, table: str, **columns: Redaction) -> PiiPlan:
+    return PiiPlan({(step_name, table): columns})
+
+
+def test_a_redacted_sql_column_loads_with_its_matches_replaced_as_text(shop):
+    shop.execute("INSERT INTO customers VALUES (4, NULL)")
+
+    shop.adapter(pii=redact_plan("customers", "customers", email=at_x())).sync(
+        CUSTOMERS_STEP, shop.source, shop.warehouse
+    )
+
+    assert shop.warehouse_rows("SELECT id, email FROM raw_shop.customers ORDER BY id") == [
+        (1, "a<at_x>"),
+        (2, "b<at_x>"),
+        (3, "c<at_x>"),
+        (4, None),
+    ]
+    assert warehouse_columns(shop.warehouse_rows, "raw_shop", "customers")["email"] == "varchar"
+
+
+def test_a_redacted_mongo_child_column_loads_with_its_matches_replaced(duckdb_mongo_shop):
+    duckdb_mongo_shop.mongo.add(
+        "orders",
+        [first_order(items=[{"sku": "mail a@b.io", "n": 1}], note="from c@d.io", qty=4)],
+    )
+    email = resolve(["email"], BUILTIN_RULES)
+    plan = redact_plan("orders", "orders", note=email, qty=email, **{"orders__items.sku": email})
+
+    duckdb_mongo_shop.run(step(FULL_REFRESH_DOCUMENTS), pii=plan)
+
+    assert duckdb_mongo_shop.rows("SELECT note, qty FROM raw_shop.orders") == [("from <email>", 4)]
+    assert duckdb_mongo_shop.rows("SELECT sku FROM raw_shop.orders__items") == [("mail <email>",)]
+
+
+def test_a_pending_load_read_under_an_older_redaction_rule_is_dropped(shop):
+    contacts = with_contacts(shop)
+    old = redact_plan("contacts", "contacts", email=at_x("@"))
+    new = redact_plan("contacts", "contacts", email=at_x())
+    shop.adapter(pii=new).sync(contacts, shop.source, shop.warehouse)
+    shop.execute("INSERT INTO contacts VALUES (3, 3, 'c@x')")
+    leave_an_unfinished_pii_load(shop, contacts, old)
+
+    result = shop.adapter(pii=new).sync(contacts, shop.source, shop.warehouse)
+
+    assert result.notes == PII_DROPPED
+    assert contact_emails(shop) == [(1, "a<at_x>"), (2, "b<at_x>"), (3, "c<at_x>")]
+
+
+SECRET_VALUE = "c@x"
+
+
+def time_out_on_every_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    def slow(value, rules, salt):
+        raise RuleTimedOut(rules[0][0])
+
+    monkeypatch.setattr("adops.infrastructure.pii_rows.redact", slow)
+
+
+def assert_names_rule_never_value(error: SyncFailedError, where: str) -> None:
+    assert str(error) == f"{where}: Redaction Rule at_x ran past its time limit on one value"
+    chained: BaseException | None = error
+    while chained is not None:
+        assert SECRET_VALUE not in str(chained)
+        chained = chained.__cause__ or chained.__context__
+
+
+def test_a_sql_rule_timeout_wrapped_by_dlt_fails_the_step_naming_the_rule_not_the_value(
+    shop, monkeypatch
+):
+    time_out_on_every_value(monkeypatch)
+
+    with pytest.raises(SyncFailedError) as raised:
+        shop.adapter(pii=redact_plan("customers", "customers", email=at_x())).sync(
+            CUSTOMERS_STEP, shop.source, shop.warehouse
+        )
+
+    assert_names_rule_never_value(raised.value, "Pipeline shop, Step customers, table customers")
+
+
+def test_a_mongo_rule_timeout_fails_the_step_naming_the_rule_not_the_value(
+    duckdb_mongo_shop, monkeypatch
+):
+    duckdb_mongo_shop.mongo.add("orders", [first_order(note=SECRET_VALUE)])
+    time_out_on_every_value(monkeypatch)
+
+    with pytest.raises(SyncFailedError) as raised:
+        duckdb_mongo_shop.run(
+            step(FULL_REFRESH_DOCUMENTS), pii=redact_plan("orders", "orders", note=at_x())
+        )
+
+    assert_names_rule_never_value(raised.value, "Pipeline shop, Step orders, table orders")
+
+
+def test_a_rule_timeout_is_found_two_wrappers_deep_and_its_wrappers_text_is_not_kept(shop):
+    def wrapped_twice() -> None:
+        try:
+            try:
+                raise RuleTimedOut("at_x")
+            except RuleTimedOut as timed_out:
+                raise ValueError(f"row failed on {SECRET_VALUE}") from timed_out
+        except ValueError as inner:
+            raise RuntimeError(f"extract failed: {SECRET_VALUE}") from inner
+
+    adapter = shop.adapter()
+    table = CUSTOMERS_STEP.tables[0]
+
+    with pytest.raises(SyncFailedError) as raised:
+        adapter._guarded(CUSTOMERS_STEP, table, "load failed", wrapped_twice)
+
+    assert_names_rule_never_value(raised.value, "Pipeline shop, Step customers, table customers")
+
+
+def test_a_cause_chain_that_loops_ends_the_search_as_an_ordinary_load_failure(shop):
+    def looping() -> None:
+        first, second = ValueError(SECRET_VALUE), ValueError("again")
+        first.__context__, second.__context__ = second, first
+        raise first
+
+    with pytest.raises(SyncFailedError) as raised:
+        shop.adapter()._guarded(CUSTOMERS_STEP, CUSTOMERS_STEP.tables[0], "load failed", looping)
+
+    assert str(raised.value) == "Pipeline shop, Step customers, table customers: load failed"
 
 
 class CountingReloads:

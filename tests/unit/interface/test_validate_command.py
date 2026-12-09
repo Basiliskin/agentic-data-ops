@@ -37,7 +37,7 @@ def skip_yaml(checks, reason="kept for audit"):
 
 DEMO_EMAIL_WARNING = (
     "Warning: pipelines/shop_sync.yaml: Step sync_shop, table customers: email looks like "
-    "personal data and has no pii: setting (drop, hash or keep)"
+    "personal data and has no pii: setting (drop, hash, keep or redact)"
 )
 
 
@@ -897,7 +897,7 @@ def email_check_table(name="customers", extra=""):
 def pii_warning(file, table, column, step="sync"):
     return (
         f"Warning: pipelines/{file}.yaml: Step {step}, table {table}: {column} looks like "
-        "personal data and has no pii: setting (drop, hash or keep)"
+        "personal data and has no pii: setting (drop, hash, keep or redact)"
     )
 
 

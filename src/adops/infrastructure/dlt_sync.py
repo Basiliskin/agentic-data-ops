@@ -41,6 +41,7 @@ from adops.domain.pipeline import (
     SyncStep,
     SyncTable,
 )
+from adops.domain.redaction import RuleTimedOut
 from adops.domain.schema_snapshot import DLT_COLUMN_PREFIX, normalize_column_type
 from adops.infrastructure.mongo_cursor import cursor_bound, cursor_path, rewind_start
 from adops.infrastructure.mongo_feed import FedTable, MongoFeed
@@ -388,8 +389,9 @@ class DltSync:
             raise
         except UnsupportedFreshnessColumnError as error:
             reason = error.reason
-        except Exception:
-            reason = failed
+        except Exception as error:
+            timed_out = _rule_timed_out(error)
+            reason = failed if timed_out is None else str(timed_out)
         # Driver text can hold host:port, secrets and row values, so none of it is kept.
         raise SyncFailedError(f"{self._where(step, table)}: {reason}")
 
@@ -412,6 +414,18 @@ class DltSync:
         # is pinned rather than left to dlt's default.
         pipeline.config.restore_from_destination = True
         return pipeline
+
+
+def _rule_timed_out(error: BaseException) -> RuleTimedOut | None:
+    """dlt wraps an error raised while it extracts rows, so the cause chain is searched."""
+    seen: set[int] = set()
+    found: BaseException | None = error
+    while found is not None and id(found) not in seen:
+        if isinstance(found, RuleTimedOut):
+            return found
+        seen.add(id(found))
+        found = found.__cause__ or found.__context__
+    return None
 
 
 @dataclass(frozen=True)
