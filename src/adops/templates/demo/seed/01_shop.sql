@@ -32,3 +32,9 @@ SELECT n,
        ((n * 37) % 500 + 5) + (n % 100) / 100.0,
        TIMESTAMPTZ '2026-02-01 00:00:00+00' + n * INTERVAL '10 minutes'
 FROM generate_series(1, 100) AS n;
+
+-- An index on the Incremental cursor and fresh statistics: the Sync measures a table's size from
+-- statistics, which Postgres leaves empty on tables this small until they are analyzed.
+CREATE INDEX orders_updated_at_idx ON orders (updated_at);
+ANALYZE customers;
+ANALYZE orders;

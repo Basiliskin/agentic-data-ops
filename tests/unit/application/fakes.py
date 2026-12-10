@@ -8,6 +8,7 @@ from typing import NamedTuple
 from adops.application.environment_warehouse import Opener, SyncRewind
 from adops.application.pii_plan import PiiPlan
 from adops.application.ports import (
+    HeavyReadBusy,
     LoadRecord,
     ResolvedConnection,
     ResolvedDuckDb,
@@ -30,6 +31,7 @@ from adops.domain.document_shape import (
     document_label,
 )
 from adops.domain.freshness import AlertedState
+from adops.domain.heavy_read import HeavyFacts
 from adops.domain.pii import ColumnTreatment, SampledPiiCount
 from adops.domain.pipeline import Pipeline, SyncStep, SyncTable
 from adops.domain.reverse_sync import ReverseSyncStep
@@ -197,6 +199,9 @@ def facts_with_types(column_types: Mapping[str, str]) -> SourceFacts:
     return SourceFacts(True, frozenset(column_types), column_types)
 
 
+LIGHT = HeavyFacts(rows=3, bytes=300, cursor_indexed=True)
+
+
 def healthy_load(rows: int = 3, **overrides: object) -> LoadFacts:
     values: dict[str, object] = {
         "warehouse_rows_before": 0,
@@ -229,11 +234,28 @@ class RecordingSync:
     reload_notes: tuple[str, ...] = ()
     fail_reload: Exception | None = None
     sampled_pii: tuple[SampledPiiCount, ...] = ()
+    heavy: dict[str, HeavyFacts] = field(default_factory=dict)
+    fail_heavy_facts: Exception | None = None
+    # heavy_facts, preflight, sync and drop_tables_for_reload in the order they were called.
+    events: list[tuple[str, str]] = field(default_factory=list)
+
+    def heavy_facts(
+        self,
+        step: SyncStep,
+        table: SyncTable,
+        source: ResolvedConnection,
+        warehouse: ResolvedWarehouse,
+    ) -> HeavyFacts:
+        self.events.append(("heavy_facts", table.name))
+        if self.fail_heavy_facts is not None:
+            raise self.fail_heavy_facts
+        return self.heavy.get(table.name, LIGHT)
 
     def preflight(
         self, step: SyncStep, source: ResolvedConnection, warehouse: ResolvedWarehouse
     ) -> Mapping[str, SourceFacts]:
         self.calls.append(("preflight", step.name))
+        self.events.append(("preflight", step.name))
         self.connections.append(source)
         self.sources.append(source)
         if step.name in self.fail_preflight_of:
@@ -249,6 +271,7 @@ class RecordingSync:
         self, step: SyncStep, source: ResolvedConnection, warehouse: ResolvedWarehouse
     ) -> SyncResult:
         self.calls.append(("sync", step.name))
+        self.events.append(("sync", step.name))
         self.connections.append(warehouse)
         if step.name in self.fail_sync_of:
             raise self.fail_sync_of[step.name]
@@ -281,6 +304,7 @@ class RecordingSync:
         self, step: SyncStep, tables: Collection[str], warehouse: ResolvedWarehouse
     ) -> tuple[str, ...]:
         self.calls.append(("drop_tables_for_reload", step.name))
+        self.events.append(("drop_tables_for_reload", step.name))
         self.connections.append(warehouse)
         self.reloaded.append((step.name, tuple(tables)))
         if self.fail_reload is not None:
@@ -847,6 +871,47 @@ class FakeLocks:
 
 
 @dataclass
+class RecordingHeavyReadSlot:
+    """The HeavyReadSlot port in memory.
+
+    It stays busy for `busy_polls` polls, each one inside the step_aside it was given, and then
+    raises HeavyReadBusy when `gives_up`, else holds. Pass another fake's `events` list to
+    interleave its ("slot", ...) events with them.
+    """
+
+    busy_polls: int = 0
+    gives_up: bool = False
+    events: list = field(default_factory=list)
+    waits: list[float] = field(default_factory=list)
+    step_asides: list[Callable[[], AbstractContextManager[None]]] = field(default_factory=list)
+
+    @contextmanager
+    def hold(
+        self,
+        wait: float,
+        on_wait: Callable[[], None],
+        step_aside: Callable[[], AbstractContextManager[None]],
+    ) -> Iterator[None]:
+        self.waits.append(wait)
+        self.step_asides.append(step_aside)
+        if self.busy_polls or self.gives_up:
+            on_wait()
+        for _ in range(self.busy_polls):
+            with step_aside():
+                self.events.append(("slot", "poll"))
+        if self.gives_up:
+            raise HeavyReadBusy()
+        self.events.append(("slot", "enter"))
+        try:
+            yield
+        finally:
+            self.events.append(("slot", "exit"))
+
+    def count(self, event: str) -> int:
+        return self.events.count(("slot", event))
+
+
+@dataclass
 class FakeEnvironmentWarehouse:
     """The EnvironmentWarehouse port in memory: every opening hands out these same fakes.
 
@@ -964,6 +1029,14 @@ class FakeRunHandle(_FakeOpening):
     def reverse_sync(self, first_changed: int | None = None) -> FakeReverseSync:
         self._opened.first_changed.append(first_changed)
         return self._opened.reverse_sync
+
+    @contextmanager
+    def step_aside(self) -> Iterator[None]:
+        self._opened.locks.mark("step aside")
+        try:
+            yield
+        finally:
+            self._opened.locks.mark("step back")
 
 
 @dataclass(frozen=True)

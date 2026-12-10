@@ -22,6 +22,7 @@ from adops.application.ports import (
 from adops.application.run_pipeline import PlannedStep, SyncFailedError, run_step
 from adops.domain.checks import CheckName, CheckStatus
 from adops.domain.environment import DuckDbConnection
+from adops.domain.heavy_read import HeavyFacts
 from adops.domain.pii import PiiTreatment
 from adops.domain.pipeline import SyncStep
 from adops.domain.warehouse_identity import warehouse_identity
@@ -578,3 +579,116 @@ def test_hashing_a_string_field_already_loaded_raw_reloads_from_the_first_docume
         ("A", digest["a@x"]),
         ("B", digest["b@x"]),
     ]
+
+
+def heavy_facts(shop: MongoShop, adapter: DltSync | None = None, table=INCREMENTAL) -> HeavyFacts:
+    sync_step = step(table)
+    adapter = adapter or shop.adapter()
+    return adapter.heavy_facts(sync_step, sync_step.tables[0], MONGO_SOURCE, shop.warehouse)
+
+
+def test_a_first_incremental_run_is_measured_without_a_saved_cursor_or_a_count(duckdb_shop):
+    orders = duckdb_shop.seed(order("A", 1, "a1"), order("B", 2, "b1"))
+    orders.indexes["by_cursor"] = {"key": [("updated_at", 1)]}
+
+    facts = heavy_facts(duckdb_shop)
+
+    assert facts == HeavyFacts(2, 200, True, False, None)
+    assert not [call for call in orders.filters if call[0] == "count_documents"]
+
+
+def test_a_cursor_run_counts_from_the_saved_cursor_when_the_cursor_is_indexed(shop):
+    shop.seed(order("A", 1, "a1"), order("B", 2, "b1"))
+    shop.run()
+    orders = shop.seed(order("A", 1), order("B", 2), order("C", 3), order("D", 4))
+    orders.indexes["by_cursor"] = {"key": [("updated_at", 1)]}
+
+    facts = heavy_facts(shop)
+
+    assert facts == HeavyFacts(4, 400, True, True, 3)
+    assert ("count_documents", {"updated_at": {"$gte": at(2)}}) in orders.filters
+
+
+def test_an_unindexed_cursor_is_never_counted(duckdb_shop):
+    duckdb_shop.seed(order("A", 1, "a1"))
+    duckdb_shop.run()
+    orders = duckdb_shop.seed(order("A", 1), order("B", 2))
+    orders.indexes["by_other"] = {"key": [("customer_id", 1), ("updated_at", 1)]}
+
+    facts = heavy_facts(duckdb_shop)
+
+    assert facts == HeavyFacts(2, 200, False, True, None)
+    assert not [call for call in orders.filters if call[0] == "count_documents"]
+
+
+def test_a_backfill_counts_from_its_rewind_start_not_the_saved_cursor(duckdb_shop):
+    duckdb_shop.seed(order("A", 1), order("B", 2), order("C", 3))
+    duckdb_shop.run()
+    orders = duckdb_shop.seed(order("A", 1), order("B", 2), order("C", 3), order("D", 4))
+    orders.indexes["by_cursor"] = {"key": [("updated_at", 1)]}
+
+    facts = heavy_facts(duckdb_shop, duckdb_shop.backfill(at(2)))
+
+    assert facts.cursor_match_rows == 3
+    assert ("count_documents", {"updated_at": {"$gte": at(2)}}) in orders.filters
+
+
+def test_a_backfill_of_an_objectid_cursor_counts_from_the_start_as_an_objectid(duckdb_shop):
+    table = {**INCREMENTAL, "cursor": "_id"}
+    ids = [ObjectId.from_datetime(at(day)) for day in (1, 2, 3)]
+    orders = duckdb_shop.seed(*({"_id": found} for found in ids))
+    duckdb_shop.run(step(table))
+
+    facts = heavy_facts(duckdb_shop, duckdb_shop.backfill(at(2)), table)
+
+    assert facts.cursor_match_rows == 2
+    assert ("count_documents", {"_id": {"$gte": ids[1]}}) in orders.filters
+
+
+def test_a_backfill_of_a_cursor_that_is_not_a_date_is_not_counted(duckdb_shop):
+    numbered = [{"_id": str(n), "updated_at": n} for n in (1, 2, 3)]
+    duckdb_shop.seed(*numbered)
+    duckdb_shop.run()
+    duckdb_shop.seed(*numbered).indexes["by_cursor"] = {"key": [("updated_at", 1)]}
+
+    facts = heavy_facts(duckdb_shop, duckdb_shop.backfill(at(2)))
+
+    assert facts == HeavyFacts(3, 300, True, True, None)
+
+
+def test_a_full_refresh_collection_is_only_sized(duckdb_shop):
+    orders = duckdb_shop.seed(order("A", 1, "a1", "a2"), order("B", 2, "b1"))
+
+    assert heavy_facts(duckdb_shop, table=FULL_REFRESH) == HeavyFacts(2, 200)
+    assert orders.commands == [("aggregate", [{"$collStats": {"storageStats": {}}}])]
+
+
+def test_child_tables_are_covered_by_their_collection_and_never_measured_alone(duckdb_shop):
+    orders = duckdb_shop.seed(order("A", 1, "a1", "a2"), order("B", 2, "b1"))
+    duckdb_shop.run()
+    sync_step = step()
+    adapter = duckdb_shop.adapter()
+
+    for table in sync_step.tables:
+        adapter.heavy_facts(sync_step, table, MONGO_SOURCE, duckdb_shop.warehouse)
+
+    stats_calls = [call for call in orders.commands if call[0] == "aggregate"]
+    assert len(stats_calls) == len(sync_step.tables) == 1
+    assert duckdb_shop.mongo.database.collections.keys() == {"orders"}
+
+
+def test_measuring_leaves_an_unfinished_load_for_the_sync_to_settle(duckdb_shop):
+    duckdb_shop.seed(order("A", 1, "a1"), order("B", 2, "b1"))
+    leave_an_unfinished_load(duckdb_shop)
+    before = sorted(
+        path.relative_to(duckdb_shop.state_dir()) for path in duckdb_shop.state_dir().rglob("*")
+    )
+
+    heavy_facts(duckdb_shop)
+
+    after = sorted(
+        path.relative_to(duckdb_shop.state_dir()) for path in duckdb_shop.state_dir().rglob("*")
+    )
+    assert after == before
+    _, result = duckdb_shop.run()
+    assert result.notes == DROPPED_ORDERS

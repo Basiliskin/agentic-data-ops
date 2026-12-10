@@ -14,6 +14,7 @@ from adops.application.environment_warehouse import (
     Opener,
     SyncRewind,
 )
+from adops.application.heavy_reads import HEAVY_SLOT_WAIT
 from adops.application.ports import (
     Clock,
     Orchestrator,
@@ -55,6 +56,7 @@ from adops.domain.loader import load_project_settings
 from adops.infrastructure.clock import SystemClock
 from adops.infrastructure.dagster_orchestrator import DagsterOrchestrator, JobCompileError
 from adops.infrastructure.environment_warehouse import ProjectEnvironmentWarehouse
+from adops.infrastructure.heavy_read_slot import build_heavy_read_slot
 from adops.infrastructure.otel_export import OtlpRunTelemetry
 from adops.infrastructure.project_tree import ProjectTree
 from adops.infrastructure.run_log_store import write_run_log
@@ -341,13 +343,15 @@ def run_project(
     branch: str | None = None,
     *,
     lock_timeout: float = DEFAULT_LOCK_TIMEOUT,
+    heavy_slot_wait: float = HEAVY_SLOT_WAIT,
     changed: bool = False,
     rewind: SyncRewind | None = None,
     opener: Opener = Opener.PERSON,
     run_log_written: Callable[[str], None] = lambda _: None,
     segment: Segment = Segment.WHOLE,
 ) -> RunResult:
-    """Run a Pipeline, waiting up to `lock_timeout` seconds for its Warehouse lock.
+    """Run a Pipeline, waiting up to `lock_timeout` seconds for its Warehouse lock and up to
+    `heavy_slot_wait` for the Heavy Read Slot when a Sync Step reads a heavy table.
 
     With `changed`, a stage or prod run reruns only from the Pipeline's first changed Step.
     With `rewind`, that one Incremental table reloads from the rewind's start (a backfill).
@@ -365,6 +369,7 @@ def run_project(
             lock_timeout,
             environ_scope=_process_environ(project),
             run_log=ProjectRunLog(project),
+            heavy_slot_wait=heavy_slot_wait,
         ),
         pipeline,
         environment,
@@ -426,6 +431,7 @@ def run_context(
     *,
     environ_scope: EnvironScope = _keep_environ,
     run_log: RunLogWriter | None = None,
+    heavy_slot_wait: float = HEAVY_SLOT_WAIT,
 ) -> RunContext:
     return RunContext(
         source=ProjectFolder(project),
@@ -441,6 +447,8 @@ def run_context(
         run_log=run_log,
         telemetry_for=lambda environment: build_otel_export(project_env(project), environment),
         telemetry_timeout=OTEL_TIMEOUT_SECONDS,
+        heavy_slot=build_heavy_read_slot(project, project_env(project)),
+        heavy_slot_timeout=heavy_slot_wait,
     )
 
 

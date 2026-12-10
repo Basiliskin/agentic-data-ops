@@ -242,6 +242,7 @@ def test_listing_volume_anomaly_changes_no_sync_step_fingerprint():
         "checks",
         "skip_checks",
         "stale_after",
+        "heavy",
         "columns",
         "rename",
         "max_depth",
@@ -804,3 +805,52 @@ def test_a_mongodb_incremental_cursor_must_be_a_top_level_field_that_is_not_rena
 )
 def test_a_plain_renamed_elsewhere_full_refresh_or_sql_cursor_is_accepted(source_type, table):
     assert cursor_step(**table).source_type_problems(source_type) == []
+
+
+def heavy_table(heavy: str = "") -> str:
+    return pipeline_with_tables(
+        "      - name: orders\n"
+        "        mode: full_refresh\n"
+        "        primary_key: id\n" + (f"        heavy: {heavy}\n" if heavy else "")
+    )
+
+
+def test_a_heavy_approval_is_read_onto_the_table():
+    (table,) = (
+        load_pipeline(heavy_table("{reason: finance copy, approved_at_size: 40 GB}"))
+        .steps[0]
+        .tables
+    )
+
+    assert table.heavy is not None
+    assert table.heavy.reason == "finance copy"
+    assert (table.heavy.approved_at_size.amount, table.heavy.approved_at_size.unit) == (
+        40 * 10**9,
+        "bytes",
+    )
+
+
+def test_a_bad_heavy_approval_is_reported_at_its_yaml_path():
+    assert problems_of(heavy_table("{reason: '  ', approved_at_size: lots}")) == (
+        "steps[0].tables[0].heavy.reason: required: say why this table may be read whole",
+        "steps[0].tables[0].heavy.approved_at_size: "
+        "must be a row count such as 2000000 or 2M rows, or a size such as 40 GB",
+    )
+
+
+@pytest.mark.parametrize(
+    "heavy",
+    [
+        "{reason: finance copy, approved_at_size: 2M rows}",
+        "{reason: finance copy, approved_at_size: 40 GB}",
+        "{reason: renewed after growth, approved_at_size: 9M rows}",
+    ],
+)
+def test_adding_changing_or_removing_a_heavy_approval_keeps_the_step_fingerprint(heavy):
+    without = load_pipeline(heavy_table()).steps[0]
+    with_heavy = load_pipeline(heavy_table(heavy)).steps[0]
+
+    assert "heavy" not in canonical_step_json(with_heavy)
+    assert step_fingerprint(canonical_step_json(with_heavy), {}) == step_fingerprint(
+        canonical_step_json(without), {}
+    )

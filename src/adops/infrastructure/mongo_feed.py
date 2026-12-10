@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from types import MappingProxyType
 from typing import Any
 
@@ -9,6 +10,7 @@ import dlt
 from dlt.destinations.sql_client import SqlClientBase
 
 from adops.application.ports import CollectionKindRefused, ResolvedMongo
+from adops.application.run_pipeline import SyncFailedError
 from adops.domain.checks import SourceFacts, SyncMode
 from adops.domain.document_rules import collection_kind_refusal
 from adops.domain.document_shape import (
@@ -37,9 +39,10 @@ from adops.domain.document_shape import (
     document_label,
     snake_case,
 )
+from adops.domain.heavy_read import HeavyFacts
 from adops.domain.pii import ColumnTreatment, PiiTreatment
 from adops.domain.pipeline import SyncStep, SyncTable
-from adops.infrastructure.mongo_cursor import cursor_path
+from adops.infrastructure.mongo_cursor import cursor_path, rewind_start
 from adops.infrastructure.mongo_source import (
     ClientFactory,
     CursorBound,
@@ -136,6 +139,26 @@ class MongoFeed:
             documents_without_cursor=without_cursor,
         )
 
+    def heavy_facts(
+        self,
+        table: SyncTable,
+        source: ResolvedMongo,
+        saved_cursor: Any,
+        rewind: datetime | None = None,
+    ) -> HeavyFacts:
+        """Measured from the collection's statistics; its Child tables are covered by it."""
+        with open_collection(source, table.name, self._client_factory) as collection:
+            rows, size = collection.size()
+            if table.mode is not SyncMode.INCREMENTAL:
+                return HeavyFacts(rows, size)
+            field = cursor_path(table)
+            indexed = collection.cursor_indexed(field)
+            bound = saved_cursor if rewind is None else _rewind_bound(collection, table, rewind)
+            matches = None
+            if indexed and bound is not None:
+                matches = collection.cursor_match_count(CursorBound(field, bound))
+        return HeavyFacts(rows, size, indexed, saved_cursor is not None, matches)
+
     def cursor_kind(self, table: SyncTable, source: ResolvedMongo) -> CursorKind | None:
         with open_collection(source, table.name, self._client_factory) as collection:
             return collection.cursor_kind(cursor_path(table))
@@ -143,6 +166,14 @@ class MongoFeed:
     def take(self, step: SyncStep, table: SyncTable) -> "FedTable":
         """The documents preflight read for this table; a second take finds none."""
         return self._read.pop((step.name, table.name))
+
+
+def _rewind_bound(collection: MongoCollection, table: SyncTable, start: datetime) -> Any:
+    field = cursor_path(table)
+    try:
+        return rewind_start(collection.cursor_kind(field), start, table.name, field)
+    except SyncFailedError:
+        return None
 
 
 def _whole_collection(collection: MongoCollection, table: SyncTable) -> tuple[int, int] | None:

@@ -692,3 +692,78 @@ def test_the_dbt_key_is_apart_from_every_pipeline_key_and_the_ddl_key(name: str)
     assert DBT_LOCK_KEY != pipeline_lock_key(name)
     assert DBT_LOCK_KEY != ADOPS_DDL_LOCK_KEY
     assert -(2**31) <= namespace < 2**31 and -(2**31) <= key < 2**31
+
+
+def test_a_pipeline_standing_aside_lets_a_warehouse_wide_holder_in_and_takes_the_key_back(
+    tmp_path: Path, postgres_warehouse
+) -> None:
+    warehouse = postgres_warehouse.connection
+
+    def same_pipeline_is_shut_out() -> None:
+        with pytest.raises(WarehouseLocked):
+            with locked(warehouse, tmp_path, FakeClock(), timeout=0, pipeline="shop_sync"):
+                pytest.fail("the same Pipeline entered twice")
+
+    with locked(warehouse, tmp_path, FakeClock(), pipeline="shop_sync") as step_aside:
+        with step_aside():
+            same_pipeline_is_shut_out()
+            with locked(warehouse, tmp_path, FakeClock(), timeout=2):
+                pass
+        same_pipeline_is_shut_out()
+        with pytest.raises(WarehouseLocked):
+            with locked(warehouse, tmp_path, FakeClock(), timeout=0):
+                pytest.fail("a Warehouse-wide holder entered while the run held its key")
+
+    assert postgres_warehouse.rows(ADVISORY_LOCKS) == [(0,)]
+
+
+def test_standing_aside_holds_only_the_pipeline_key(tmp_path: Path, postgres_warehouse) -> None:
+    namespace, key = pipeline_lock_key("shop_sync")
+
+    warehouse = postgres_warehouse.connection
+
+    with locked(warehouse, tmp_path, FakeClock(), pipeline="shop_sync") as aside:
+        with aside():
+            assert postgres_warehouse.rows(ADVISORY_LOCK_MODES) == [
+                (namespace, as_oid(key), 2, "ExclusiveLock"),
+            ]
+
+
+def test_taking_the_key_back_gives_up_after_the_runs_lock_timeout(
+    tmp_path: Path, postgres_warehouse
+) -> None:
+    warehouse = postgres_warehouse.connection
+    clock = FakeClock()
+    holder = ExitStack()
+
+    with pytest.raises(WarehouseLocked):
+        with locked(warehouse, tmp_path, clock, timeout=3 * POLL, pipeline="shop_sync") as aside:
+            with aside():
+                holder.enter_context(locked(warehouse, tmp_path, FakeClock(), timeout=2))
+            pytest.fail("the run went on without its shared key")
+    holder.close()
+
+    assert clock.sleeps == [POLL, POLL, POLL]
+    assert postgres_warehouse.rows(ADVISORY_LOCKS) == [(0,)]
+
+
+def test_a_duckdb_run_standing_aside_keeps_the_file_lock(tmp_path: Path) -> None:
+    warehouse = ResolvedDuckDb("stage.duckdb")
+
+    with locked(warehouse, tmp_path, FakeClock(), pipeline="shop_sync") as step_aside:
+        with step_aside():
+            with pytest.raises(WarehouseLocked):
+                with locked(warehouse, tmp_path, FakeClock(), timeout=0):
+                    pytest.fail("a second holder entered the DuckDB Warehouse")
+
+
+def test_a_warehouse_wide_holder_standing_aside_keeps_its_lock(
+    tmp_path: Path, postgres_warehouse
+) -> None:
+    warehouse = postgres_warehouse.connection
+
+    with locked(warehouse, tmp_path, FakeClock()) as step_aside:
+        with step_aside():
+            with pytest.raises(WarehouseLocked):
+                with locked(warehouse, tmp_path, FakeClock(), timeout=0, pipeline="shop_sync"):
+                    pytest.fail("a Pipeline entered while the Warehouse-wide lock was held")

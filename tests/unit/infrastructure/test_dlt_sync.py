@@ -49,6 +49,7 @@ from adops.domain.branch_environment import SchemaLayout
 from adops.domain.checks import CheckName, CheckStatus
 from adops.domain.document_shape import ChildLoadFacts
 from adops.domain.environment import DuckDbConnection
+from adops.domain.heavy_read import HeavyFacts
 from adops.domain.pii import PiiTreatment
 from adops.domain.pipeline import SyncStep
 from adops.domain.redaction import BUILTIN_RULES, Redaction, RedactionRule, RuleTimedOut, resolve
@@ -1071,6 +1072,69 @@ def test_preflight_against_an_unreachable_source_names_the_table(shop):
 
     assert raised.value.table == "orders"
     assert_no_secret(raised.value)
+
+
+def sql_heavy_facts(shop: Shop, table: dict[str, object], adapter: DltSync | None = None):
+    sync_step = step(table)
+    adapter = adapter or shop.adapter()
+    return adapter.heavy_facts(sync_step, sync_step.tables[0], shop.source, shop.warehouse)
+
+
+def test_a_full_refresh_table_is_only_sized_and_reads_no_saved_cursor(shop):
+    facts = sql_heavy_facts(shop, FULL_REFRESH_CUSTOMERS)
+
+    assert facts == HeavyFacts()
+    assert not shop.warehouse_path.exists()
+
+
+def test_a_first_incremental_run_has_no_saved_cursor(shop):
+    facts = sql_heavy_facts(shop, INCREMENTAL_ORDERS)
+
+    assert facts == HeavyFacts(cursor_indexed=False, saved_cursor=False)
+
+
+def test_a_sql_cursor_run_counts_from_the_saved_cursor_when_the_cursor_is_indexed(shop):
+    shop.sync(step(INCREMENTAL_ORDERS))
+    shop.execute(
+        "CREATE INDEX orders_updated_at ON orders (updated_at)",
+        "INSERT INTO orders VALUES (4, 4, 40), (5, 5, 50)",
+    )
+
+    facts = sql_heavy_facts(shop, INCREMENTAL_ORDERS)
+
+    assert facts == HeavyFacts(None, None, True, True, 3)
+
+
+def test_a_sql_backfill_measures_from_its_rewind_start(shop, monkeypatch):
+    shop.sync(step(INCREMENTAL_ORDERS))
+    measured: list[tuple] = []
+    monkeypatch.setattr(
+        dlt_sync, "measure_table", lambda *args: measured.append(args[2:]) or HeavyFacts()
+    )
+    start = datetime(2020, 1, 1, tzinfo=UTC)
+    adapter = DltSync(
+        shop.project,
+        "shop",
+        environment="dev",
+        source_kind="sqlite",
+        warehouse_kind="duckdb",
+        rewind=CursorRewind("orders", start),
+    )
+
+    sql_heavy_facts(shop, INCREMENTAL_ORDERS, adapter)
+
+    assert measured == [(3, start)]
+
+
+def test_an_unreachable_source_is_measured_as_unknown_never_a_failed_step(shop):
+    adapter = DltSync(shop.project, "shop", environment="dev", warehouse_kind="duckdb")
+    sync_step = step(FULL_REFRESH_CUSTOMERS)
+
+    facts = adapter.heavy_facts(
+        sync_step, sync_step.tables[0], unreachable_postgres(), shop.warehouse
+    )
+
+    assert facts == HeavyFacts()
 
 
 @pytest.mark.parametrize(

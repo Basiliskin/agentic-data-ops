@@ -17,6 +17,7 @@ from pydantic import (
 from adops.domain.checks import CHECKS_BY_MODE, CheckName, SkipChecks, SyncMode
 from adops.domain.document_shape import DOCUMENT_TYPES, PIN_TABLE_SEPARATOR, is_child_table
 from adops.domain.errors import RuleViolation
+from adops.domain.heavy_read import HeavyApproval
 from adops.domain.names import IDENTIFIER
 from adops.domain.pii import PiiSetting, mongodb_pii_problems, parse_pii_settings, pii_on_keys
 from adops.domain.reverse_sync import ReverseSyncStep
@@ -141,6 +142,8 @@ class SyncTable(BaseModel):
     # Excluded from model_dump so the Step Fingerprint ignores it: editing only a Stale Limit
     # must not rerun the Step on deploy.
     stale_after: str | None = Field(default=None, exclude=True)
+    # Excluded for the same reason: adding or renewing a Heavy Approval must not rerun the Step.
+    heavy: HeavyApproval | None = Field(default=None, exclude=True)
     # Left out of model_dump while unset, so Steps without them keep their Step Fingerprint.
     columns: dict[str, str] | None = Field(default=None, exclude_if=_unset)
     rename: dict[str, Annotated[str, Field(min_length=1)]] | None = Field(

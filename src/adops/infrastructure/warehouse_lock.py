@@ -2,7 +2,7 @@ import fcntl
 import hashlib
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import IO
 
@@ -32,6 +32,7 @@ DBT_LOCK_KEY = (0x6462_745F, 0)
 APPLICATION_NAME = "adops-warehouse-lock"
 
 type TryAcquire = Callable[[], bool]
+type StepAside = Callable[[], AbstractContextManager[None]]
 
 
 @contextmanager
@@ -45,11 +46,14 @@ def warehouse_lock(
     monotonic: Callable[[], float] = time.monotonic,
     *,
     pipeline: str | None = None,
-) -> Iterator[None]:
+) -> Iterator[StepAside]:
     """Hold the lock for the block, waiting up to `timeout` seconds for it.
 
     On Postgres a `pipeline` run excludes only runs of the same Pipeline and Warehouse-wide
     holders; with no `pipeline` the lock excludes every run. DuckDB has one lock per file.
+    Yields the step-aside: for its block a `pipeline` run on Postgres lets Warehouse-wide
+    holders in, keeping its Pipeline key, and takes the shared key back within `timeout`.
+    Every other lock stays held through it.
     """
 
     def wait_until(try_acquire: TryAcquire, limit: float) -> bool:
@@ -68,8 +72,8 @@ def warehouse_lock(
         lock = _warehouse_wide_lock(warehouse, environment, timeout)
     else:
         lock = _pipeline_lock(warehouse, pipeline_lock_key(pipeline), wait_for)
-    with lock:
-        yield
+    with lock as step_aside:
+        yield step_aside
 
 
 @contextmanager
@@ -143,43 +147,65 @@ def _pipeline_lock(
     warehouse: ResolvedConnection,
     key: tuple[int, int],
     wait_for: Callable[[TryAcquire], None],
-) -> Iterator[None]:
+) -> Iterator[StepAside]:
     connection = _connect(warehouse)
     acquired = False
+    shared = False
+
+    def take_shared() -> bool:
+        nonlocal shared
+        shared = _query_flag(
+            connection, "SELECT pg_try_advisory_lock_shared(%s)", ADVISORY_LOCK_KEY
+        )
+        return shared
+
+    def release_shared() -> None:
+        nonlocal shared
+        _query_flag(connection, "SELECT pg_advisory_unlock_shared(%s)", ADVISORY_LOCK_KEY)
+        shared = False
 
     def try_acquire() -> bool:
         nonlocal acquired
-        if not _query_flag(connection, "SELECT pg_try_advisory_lock_shared(%s)", ADVISORY_LOCK_KEY):
+        if not take_shared():
             return False
         acquired = _query_flag(connection, "SELECT pg_try_advisory_lock(%s, %s)", *key)
         if not acquired:
             # Not held while sleeping, so a queued Warehouse-wide holder is not kept waiting.
-            _query_flag(connection, "SELECT pg_advisory_unlock_shared(%s)", ADVISORY_LOCK_KEY)
+            release_shared()
         return acquired
+
+    @contextmanager
+    def step_aside() -> Iterator[None]:
+        release_shared()
+        try:
+            yield
+        finally:
+            wait_for(take_shared)
 
     try:
         wait_for(try_acquire)
-        yield
+        yield step_aside
     finally:
         if acquired:
             # A broken connection already ended the session, and with it the locks.
             with suppress(psycopg.Error):
                 connection.execute("SELECT pg_advisory_unlock(%s, %s)", key)
-                connection.execute("SELECT pg_advisory_unlock_shared(%s)", (ADVISORY_LOCK_KEY,))
+                if shared:
+                    connection.execute("SELECT pg_advisory_unlock_shared(%s)", (ADVISORY_LOCK_KEY,))
         connection.close()
 
 
 @contextmanager
 def _warehouse_wide_lock(
     warehouse: ResolvedConnection, environment: str, timeout: float
-) -> Iterator[None]:
+) -> Iterator[StepAside]:
     # A blocking request joins Postgres's lock queue, and queued requests make new shared
     # requests from Pipeline runs fail, so turn-taking Pipeline runs cannot starve it.
     connection = _connect(warehouse)
     try:
         if not _blocking_advisory_lock(connection, timeout):
             raise WarehouseLocked(environment, timeout)
-        yield
+        yield nullcontext
     finally:
         # Closing the session releases the lock.
         connection.close()
@@ -240,7 +266,7 @@ def _file_lock(
     warehouse_file: Path,
     wait_for: Callable[[TryAcquire], None],
     settle: Callable[[TryAcquire], None],
-) -> Iterator[None]:
+) -> Iterator[StepAside]:
     # flock belongs to the open file, so a crashed holder's lock clears when its process exits.
     handle = _open_lock_file(_lock_file(warehouse_file))
     with handle:
@@ -250,7 +276,8 @@ def _file_lock(
             # DuckDB. A file still open after the grace belongs to a program outside adops, and
             # the run reports it.
             settle(lambda: _duckdb_file_free(warehouse_file))
-            yield
+            # The file lock shuts every other holder out, so a run cannot step aside from it.
+            yield nullcontext
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
 

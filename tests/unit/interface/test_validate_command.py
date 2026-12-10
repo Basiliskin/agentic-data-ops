@@ -954,3 +954,48 @@ def test_warnings_come_in_pipeline_step_table_column_order(project):
         pii_warning("b_sync", "people", "phone"),
         pii_warning("b_sync", "addresses", "home_address", step="more"),
     ]
+
+
+def test_a_bad_heavy_line_is_a_validate_problem_found_offline(project, no_network, monkeypatch):
+    monkeypatch.delenv("SHOP_PASSWORD", raising=False)
+    heavy = "        heavy: {reason: ' ', approved_at_size: lots, approver: dana}\n"
+    write_pipeline(project, "p", pipeline_yaml("p", table_yaml("orders", heavy)))
+
+    result = validate("--project", str(project))
+
+    assert result.exit_code == 1
+    assert result.output.splitlines() == [
+        "pipelines/p.yaml: steps[0].tables[0].heavy.approver: "
+        "not a heavy: setting; use reason and approved_at_size",
+        "pipelines/p.yaml: steps[0].tables[0].heavy.reason: "
+        "required: say why this table may be read whole",
+        "pipelines/p.yaml: steps[0].tables[0].heavy.approved_at_size: "
+        "must be a row count such as 2000000 or 2M rows, or a size such as 40 GB",
+    ]
+
+
+def test_a_good_heavy_line_validates_offline(project, no_network):
+    heavy = "        heavy: {reason: finance copy, approved_at_size: 2M rows}\n"
+    write_pipeline(project, "p", pipeline_yaml("p", table_yaml("orders", heavy)))
+
+    assert validate("--project", str(project)).exit_code == 0
+
+
+@pytest.mark.parametrize(
+    ("heavy_limit", "problem"),
+    [
+        (
+            "{rows: 2M, approver: dana}",
+            "heavy_limit.approver: not a heavy_limit setting; use rows and size",
+        ),
+        ("{size: lots}", "heavy_limit.size: must be a size such as 1 GB"),
+    ],
+)
+def test_a_bad_heavy_limit_is_reported_against_adops_yaml(project, heavy_limit, problem):
+    (project / "adops.yaml").write_text(SETTINGS + f"heavy_limit: {heavy_limit}\n")
+    write_pipeline(project, "p", pipeline_yaml("p", table_yaml("orders")))
+
+    result = validate("--project", str(project))
+
+    assert result.exit_code == 1
+    assert result.output.splitlines() == [f"adops.yaml: {problem}"]

@@ -1,4 +1,5 @@
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -10,6 +11,7 @@ from adops.domain.checks import CheckResult, LoadFacts, SourceFacts
 from adops.domain.deploy_rerun import DeployState
 from adops.domain.document_shape import ChildLoadFacts
 from adops.domain.freshness import AlertedState
+from adops.domain.heavy_read import HeavyFacts
 from adops.domain.pii import ColumnTreatment, SampledPiiCount
 from adops.domain.pipeline import SyncStep, SyncTable
 from adops.domain.reverse_sync import ReverseSyncStep
@@ -123,6 +125,27 @@ class CollectionKindRefused(Exception):
         self.reason = reason
 
 
+class HeavyReadBusy(Exception):
+    """Another heavy read kept the Heavy Read Slot for the whole wait; names no DSN or path."""
+
+
+class HeavyReadSlot(Protocol):
+    """The one heavy read a Server or Project allows at a time."""
+
+    def hold(
+        self,
+        wait: float,
+        on_wait: Callable[[], None],
+        step_aside: Callable[[], AbstractContextManager[None]],
+    ) -> AbstractContextManager[None]:
+        """Hold the slot for the block, trying once and then polling until `wait` runs out.
+
+        Calls `on_wait` once when it first finds the slot busy and sleeps only inside
+        `step_aside()`. Raises HeavyReadBusy when the wait runs out; a wait of 0 tries once.
+        """
+        ...
+
+
 @dataclass(frozen=True)
 class SyncResult:
     rows_loaded: Mapping[str, int]
@@ -135,6 +158,16 @@ class SyncResult:
 @runtime_checkable
 class Sync(Protocol):
     """Copies a Step's allowlisted tables from a Source into the Warehouse and measures them."""
+
+    def heavy_facts(
+        self,
+        step: SyncStep,
+        table: SyncTable,
+        source: ResolvedSource,
+        warehouse: ResolvedWarehouse,
+    ) -> HeavyFacts:
+        """Measure one table from Source statistics, reading no rows; None for what it can't."""
+        ...
 
     def preflight(
         self, step: SyncStep, source: ResolvedSource, warehouse: ResolvedWarehouse

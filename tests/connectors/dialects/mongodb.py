@@ -93,6 +93,22 @@ def insert_objectid_orders(connection: ResolvedMongo, *created: datetime) -> lis
     return ids
 
 
+def refresh_statistics(connection: ResolvedMongo, table: str) -> None:
+    """$collStats counts are kept current by the server."""
+
+
+def create_cursor_index(connection: ResolvedMongo, table: str, field: str) -> None:
+    with database(connection) as found:
+        found[table].create_index(field)
+
+
+def add_text_column(connection: ResolvedMongo, table: str, field: str) -> None:
+    with database(connection) as found:
+        found[table].update_many(
+            {}, [{"$set": {field: {"$concat": ["note ", {"$toString": "$_id"}]}}}]
+        )
+
+
 def delete_row(connection: ResolvedMongo, table: str, id_: int) -> None:
     with database(connection) as found:
         found[table].delete_one({"_id": id_})

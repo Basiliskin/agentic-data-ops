@@ -12,6 +12,7 @@ import pytest
 import yaml
 from dialects import mongodb, mssql, mysql
 
+from adops.application.environment_warehouse import SyncRewind
 from adops.application.ports import ResolvedDuckDb, ResolvedSource, RunResult
 from adops.application.run_lifecycle import run_and_record
 from adops.application.run_pipeline import InOrderOrchestrator, PlannedStep, run_pipeline
@@ -193,6 +194,7 @@ class ProjectOnDisk:
         *,
         salt: str | None = PII_SALT,
         pii_rules: dict[str, Any] | None = None,
+        heavy_limit: dict[str, Any] | None = None,
     ) -> None:
         warehouses = {
             name: {"warehouse": {"type": "duckdb", "path": f"{name}.duckdb"}, "sources": {}}
@@ -203,6 +205,8 @@ class ProjectOnDisk:
         settings: dict[str, Any] = {"pii_salt_env": PII_SALT_ENV, "environments": warehouses}
         if pii_rules is not None:
             settings["pii_rules"] = pii_rules
+        if heavy_limit is not None:
+            settings["heavy_limit"] = heavy_limit
         (self.directory / "adops.yaml").write_text(yaml.safe_dump(settings))
         pipelines = self.directory / "pipelines"
         pipelines.mkdir(exist_ok=True)
@@ -220,10 +224,12 @@ class ProjectOnDisk:
         branch: str | None = None,
         salt: str | None = PII_SALT,
         pii_rules: dict[str, Any] | None = None,
+        heavy_limit: dict[str, Any] | None = None,
+        rewind: SyncRewind | None = None,
     ) -> RunResult:
-        self.write(steps, salt=salt, pii_rules=pii_rules)
+        self.write(steps, salt=salt, pii_rules=pii_rules, heavy_limit=heavy_limit)
         context = run_context(self.directory, InOrderOrchestrator(), lock_timeout=30)
-        return run_and_record(context, PIPELINE, environment, branch)
+        return run_and_record(context, PIPELINE, environment, branch, rewind=rewind)
 
     def accept_in_dev(self, table: str) -> SchemaAcceptance:
         return accept_project_schema(self.directory, PIPELINE, table, "dev")

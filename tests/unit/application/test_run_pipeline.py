@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
@@ -35,6 +36,7 @@ from fakes import (
     FakeTelemetry,
     FakeTransform,
     FixedClock,
+    RecordingHeavyReadSlot,
     RecordingSync,
     StrictEnv,
     TickingClock,
@@ -45,7 +47,9 @@ from fakes import (
     tick,
 )
 
+from adops.application import heavy_reads as heavy_reads_module
 from adops.application import run_pipeline as run_pipeline_module
+from adops.application.heavy_reads import HeavySlotAccess
 from adops.application.ports import (
     LOADED,
     SUCCEEDED,
@@ -114,6 +118,7 @@ from adops.domain.branch_environment import STAGE, SchemaLayout, read_layout
 from adops.domain.checks import CheckName, CheckResult, CheckStatus, SourceFacts
 from adops.domain.document_shape import ChildLoadFacts
 from adops.domain.errors import PipelineValidationError
+from adops.domain.heavy_read import HeavyFacts, ReadKind, judge_heavy_read
 from adops.domain.loader import load_pipeline, load_project_settings
 from adops.domain.pii import EnvironmentKind, PiiTreatment
 from adops.domain.pipeline import Pipeline
@@ -5022,3 +5027,207 @@ def test_removing_a_redaction_reloads_the_table():
     assert result.succeeded
     assert sync.reloaded == [("customers", ("customers",))]
     assert store.treatments[CUSTOMERS_KEY] == {}
+
+
+# Heavy Reads: reloads are judged again before they read, and a backfill is judged everywhere
+
+BIG = HeavyFacts(rows=2_000_000, bytes=3_400_000_000, cursor_indexed=True)
+UNAPPROVED_START = "{table}: heavy read of 2,000,000 rows, 3.4 GB"
+
+
+def judging_into(monkeypatch, sync: RecordingSync) -> None:
+    def judged(facts, kind, approval, limit=None):
+        sync.events.append(("judge", kind))
+        return judge_heavy_read(facts, kind, approval, limit)
+
+    monkeypatch.setattr(heavy_reads_module, "judge_heavy_read", judged)
+
+
+def heavy_note_of(notes: Sequence[str], table: str) -> str:
+    [note] = [n for n in notes if n.startswith(UNAPPROVED_START.format(table=table))]
+    return note
+
+
+@pytest.mark.parametrize(
+    ("reload", "cause", "kind"),
+    [
+        (
+            lambda sync: run_pii_with(sync, DROP_EMAIL, baseline_store(), [EMAIL_DROPPED]),
+            "reloaded whole because a pii change was accepted",
+            ReadKind.RELOAD_PII_CLEANUP,
+        ),
+        (
+            lambda sync: run_pii_with(sync, HASH_EMAIL, text_store()),
+            "reloaded whole because a pii setting got stricter",
+            ReadKind.RELOAD_PII_TIGHTENING,
+        ),
+        (
+            lambda sync: run_redacting(sync, text_store()),
+            "reloaded whole because its redaction changed",
+            ReadKind.RELOAD_REDACTION_CHANGE,
+        ),
+    ],
+    ids=["pii-cleanup", "pii-tightening", "redaction-change"],
+)
+def test_a_reloaded_table_is_judged_as_a_reload_before_it_is_read_again(
+    monkeypatch, reload, cause, kind
+):
+    sync = text_sync(heavy={"customers": BIG})
+    judging_into(monkeypatch, sync)
+
+    result = reload(sync)
+
+    assert result.succeeded
+    assert sync.events[:7] == [
+        ("heavy_facts", "customers"),
+        ("judge", ReadKind.FULL_REFRESH),
+        ("preflight", "customers"),
+        ("drop_tables_for_reload", "customers"),
+        ("judge", kind),
+        ("preflight", "customers"),
+        ("sync", "customers"),
+    ]
+    assert heavy_note_of(result.steps[0].notes, "customers").endswith(f"to the table ({cause})")
+
+
+def test_a_collection_is_measured_before_its_documents_are_read(monkeypatch):
+    sync = mongo_sync(heavy={"orders": BIG})
+    judging_into(monkeypatch, sync)
+
+    outcome = mongo_step()(sync)
+
+    assert sync.events == [
+        ("heavy_facts", "orders"),
+        ("judge", ReadKind.FULL_REFRESH),
+        ("preflight", "orders"),
+        ("sync", "orders"),
+    ]
+    assert heavy_note_of(outcome.notes, "orders")
+
+
+def test_a_reloaded_collection_is_judged_again_before_its_second_read(monkeypatch):
+    store = snapshots(orders__items={**ITEM_KEYS, "qty": "bigint"})
+    sync = mongo_sync(heavy={"orders": BIG})
+    judging_into(monkeypatch, sync)
+    step = mongo_step(
+        store, [items_record("qty retyped (bigint -> text)")], HASHED_ITEMS_QTY, "stage"
+    )
+
+    outcome = step(sync)
+
+    assert sync.events == [
+        ("heavy_facts", "orders"),
+        ("judge", ReadKind.FULL_REFRESH),
+        ("preflight", "orders"),
+        ("drop_tables_for_reload", "orders"),
+        ("judge", ReadKind.RELOAD_PII_CLEANUP),
+        ("preflight", "orders"),
+        ("sync", "orders"),
+    ]
+    assert heavy_note_of(outcome.notes, "orders").endswith(
+        "(reloaded whole because a pii change was accepted)"
+    )
+
+
+@pytest.mark.parametrize(("environment", "settings"), [("dev", SETTINGS), (STAGE, PII_SETTINGS)])
+def test_a_backfill_is_judged_as_a_backfill_in_every_environment(environment, settings):
+    rewound = HeavyFacts(rows=2_000_000, bytes=1, cursor_indexed=True, saved_cursor=True)
+    sync = RecordingSync(heavy={"orders": rewound})
+
+    result = run_pipeline(
+        PIPELINE,
+        settings,
+        environment,
+        ENV,
+        sync,
+        baseline_store(),
+        FixedClock(),
+        backfill_table="orders",
+    )
+
+    assert result.succeeded
+    orders = next(step for step in result.steps if step.name == "orders")
+    assert orders.notes == (
+        "orders: heavy read of 2,000,000 rows, 1 bytes (limit 1,000,000 rows or 1.0 GB) has no "
+        "heavy: approval; add heavy: {reason: ..., approved_at_size: ...} to the table "
+        "(a backfill reads it again from the backfill start)",
+    )
+
+
+def holding(slot: RecordingHeavyReadSlot) -> HeavySlotAccess:
+    return HeavySlotAccess(slot, 7200, lambda line: None, nullcontext)
+
+
+def orders_events(sync: RecordingSync) -> list[tuple[str, str]]:
+    kept = ("orders", "order_items", "enter", "exit")
+    return [event for event in sync.events if event[1] in kept]
+
+
+def test_a_table_heavy_only_as_a_reload_takes_the_slot_before_it_is_read_again():
+    pipeline = add_pii(PIPELINE, "orders", "{note: drop}")
+    orders_types = {**TABLE_TYPES["orders"], "note": "text"}
+    store = baseline_store()
+    store.shapes[("shop", "shop", "orders")] = TableShape(orders_types)
+    few_changed = HeavyFacts(
+        rows=2_000_000, bytes=1, cursor_indexed=True, saved_cursor=True, cursor_match_rows=5
+    )
+    sync = RecordingSync(
+        source_facts={"orders": facts_with_types(orders_types)}, heavy={"orders": few_changed}
+    )
+    slot = RecordingHeavyReadSlot(events=sync.events)
+
+    result = run_pii_with(
+        sync, pipeline, store, [record("r1", "orders", "note dropped")], heavy_slot=holding(slot)
+    )
+
+    assert result.succeeded
+    assert orders_events(sync) == [
+        ("heavy_facts", "orders"),
+        ("heavy_facts", "order_items"),
+        ("preflight", "orders"),
+        ("drop_tables_for_reload", "orders"),
+        ("slot", "enter"),
+        ("preflight", "orders"),
+        ("sync", "orders"),
+        ("slot", "exit"),
+    ]
+
+
+def test_a_step_holding_the_slot_from_the_start_does_not_take_it_again_for_a_reload():
+    sync = text_sync(heavy={"customers": BIG})
+    slot = RecordingHeavyReadSlot(events=sync.events)
+
+    result = run_pii_with(sync, HASH_EMAIL, text_store(), heavy_slot=holding(slot))
+
+    assert result.succeeded
+    assert slot.count("enter") == slot.count("exit") == 1
+    assert sync.events[:7] == [
+        ("heavy_facts", "customers"),
+        ("slot", "enter"),
+        ("preflight", "customers"),
+        ("drop_tables_for_reload", "customers"),
+        ("preflight", "customers"),
+        ("sync", "customers"),
+        ("slot", "exit"),
+    ]
+
+
+def test_a_reloaded_collection_takes_the_slot_before_its_second_read():
+    store = snapshots(orders__items={**ITEM_KEYS, "qty": "bigint"})
+    slot = RecordingHeavyReadSlot()
+    sync = mongo_sync(heavy={"orders": BIG})
+    slot.events = sync.events
+    retyped = [items_record("qty retyped (bigint -> text)")]
+    step = replace(mongo_step(store, retyped, HASHED_ITEMS_QTY, "stage"), heavy_slot=holding(slot))
+
+    step(sync)
+
+    assert sync.events == [
+        ("heavy_facts", "orders"),
+        ("slot", "enter"),
+        ("preflight", "orders"),
+        ("drop_tables_for_reload", "orders"),
+        ("preflight", "orders"),
+        ("sync", "orders"),
+        ("slot", "exit"),
+    ]

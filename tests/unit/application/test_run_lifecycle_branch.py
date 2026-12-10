@@ -15,6 +15,7 @@ from fakes import (
     FakeProjectFiles,
     FakeTelemetry,
     FixedClock,
+    RecordingHeavyReadSlot,
 )
 from run_lifecycle_fakes import EnvironScopes, FakeProjectSource, NoticeRecorder, run_context
 
@@ -32,6 +33,7 @@ from adops.application.run_pipeline import (
 )
 from adops.application.secrets import MissingSecretError
 from adops.domain.errors import PipelineValidationError
+from adops.domain.heavy_read import HeavyFacts
 from adops.domain.loader import load_pipeline, load_project_settings
 from adops.domain.pii import PiiTreatment
 from adops.domain.redaction import BUILTIN_RULES, merge_rules
@@ -560,3 +562,22 @@ def test_a_branch_editing_a_used_rule_re_syncs_from_the_step_using_it(locks):
     assert result.succeeded
     assert warehouse.first_changed == [0, 0]
     assert StepStatus.DEFERRED not in {status for _, status in statuses(result)}
+
+
+def test_a_branch_run_hands_the_slot_its_opened_warehouses_step_aside(locks):
+    warehouse = branch_warehouse(locks)
+    warehouse.sync.heavy = {"customers": HeavyFacts(rows=2_000_000, bytes=1)}
+    slot = RecordingHeavyReadSlot(busy_polls=1, events=locks.events)
+    context = run_context(warehouse, source=branch_source(locks), heavy_slot=slot)
+
+    assert run_on_branch(context, "shop", "feat").succeeded
+
+    held = locks.events.index(("slot", "enter"))
+    assert locks.events[held - 3 : held + 2] == [
+        ("step aside",),
+        ("slot", "poll"),
+        ("step back",),
+        ("slot", "enter"),
+        ("slot", "exit"),
+    ]
+    assert slot.count("enter") == 1

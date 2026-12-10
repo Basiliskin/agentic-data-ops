@@ -8,7 +8,7 @@ from typing import Any, Literal, Protocol
 
 from bson import Decimal128, Int64, ObjectId
 from pymongo import MongoClient
-from pymongo.errors import ConnectionFailure
+from pymongo.errors import ConnectionFailure, OperationFailure
 
 from adops.application.ports import ResolvedMongo, SourceUnreachable
 from adops.domain.document_shape import (
@@ -30,6 +30,10 @@ SERVER_SELECTION_TIMEOUT_MS = 10_000
 _INT32_MIN, _INT32_MAX = -(2**31), 2**31 - 1
 
 type CursorKind = Literal["datetime", "objectid", "number", "other"]
+type Size = tuple[int | None, int | None]
+
+# A view has no statistics of its own; counting one runs its whole pipeline.
+_UNMEASURED_KINDS = (None, CollectionKind.VIEW, CollectionKind.CAPPED)
 
 
 class MongoClientLike(Protocol):
@@ -113,6 +117,41 @@ class MongoCollection:
         with self._reachable():
             return int(self._database[self._table].count_documents(query))
 
+    def size(self) -> Size:
+        """(documents, bytes) from the server's statistics; None for what it keeps none of."""
+        try:
+            kind = self.kind()
+        except OperationFailure:
+            return None, None
+        if kind in _UNMEASURED_KINDS:
+            return None, None
+        try:
+            return self._collection_stats()
+        except (OperationFailure, KeyError):
+            pass
+        try:
+            with self._reachable():
+                return int(self._database[self._table].estimated_document_count()), None
+        except OperationFailure:
+            return None, None
+
+    def cursor_indexed(self, field: str) -> bool | None:
+        """Whether an index leads with `field`, the only kind a cursor query can use."""
+        try:
+            with self._reachable():
+                indexes = self._database[self._table].index_information()
+        except OperationFailure:
+            return None
+        return any(index["key"][0][0] == field for index in indexes.values())
+
+    def cursor_match_count(self, after: CursorBound) -> int | None:
+        """Documents a read from `after` reads, counted with the same query that read sends."""
+        try:
+            with self._reachable():
+                return int(self._database[self._table].count_documents(self._query(after)))
+        except OperationFailure:
+            return None
+
     def cursor_kind(self, field: str) -> CursorKind | None:
         """The kind of value one document holds in `field`; None when no document holds one."""
         with self._reachable():
@@ -122,6 +161,13 @@ class MongoCollection:
     def _query(self, after: CursorBound) -> dict[str, Any]:
         held = self._held_value(after.field)
         return {after.field: {"$gte": restored_cursor(after.value, held)}}
+
+    def _collection_stats(self) -> Size:
+        with self._reachable():
+            found = self._database[self._table].aggregate([{"$collStats": {"storageStats": {}}}])
+            # A sharded collection reports once per shard.
+            shards = [stats["storageStats"] for stats in found]
+        return sum(shard["count"] for shard in shards), sum(shard["size"] for shard in shards)
 
     def _held_value(self, field: str) -> Any:
         sample = self._database[self._table].find_one({field: {"$exists": True, "$ne": None}})

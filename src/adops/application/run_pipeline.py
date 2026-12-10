@@ -1,5 +1,6 @@
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
@@ -12,9 +13,16 @@ from adops.application.document_step import (
     load_document_tables,
     records_for,
 )
+from adops.application.heavy_reads import (
+    HeavyReads,
+    HeavySlotAccess,
+    HeavySlotHold,
+    measure,
+    reload_causes,
+    slot_busy_message,
+)
 from adops.application.pii_cleanup import (
     RELOADED_NOTE,
-    in_step_order,
     snapshot_treatments,
     tables_to_reload,
     tables_to_reload_for_redaction,
@@ -26,6 +34,7 @@ from adops.application.ports import (
     Clock,
     CollectionKindRefused,
     DeployStateStore,
+    HeavyReadBusy,
     LoadBaselineReader,
     LoadHistory,
     LoadRecord,
@@ -91,6 +100,7 @@ from adops.domain.checks import (
 )
 from adops.domain.environment import Environment
 from adops.domain.errors import PipelineValidationError
+from adops.domain.heavy_read import HeavyLimit, ReadKind
 from adops.domain.loader import (
     ensure_sources_defined,
     ensure_targets_defined,
@@ -201,6 +211,14 @@ class DocumentShapeError(StepError):
 class WarehouseUnreachableError(StepError):
     def __init__(self, pipeline: str, step: str) -> None:
         super().__init__(f"Pipeline {pipeline}, Step {step}: Warehouse is unreachable")
+
+
+class HeavyReadSlotUnavailable(StepError):
+    """Another heavy read held the Heavy Read Slot for the whole wait; never retried."""
+
+    def __init__(self, step: str, tables: Sequence[str], wait: float) -> None:
+        self.tables = tuple(tables)
+        super().__init__(slot_busy_message(step, tables, wait))
 
 
 # The Server retries only an unreachable Source or Warehouse (ADR-0014). An unreachable Reverse
@@ -383,6 +401,10 @@ class PlannedStep:
     backfill_table: str | None = None
     is_branch: bool = False
     pii_rules: Mapping[str, RedactionRule] = field(default_factory=lambda: BUILTIN_RULES)
+    heavy_limit: HeavyLimit | None = None
+    # Unlike backfill_table, set in every Environment: a dev backfill is still a heavy read.
+    heavy_backfill_table: str | None = None
+    heavy_slot: HeavySlotAccess | None = None
 
     @property
     def name(self) -> str:
@@ -393,17 +415,41 @@ class PlannedStep:
         return environment_kind(self.environment, self.is_branch)
 
     def __call__(self, sync: Sync) -> StepOutcome:
-        source_facts = self._guard(lambda: sync.preflight(self.step, self.source, self.warehouse))
-        unmarked = unmarked_source_pii(self.step.tables, source_facts)
-        pii_notes = (LIKELY_PII_NOTE.format(columns=", ".join(unmarked)),) if unmarked else ()
-        try:
-            outcome = self._sync(sync, source_facts)
-        except CheckFailedError as error:
-            error.notes = (*pii_notes, *error.notes)
-            raise
-        return replace(outcome, notes=(*pii_notes, *outcome.notes))
+        heavy = HeavyReads(
+            self.step,
+            measure(sync, self.step, self.source, self.warehouse),
+            self.heavy_limit,
+            self.heavy_backfill_table,
+        )
+        with ExitStack() as stack:
+            slot = HeavySlotHold(self.heavy_slot, self.name, stack)
+            self._take_heavy_slot(slot, heavy)
+            source_facts = self._guard(
+                lambda: sync.preflight(self.step, self.source, self.warehouse)
+            )
+            unmarked = unmarked_source_pii(self.step.tables, source_facts)
+            pii_notes = (LIKELY_PII_NOTE.format(columns=", ".join(unmarked)),) if unmarked else ()
+            try:
+                outcome = self._sync(sync, source_facts, heavy, slot)
+            except CheckFailedError as error:
+                error.notes = (*heavy.notes, *pii_notes, *error.notes)
+                raise
+        return replace(outcome, notes=(*heavy.notes, *pii_notes, *outcome.notes))
 
-    def _sync(self, sync: Sync, source_facts: Mapping[str, SourceFacts]) -> StepOutcome:
+    def _take_heavy_slot(self, slot: HeavySlotHold, heavy: HeavyReads) -> None:
+        try:
+            slot.take_if_needed(heavy)
+        except HeavyReadBusy as error:
+            wait = 0.0 if self.heavy_slot is None else self.heavy_slot.wait
+            raise HeavyReadSlotUnavailable(self.name, heavy.slot_tables, wait) from error
+
+    def _sync(
+        self,
+        sync: Sync,
+        source_facts: Mapping[str, SourceFacts],
+        heavy: HeavyReads,
+        slot: HeavySlotHold,
+    ) -> StepOutcome:
         checks: list[CheckResult] = []
         for table in self.step.tables:
             checks += evaluate_preflight_checks(table, source_facts.get(table.name, NOT_IN_SOURCE))
@@ -429,7 +475,9 @@ class PlannedStep:
             accepted = self._accept_breaking(verdict.changes)
             snapshots = [name for document in documents.tables for name in document.previous]
         reloaded, reload_notes = self._reload_for_pii(sync, accepted, snapshots)
+        heavy.rejudge_reloads(reloaded)
         if reloaded:
+            self._take_heavy_slot(slot, heavy)
             # A Mongo read starts at the saved cursor, which the reload has just cleared.
             source_facts = self._guard(
                 lambda: sync.preflight(self.step, self.source, self.warehouse)
@@ -472,7 +520,7 @@ class PlannedStep:
 
     def _reload_for_pii(
         self, sync: Sync, accepted: Mapping[str, AcceptedChanges], snapshots: Collection[str]
-    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    ) -> tuple[Mapping[str, ReadKind], tuple[str, ...]]:
         found = {table: changes.changes for table, changes in accepted.items()}
         recorded = {
             table: self._guard(
@@ -484,18 +532,19 @@ class PlannedStep:
             for table in snapshots
         }
         kind = self.environment_kind
-        tables = in_step_order(
+        causes = reload_causes(
             self.step,
             tables_to_reload(self.step, found, kind),
             tables_to_reload_for_tightening(self.step, recorded, found, kind),
             tables_to_reload_for_redaction(self.step, recorded, kind, self.pii_rules),
         )
-        if not tables:
-            return (), ()
+        if not causes:
+            return {}, ()
+        tables = tuple(causes)
         aborted = self._guard(
             lambda: sync.drop_tables_for_reload(self.step, tables, self.warehouse)
         )
-        return tables, (*(RELOADED_NOTE.format(table=table) for table in tables), *aborted)
+        return causes, (*(RELOADED_NOTE.format(table=table) for table in tables), *aborted)
 
     def _volume_checks(
         self, rows_loaded: Mapping[str, int], reloaded: Collection[str]
@@ -881,6 +930,7 @@ def run_pipeline(
     segment: Segment = Segment.WHOLE,
     load_baseline: LoadBaselineReader | None = None,
     backfill_table: str | None = None,
+    heavy_slot: HeavySlotAccess | None = None,
 ) -> RunResult:
     """Run a Pipeline; a Branch run uses stage's settings under the Branch Environment's name.
 
@@ -894,6 +944,7 @@ def run_pipeline(
     starts no earlier than that Transform, reporting the Steps it skips as passed earlier.
     A stage or prod run given a `load_baseline` judges each loaded table's row count against
     its past loads, except `backfill_table`, whose Load Record is marked as a backfill.
+    A Sync Step with a table that needs it holds `heavy_slot` once, before its first read.
     """
     if branch is not None and deploy is not None:
         raise ValueError("a run is either a Branch run or a deploy run, not both")
@@ -949,6 +1000,8 @@ def run_pipeline(
         backfill_table,
         is_branch=branch is not None,
         pii_rules=rules,
+        heavy_limit=settings.heavy_limit,
+        heavy_slot=heavy_slot,
     )
     if fingerprinting is not None and saves_stage_fingerprint(environment_name):
         plan = _saving_fingerprints(plan, pipeline, fingerprinting, rules)
@@ -1223,6 +1276,8 @@ def _build_plan(
     *,
     is_branch: bool = False,
     pii_rules: Mapping[str, RedactionRule] = BUILTIN_RULES,
+    heavy_limit: HeavyLimit | None = None,
+    heavy_slot: HeavySlotAccess | None = None,
 ) -> RunPlan:
     running = pipeline.steps[first : _segment_end(pipeline, segment)]
     sources = [environment.sources[step.source] for step in running if isinstance(step, SyncStep)]
@@ -1260,6 +1315,9 @@ def _build_plan(
                     backfill,
                     is_branch,
                     pii_rules,
+                    heavy_limit,
+                    backfill_table,
+                    heavy_slot,
                 )
             )
         elif isinstance(step, TransformStep):

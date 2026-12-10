@@ -33,6 +33,7 @@ from typer.testing import CliRunner
 from adops.application import run_lifecycle
 from adops.application.alerts import Alert, DiskAlert
 from adops.application.environment_warehouse import Opener
+from adops.application.heavy_reads import HEAVY_SLOT_WAIT
 from adops.application.ports import (
     LOADED,
     LoadRecord,
@@ -716,6 +717,7 @@ class ReleaseServer:
         self.reads: list[dict[str, object]] = []
         self.resumes: list[str | None] = []
         self.backfill_tables: list[str | None] = []
+        self.heavy_slots: list[object] = []
         self.baselines_are_history: list[bool] = []
         self.switch_to: str | None = None
         self.failed_step = "sync_shop"
@@ -733,7 +735,9 @@ class ReleaseServer:
         segment,
         load_baseline,
         backfill_table,
+        heavy_slot,
     ) -> RunResult:
+        self.heavy_slots.append(heavy_slot)
         self.resumes.append(resume_from)
         self.backfill_tables.append(backfill_table)
         self.baselines_are_history.append(load_baseline is load_history)
@@ -824,6 +828,14 @@ def test_a_scheduled_stage_run_judges_volumes_and_marks_no_backfill(release_serv
 
     assert release_server.baselines_are_history == [True]
     assert release_server.backfill_tables == [None]
+
+
+def test_a_scheduled_run_waits_two_hours_for_the_heavy_read_slot(release_server):
+    with instance_for_test() as instance:
+        run_through_dagster_loader(instance)
+
+    [access] = release_server.heavy_slots
+    assert access.wait == HEAVY_SLOT_WAIT == 2 * 60 * 60
 
 
 def test_a_retry_that_starts_at_a_later_step_still_reads_the_release_named_at_start(
