@@ -382,3 +382,4 @@
 - 2026-12-10 | horizon 43 | heavy_facts reads the saved cursor via a scratch dlt pipelines_dir: sync_destination on the Step's own folder before preflight wipes an unfinished load and loses its 'Dropped an unfinished load' note
 - 2026-12-10 | horizon 43 | known gap: SQL preflight still runs an exact COUNT(*) per table (_source_row_count, for the source_rows Check), a full scan on a big table; heavy_facts reads only statistics. Left for the batched-load round
 - 2026-12-10 | horizon 43 | Adding RunWarehouse.step_aside breaks the fake/real/port parity test until RunHandle gets it; heavy-read-slot-adapter must drop RUN_NAMES_NOT_YET_REAL in test_fake_environment_warehouse.py
+- 2026-12-10 | horizon 43 | Unindexed cursor run note blamed Source statistics; now says rows are not counted without a cursor index. SQL Server varchar(max) hash is a retype needing a record, not a pii tightening

@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.json",
   "roadmapTask": "Heavy reads for every Source (ADR-0018), this round: size-bound heavy: approval, Source-statistics size check at Sync start, one heavy read per Server, unplanned big Incremental warning, cursor-index warning — warn-only",
   "createdAt": "2026-12-10T06:33:28Z",
-  "updatedAt": "2026-12-10T10:19:02Z",
+  "updatedAt": "2026-12-10T10:53:45Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -421,9 +421,18 @@
     },
     {
       "phaseId": "heavy-reads-connector-proof",
-      "status": "not-started",
-      "attempts": 0,
-      "compensationInvoked": false
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-10T10:38:23Z",
+      "baseRef": "8618c4a0e3e67fa90648254fb9b5208bf1bf49c4",
+      "baseDirty": true,
+      "notes": "Already dirty at start (h43 phases 1-5, uncommitted): docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md src/adops/application/environment_warehouse.py src/adops/application/ports.py src/adops/application/run_lifecycle.py src/adops/application/run_pipeline.py src/adops/domain/environment.py src/adops/domain/pipeline.py src/adops/infrastructure/dlt_sync.py src/adops/infrastructure/environment_warehouse.py src/adops/infrastructure/mongo_cursor.py src/adops/infrastructure/mongo_feed.py src/adops/infrastructure/mongo_source.py src/adops/infrastructure/warehouse_lock.py src/adops/interface/mcp_server.py src/adops/interface/run_command.py src/adops/templates/demo/seed/01_shop.sql tests/e2e/test_demo_sync.py tests/unit/application/fakes.py tests/unit/application/run_lifecycle_fakes.py tests/unit/application/test_run_lifecycle_branch.py tests/unit/application/test_run_pipeline.py tests/unit/domain/test_deploy_rerun.py tests/unit/domain/test_pipeline.py tests/unit/infrastructure/mongo_fakes.py tests/unit/infrastructure/test_dagster_orchestrator.py tests/unit/infrastructure/test_dlt_sync.py tests/unit/infrastructure/test_dlt_sync_mongo_incremental.py tests/unit/infrastructure/test_environment_warehouse.py tests/unit/infrastructure/test_mongo_source.py tests/unit/infrastructure/test_warehouse_lock.py tests/unit/interface/test_mcp_server.py tests/unit/interface/test_run_command.py tests/unit/interface/test_server.py tests/unit/interface/test_validate_command.py docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.status.last_good.json docs/roadmaps/agentic-dataops/next-horizon-brief.md src/adops/application/heavy_reads.py src/adops/domain/heavy_read.py src/adops/infrastructure/heavy_read_slot.py src/adops/infrastructure/source_statistics.py tests/unit/application/test_heavy_reads.py tests/unit/domain/test_heavy_read.py tests/unit/infrastructure/test_heavy_read_slot.py tests/unit/infrastructure/test_source_statistics.py  | Changed by this phase: tests/connectors/test_heavy_reads.py (new), tests/connectors/conftest.py (ProjectOnDisk heavy_limit + rewind), tests/connectors/dialects/{sql,mysql,mssql,mongodb}.py (refresh_statistics, create_cursor_index, add_text_column), docs/adr/0018 (rewritten to shipped behaviour + deferred list), GLOSSARY.md (Heavy reads section, 8 terms), src/adops/domain/heavy_read.py + tests/unit/domain/test_heavy_read.py (bug fix exposed by the connector case: unindexed cursor run note no longer blames Source statistics). No drop_cursor_index helper: fresh DB per test makes it unused. pii-reload case: tightening on mysql+mongodb; SQL Server varchar(max) hashing is a retype, so mssql proves the accepted-change reload instead. Committed a45a90b on branch h43-heavy-reads-approval (all h43 phases), draft PR #8. Local: unit 5007 passed 100% cov; connectors 91 passed (mysql/mssql/mongodb, 158s) + 29 MariaDB 11.4.",
+      "unplannedFiles": [
+        "tests/connectors/conftest.py",
+        "src/adops/domain/heavy_read.py",
+        "tests/unit/domain/test_heavy_read.py"
+      ]
     }
   ]
 }
