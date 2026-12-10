@@ -1,4 +1,4 @@
-"""The saved cursor of an Incremental MongoDB table, kept by dlt in the pipeline state."""
+"""Saved Incremental cursors, kept by dlt in the pipeline state, and MongoDB cursor bounds."""
 
 from datetime import datetime
 from typing import Any
@@ -20,7 +20,8 @@ def cursor_path(table: SyncTable) -> str:
 def saved_cursor(pipeline: dlt.Pipeline, table: SyncTable) -> Any:
     """The cursor saved by the table's last load, or None before its first Incremental load.
 
-    The Warehouse copy of the state is restored first, so a lost .adops/ folder loses nothing.
+    dlt keeps it the same way for a SQL table and a MongoDB collection. The Warehouse copy of
+    the state is restored first, so a lost .adops/ folder loses nothing.
     """
     pipeline.sync_destination()
     for source in pipeline.state.get("sources", {}).values():

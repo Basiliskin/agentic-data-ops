@@ -351,6 +351,40 @@ _Avoid_: forced rebuild, keep re-sync
 Dropping a loaded table, its Child tables, dlt stored schema and saved cursor, then loading it again from the Source, so no old row keeps a raw value. It happens when a Breaking Change that a PII Setting caused is accepted, and, with no record, when a column's treatment tightens (raw to hashed, or to dropped) on an unchanged type. Loosening never reloads. Rows only the Warehouse still held are lost.
 _Avoid_: re-hash, scrub, backfill (a backfill rewinds one cursor and keeps the table)
 
+### Heavy reads
+
+**Heavy Read**:
+A Sync table read bigger than the Heavy Limit (ADR-0018): a Full Refresh, an Incremental first run, or a reload that reads the whole table (after a stricter `pii` setting, a changed Redaction Rule, an accepted `pii` change, a Warehouse switch, or a backfill window over the limit). Its size is measured from the Source's own statistics at Sync start, before any row is read.
+_Avoid_: big table, large sync, full scan
+
+**Heavy Limit**:
+The size above which a read is a Heavy Read: `heavy_limit: {rows: …, size: …}` in `adops.yaml`, by default more than 1,000,000 rows or documents or more than 1 GB. Changing it never makes a deploy rerun a Sync.
+_Avoid_: threshold, quota
+
+**Heavy Approval**:
+A table's `heavy: {reason: …, approved_at_size: …}` line in its Pipeline, committed through a PR, saying why the table may be read whole and at what size (`2M rows` or `40 GB`). `adops validate` checks only its form. It is not part of the Step Fingerprint.
+_Avoid_: heavy flag, override
+
+**Stale Approval**:
+A Heavy Approval whose table has grown to more than 3x its `approved_at_size`. It gives a warning asking for the line to be renewed.
+_Avoid_: expired approval
+
+**Heavy Verdict**:
+What adops decides about one table's read before reading it: light, approved, unapproved, stale, size unknown, or an Unplanned Big Incremental Run. In this release every outcome other than light and approved is a Step note only; the Step, the run and the exit code are unchanged.
+_Avoid_: heavy check (it is not a Check and never fails)
+
+**Unplanned Big Incremental Run**:
+An Incremental run whose cursor filter matches more rows than the Heavy Limit, counted only when the cursor leads an index on the Source. It needs no approval, holds the Heavy Read Slot and gives a note naming the changed-row count.
+_Avoid_: big delta, catch-up run
+
+**Heavy Read Slot**:
+The lock that lets one Heavy Read run per Server at a time, taken once per Sync Step before its first heavy table. It lives in the Dagster metadata Postgres when its settings are present, else in a file lock in the Project's `.adops` folder. CLI and Server runs wait up to 2 hours; the Assistant's runs try once and get a busy reply.
+_Avoid_: heavy lock, heavy queue
+
+**Cursor Index Warning**:
+The note an Incremental table gets when its cursor column or field leads no index on the Source, so every run scans the whole table to find changed rows. Such a table's changed rows are never counted.
+_Avoid_: missing index check
+
 ### Repo tooling
 
 **Identifier Guard**:

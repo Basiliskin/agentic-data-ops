@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, ClassVar
 
 import dlt
@@ -35,6 +36,7 @@ from adops.application.run_pipeline import SyncFailedError
 from adops.domain.branch_environment import SchemaLayout
 from adops.domain.checks import LoadFacts, SourceFacts, SyncMode
 from adops.domain.document_shape import ChildLoadFacts
+from adops.domain.heavy_read import HeavyFacts
 from adops.domain.pii import is_unmarked_column
 from adops.domain.pipeline import (
     AcceptedValuesCheck,
@@ -46,7 +48,7 @@ from adops.domain.pipeline import (
 )
 from adops.domain.redaction import RuleTimedOut
 from adops.domain.schema_snapshot import DLT_COLUMN_PREFIX, normalize_column_type
-from adops.infrastructure.mongo_cursor import cursor_bound, cursor_path, rewind_start
+from adops.infrastructure.mongo_cursor import cursor_bound, cursor_path, rewind_start, saved_cursor
 from adops.infrastructure.mongo_feed import FedTable, MongoFeed, pii_key
 from adops.infrastructure.mongo_source import CursorBound
 from adops.infrastructure.pii_reset import reset_table
@@ -58,6 +60,7 @@ from adops.infrastructure.pii_rows import (
     text_hints,
 )
 from adops.infrastructure.pii_sample import PiiSampleCounter
+from adops.infrastructure.source_statistics import measure_table
 
 NAMING = NamingConvention()
 SOURCE_CONNECT_TIMEOUT_SECONDS = 10
@@ -244,6 +247,41 @@ class DltSync:
         self._warehouse_kind = warehouse_kind
         self._settled: dict[str, tuple[str, ...]] = {}
 
+    def heavy_facts(
+        self,
+        step: SyncStep,
+        table: SyncTable,
+        source: ResolvedSource,
+        warehouse: ResolvedWarehouse,
+    ) -> HeavyFacts:
+        saved = self._saved_cursor(step, table, warehouse)
+        rewind = self._rewind_for(table)
+        start = None if rewind is None else rewind.start
+        if isinstance(source, ResolvedMongo):
+            return self._documents.heavy_facts(table, source, saved, start)
+        engine = source_engine(self._source_kind or source.kind, source)
+        try:
+            return measure_table(engine, table, saved, start)
+        finally:
+            engine.dispose()
+
+    def _saved_cursor(self, step: SyncStep, table: SyncTable, warehouse: ResolvedWarehouse) -> Any:
+        """Read from the Warehouse copy of the state through a scratch pipeline folder.
+
+        The Step's own folder is left alone: syncing it here could drop an unfinished load
+        before the Sync settles it.
+        """
+        if table.mode is not SyncMode.INCREMENTAL or not self._warehouse_exists(warehouse):
+            return None
+        with TemporaryDirectory() as scratch:
+            return saved_cursor(self._warehouse_pipeline(step, warehouse, Path(scratch)), table)
+
+    def _warehouse_exists(self, warehouse: ResolvedWarehouse) -> bool:
+        """A DuckDB file not created yet holds no cursor, and opening it would create it."""
+        if isinstance(warehouse, ResolvedDuckDb):
+            return duckdb_file(self._project_dir, warehouse.path).exists()
+        return True
+
     def preflight(
         self, step: SyncStep, source: ResolvedSource, warehouse: ResolvedWarehouse
     ) -> Mapping[str, SourceFacts]:
@@ -420,10 +458,12 @@ class DltSync:
     def _where(self, step: SyncStep, table: SyncTable) -> str:
         return f"Pipeline {self._pipeline}, Step {step.name}, table {table.name}"
 
-    def _warehouse_pipeline(self, step: SyncStep, warehouse: ResolvedWarehouse) -> dlt.Pipeline:
+    def _warehouse_pipeline(
+        self, step: SyncStep, warehouse: ResolvedWarehouse, pipelines_dir: Path | None = None
+    ) -> dlt.Pipeline:
         pipeline = dlt.pipeline(
             pipeline_name=f"adops_{self._pipeline}_{step.name}",
-            pipelines_dir=str(self._pipelines_dir),
+            pipelines_dir=str(pipelines_dir or self._pipelines_dir),
             destination=warehouse_destination(
                 self._warehouse_kind,
                 warehouse,

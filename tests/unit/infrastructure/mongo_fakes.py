@@ -49,6 +49,12 @@ class FakeCollection:
         self.count_error: Exception | None = None
         self.find_one_error: Exception | None = None
         self.filters: list[tuple[str, Mapping[str, Any] | None]] = []
+        self.storage_stats: list[Mapping[str, Any]] | None = None
+        self.stats_error: Exception | None = None
+        self.estimate_error: Exception | None = None
+        self.indexes: dict[str, Mapping[str, Any]] = {"_id_": {"key": [("_id", 1)]}}
+        self.index_error: Exception | None = None
+        self.commands: list[Any] = []
 
     def find(self, filter: Mapping[str, Any] | None = None) -> Iterator[Mapping[str, Any]]:
         self.find_calls += 1
@@ -70,6 +76,27 @@ class FakeCollection:
         if self.count_error is not None:
             raise self.count_error
         return len(self._matching(filter))
+
+    def aggregate(self, pipeline: list[Mapping[str, Any]]) -> Iterator[Mapping[str, Any]]:
+        self.commands.append(("aggregate", pipeline))
+        if self.stats_error is not None:
+            raise self.stats_error
+        stats = self.storage_stats
+        if stats is None:
+            stats = [{"count": len(self.documents), "size": 100 * len(self.documents)}]
+        return iter([{"storageStats": shard} for shard in stats])
+
+    def estimated_document_count(self) -> int:
+        self.commands.append("estimated_document_count")
+        if self.estimate_error is not None:
+            raise self.estimate_error
+        return len(self.documents)
+
+    def index_information(self) -> dict[str, Mapping[str, Any]]:
+        self.commands.append("index_information")
+        if self.index_error is not None:
+            raise self.index_error
+        return self.indexes
 
     def _matching(self, query: Mapping[str, Any]) -> list[Mapping[str, Any]]:
         return [document for document in self.documents if matches(document, query)]

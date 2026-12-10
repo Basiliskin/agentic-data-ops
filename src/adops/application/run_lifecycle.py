@@ -9,10 +9,12 @@ from adops.application.environment_warehouse import (
     RunWarehouse,
     SyncRewind,
 )
+from adops.application.heavy_reads import HEAVY_SLOT_WAIT, HeavySlotAccess
 from adops.application.pii_plan import build_pii_plan
 from adops.application.ports import (
     Clock,
     DeployStateStore,
+    HeavyReadSlot,
     Orchestrator,
     ProjectReadError,
     ProjectSource,
@@ -70,6 +72,10 @@ class RunContext:
     of its `known_errors`; a Run Log holds exactly those. `run_log` is None for an adapter that
     writes no Run Log file. `telemetry_for` builds a stage or prod run's exporter, or None, and
     `telemetry_timeout` bounds its shutdown.
+
+    `heavy_slot` is the Heavy Read Slot a Sync Step holds while it reads a heavy table, waiting
+    up to `heavy_slot_timeout` for it and telling `notice` it waits; None lets heavy reads run
+    without it.
     """
 
     source: ProjectSource
@@ -85,6 +91,16 @@ class RunContext:
     run_log: RunLogWriter | None
     telemetry_for: Callable[[str], RunTelemetry | None]
     telemetry_timeout: float
+    heavy_slot: HeavyReadSlot | None = None
+    heavy_slot_timeout: float = HEAVY_SLOT_WAIT
+
+
+def heavy_slot_access(context: RunContext, opened: RunWarehouse) -> HeavySlotAccess | None:
+    if context.heavy_slot is None:
+        return None
+    return HeavySlotAccess(
+        context.heavy_slot, context.heavy_slot_timeout, context.notice, opened.step_aside
+    )
 
 
 def sees_own_environment_only(opener: Opener) -> bool:
@@ -332,6 +348,7 @@ def run_on_branch(
             plan,
             records=source.accepted_records(),
             segment=segment,
+            heavy_slot=heavy_slot_access(context, opened),
         )
 
     return holding_lock(warehouse, pipeline_text, name, run, context.lock_timeout, context.notice)
@@ -414,6 +431,7 @@ def run_in_environment(
             segment=segment,
             load_baseline=opened.load_baseline,
             backfill_table=None if rewind is None else rewind.table,
+            heavy_slot=heavy_slot_access(context, opened),
         )
 
     return holding_lock(

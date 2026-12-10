@@ -3,9 +3,18 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from fakes import ENV, PIPELINE, SETTINGS, FakeEnvironmentWarehouse, FakeLocks, FixedClock
+from fakes import (
+    ENV,
+    PIPELINE,
+    SETTINGS,
+    FakeEnvironmentWarehouse,
+    FakeLocks,
+    FixedClock,
+    RecordingHeavyReadSlot,
+)
 
 from adops.application.environment_warehouse import Opener
+from adops.application.heavy_reads import HEAVY_SLOT_WAIT
 from adops.application.ports import ProjectReadError, RunResult, RunTelemetry
 from adops.application.run_lifecycle import RunContext
 from adops.application.run_pipeline import InOrderOrchestrator
@@ -156,6 +165,8 @@ def run_context(
     run_log: FakeRunLogWriter | None = None,
     telemetry_for: Callable[[str], RunTelemetry | None] = lambda _: None,
     telemetry_timeout: float = 5.0,
+    heavy_slot: RecordingHeavyReadSlot | None = None,
+    heavy_slot_timeout: float = HEAVY_SLOT_WAIT,
 ) -> RunContext:
     return RunContext(
         source=source or FakeProjectSource(),
@@ -171,4 +182,6 @@ def run_context(
         run_log=run_log,
         telemetry_for=telemetry_for,
         telemetry_timeout=telemetry_timeout,
+        heavy_slot=heavy_slot,
+        heavy_slot_timeout=heavy_slot_timeout,
     )

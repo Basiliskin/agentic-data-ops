@@ -50,6 +50,22 @@ def insert_orders(connection: ResolvedConnection, *rows: tuple[int, str, int]) -
     execute(connection, [f"INSERT INTO orders VALUES {values}"])
 
 
+def create_cursor_index(connection: ResolvedConnection, table: str, column: str) -> None:
+    execute(connection, [f"CREATE INDEX ix_{table}_{column} ON {table} ({column})"])
+
+
+def add_text_column(
+    connection: ResolvedConnection, table: str, column: str, text_type: str
+) -> None:
+    execute(
+        connection,
+        [
+            f"ALTER TABLE {table} ADD {column} {text_type}",
+            f"UPDATE {table} SET {column} = CONCAT('note ', id)",
+        ],
+    )
+
+
 def drop_column(connection: ResolvedConnection, table: str, column: str) -> None:
     execute(connection, [f"ALTER TABLE {table} DROP COLUMN {column}"])
 

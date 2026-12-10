@@ -95,6 +95,7 @@ from adops.interface.validate_command import schedule_text, validate_project
 SERVER_NAME = "adops"
 # The Assistant gets an immediate "busy" reply instead of waiting on another run's lock.
 ASSISTANT_LOCK_TIMEOUT = 0
+ASSISTANT_HEAVY_SLOT_WAIT = 0
 ONLY_RUN_LOGS = (
     "the Assistant reads only Run Log files (<timestamp>-<pipeline>.log) in dev's or a "
     "Branch Environment's .adops/logs/ folder, never through a symlink"
@@ -744,6 +745,7 @@ def _guarded_run(
         arguments.environment,
         arguments.branch,
         lock_timeout=ASSISTANT_LOCK_TIMEOUT,
+        heavy_slot_wait=ASSISTANT_HEAVY_SLOT_WAIT,
         opener=Opener.ASSISTANT,
         run_log_written=run_log_written,
     )

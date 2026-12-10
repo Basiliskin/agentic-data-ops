@@ -5,6 +5,7 @@ from dialects.sql import (
     ORDERS,
     PRIMARY_KEY,
     RETYPED_TYPE,
+    create_cursor_index,
     delete_row,
     drop_column,
     execute,
@@ -14,6 +15,7 @@ from dialects.sql import (
     truncate,
     unreachable,
 )
+from dialects.sql import add_text_column as _add_text_column
 from dialects.sql import admin_connection as _admin_connection
 
 from adops.application.ports import ResolvedConnection
@@ -23,6 +25,7 @@ __all__ = [
     "ORDERS",
     "PRIMARY_KEY",
     "RETYPED_TYPE",
+    "create_cursor_index",
     "delete_row",
     "drop_column",
     "insert_orders",
@@ -65,6 +68,15 @@ def create_tables(connection: ResolvedConnection) -> None:
             " (3, '2026-01-03 10:00:00', 30)",
         ],
     )
+
+
+def add_text_column(connection: ResolvedConnection, table: str, column: str) -> None:
+    _add_text_column(connection, table, column, "VARCHAR(MAX)")
+
+
+def refresh_statistics(connection: ResolvedConnection, table: str) -> None:
+    """Size checks read statistics, which the server otherwise refreshes when it chooses."""
+    execute(connection, [f"UPDATE STATISTICS {table}"])
 
 
 def retype_column(connection: ResolvedConnection, table: str, column: str) -> None:

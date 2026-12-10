@@ -1,0 +1,433 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.json",
+  "roadmapTask": "Heavy reads for every Source (ADR-0018), this round: size-bound heavy: approval, Source-statistics size check at Sync start, one heavy read per Server, unplanned big Incremental warning, cursor-index warning — warn-only",
+  "createdAt": "2026-12-10T06:33:28Z",
+  "updatedAt": "2026-12-10T10:38:23Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "heavy-approval-and-verdict",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-10T06:33:28Z",
+      "baseRef": "8618c4a0e3e67fa90648254fb9b5208bf1bf49c4",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.md docs/roadmaps/agentic-dataops/next-horizon-brief.md  | Changed: src/adops/domain/heavy_read.py (new), src/adops/domain/pipeline.py, src/adops/domain/environment.py, tests/unit/domain/test_heavy_read.py (new), tests/unit/domain/test_pipeline.py, tests/unit/domain/test_deploy_rerun.py, tests/unit/interface/test_validate_command.py. Heavy Approval (heavy: line, size kept as rows or bytes), Heavy Limit (heavy_limit in adops.yaml; size also accepts a byte integer), judge_heavy_read over HeavyFacts, needs_heavy_slot, cursor_index_warning, HEAVY_POLICY/heavy_action (all WARN), note builders. Partial facts rule: any measure over the limit = heavy; otherwise any unmeasured value = SIZE_UNKNOWN. A cursor-kind read with saved_cursor False is judged as a first run. An approval whose unit was not measured counts as APPROVED (staleness cannot be shown). HeavyVerdict carries approved_at_size, not the approval.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-10T06:47:41Z",
+      "gateRun": "unit+coverage g1 (ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov; 4836 passed, 1 skipped, 100% branch): pass; domain purity g2: pass; ruff check g4: pass; ruff format --check changed files: pass; no-pragma g12: pass; e2e g7 / connectors g8: not run (CI-only, domain-only phase)",
+      "gradeResult": {
+        "phaseId": "heavy-approval-and-verdict",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "approval-line-form-checked-offline",
+            "score": 10,
+            "pass": true,
+            "evidence": "17 accept / 13 reject forms with unit pinned; exact validate lines offline incl. heavy_limit"
+          },
+          {
+            "dimensionId": "verdict-outcomes-and-edges",
+            "score": 10,
+            "pass": true,
+            "evidence": "every partial-facts case x every table-size kind; 3x edge in both units; cursor, backfill, index cases"
+          },
+          {
+            "dimensionId": "warn-stop-policy-in-one-place",
+            "score": 9,
+            "pass": true,
+            "evidence": "single HEAVY_POLICY seam, STOP flip tested; stale note wording with unmeasured bytes reads awkwardly"
+          },
+          {
+            "dimensionId": "fingerprint-and-marker-unchanged",
+            "score": 10,
+            "pass": true,
+            "evidence": "Field(exclude=True); fingerprint equal across 3 approvals; marker equal across 3 limits in dev/stage/prod"
+          },
+          {
+            "dimensionId": "domain-layer-has-no-source-knowledge",
+            "score": 10,
+            "pass": true,
+            "evidence": "no engine vocabulary; facts plain ints/bools; deterministic; verdict carries the applied limit"
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "heavy-read-step-notes",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-10T08:00:00+00:00",
+      "baseRef": "8618c4a0e3e67fa90648254fb9b5208bf1bf49c4",
+      "baseDirty": true,
+      "unplannedFiles": [
+        "src/adops/domain/heavy_read.py",
+        "tests/unit/domain/test_heavy_read.py"
+      ],
+      "amendments": [
+        {
+          "at": "2026-12-10T07:32:31+00:00",
+          "by": "execute",
+          "reason": "The contract's port signature heavy_facts(table: SyncTable) gives the adapter no Source connection or Warehouse, yet DltSync.preflight/sync take both and next phase's statistics queries and saved-cursor lookup need them. Also, the rubric needs a reload note to say it is a reload, and heavy_reads.py may build note text only through domain builders, so the domain heavy_note gains the read cause.",
+          "grounding": "src/adops/application/ports.py Sync.preflight(step, source, warehouse); DltSync keeps no Source per instance (dlt_sync.py preflight builds source_engine from the source argument). Rubric facts-asked-before-any-read pass criterion 2 and application-module-owns-heavy-logic pass criterion 2.",
+          "before": {
+            "changes": [
+              "Add `heavy_facts(table: SyncTable) -> HeavyFacts` to the Sync port in ports.py (one call per Sync table, answered from Source statistics; never raises for missing statistics - returns None fields instead)"
+            ],
+            "filesAffected": [
+              "src/adops/application/heavy_reads.py (new)",
+              "src/adops/application/ports.py",
+              "src/adops/application/run_pipeline.py",
+              "tests/unit/application/fakes.py",
+              "tests/unit/application/test_heavy_reads.py (new)",
+              "tests/unit/application/test_run_pipeline.py",
+              "src/adops/infrastructure/dlt_sync.py",
+              "tests/unit/infrastructure/test_dlt_sync.py",
+              "tests/unit/infrastructure/test_dagster_orchestrator.py"
+            ]
+          },
+          "after": {
+            "changes": [
+              "Add `heavy_facts(step: SyncStep, table: SyncTable, source: ResolvedSource, warehouse: ResolvedWarehouse) -> HeavyFacts` to the Sync port in ports.py (one call per Sync table, answered from Source statistics; None fields for what it cannot measure). The application still catches any raise and treats it as unmeasured.",
+              "domain heavy_note appends the read cause for reload and backfill kinds (WHOLE_READ_CAUSES), so reload/backfill warnings say why the table is read whole"
+            ],
+            "filesAffected": [
+              "src/adops/application/heavy_reads.py (new)",
+              "src/adops/application/ports.py",
+              "src/adops/application/run_pipeline.py",
+              "tests/unit/application/fakes.py",
+              "tests/unit/application/test_heavy_reads.py (new)",
+              "tests/unit/application/test_run_pipeline.py",
+              "src/adops/infrastructure/dlt_sync.py",
+              "tests/unit/infrastructure/test_dlt_sync.py",
+              "tests/unit/infrastructure/test_dagster_orchestrator.py",
+              "src/adops/domain/heavy_read.py",
+              "tests/unit/domain/test_heavy_read.py"
+            ]
+          }
+        }
+      ],
+      "notes": "Already dirty at start (phase 1 work and memory files, uncommitted): docs/roadmaps/agentic-dataops/{blockers,decisions,discoveries,state}.md, horizon-43 roadmap json/md/status, next-horizon-brief.md, src/adops/domain/{environment,pipeline,heavy_read}.py, tests/unit/domain/{test_deploy_rerun,test_pipeline,test_heavy_read}.py, tests/unit/interface/test_validate_command.py | Changed by this phase: src/adops/application/heavy_reads.py (new), src/adops/application/ports.py, src/adops/application/run_pipeline.py, src/adops/infrastructure/dlt_sync.py, tests/unit/application/fakes.py, tests/unit/application/test_heavy_reads.py (new), tests/unit/application/test_run_pipeline.py, tests/unit/infrastructure/test_dagster_orchestrator.py, plus edits to the already-dirty src/adops/domain/heavy_read.py (WHOLE_READ_CAUSES + heavy_note split into _outcome_note) and tests/unit/domain/test_heavy_read.py (one parametrized test). test_dlt_sync.py needed no edit. | What: PlannedStep measures every table through Sync.heavy_facts (outside _guard; any raise = unmeasured) before the first preflight, judges with HeavyReads (application/heavy_reads.py), re-judges reloaded tables with their cause (reload_causes replaces in_step_order in _reload_for_pii) before the Mongo re-preflight and sync, and prepends the notes to outcome and CheckFailedError notes. heavy_limit and a heavy_backfill_table (set in every Environment) are threaded through _build_plan. DltSync.heavy_facts is a light placeholder (rows=0, bytes=0) until phase source-size-measurement. Amendment 1: port signature takes step/table/source/warehouse; domain note carries the reload/backfill cause. Gates run by implementer: ruff check pass; unit 4869 passed, coverage 100%. e2e not run (g7: next phase). | Compensation known: revert the port method, PlannedStep calls, heavy_reads.py and the domain WHOLE_READ_CAUSES; no stored data.",
+      "completedAt": "2026-12-10T07:41:06+00:00",
+      "gateRun": "ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov --cov-report=term-missing (4869 passed, 100%); uv run ruff check",
+      "gradeResult": {
+        "phaseId": "heavy-read-step-notes",
+        "dimensionScores": [
+          {
+            "dimensionId": "facts-asked-before-any-read",
+            "score": 10,
+            "pass": true,
+            "evidence": "Recorded call+judge sequence proven for SQL and Mongo, with and without reload, all 3 reload causes; raising heavy_facts gives PASSED step with size-unknown note."
+          },
+          {
+            "dimensionId": "read-kind-chosen-per-path",
+            "score": 9,
+            "pass": true,
+            "evidence": "Every kind asserted in read_kind_for; reloads and dev+stage backfill asserted through PlannedStep; no first-run size note asserted through PlannedStep."
+          },
+          {
+            "dimensionId": "warn-only-notes-reach-every-surface",
+            "score": 10,
+            "pass": true,
+            "evidence": "All outcomes PASSED and compared field by field to a light run; CHECK_FAILED carries notes; CLI, Run Log and MCP proven via run_and_record; no heavy in alerts."
+          },
+          {
+            "dimensionId": "application-module-owns-heavy-logic",
+            "score": 10,
+            "pass": true,
+            "evidence": "run_pipeline diff is call sites and threading only; cause mapping in heavy_reads.reload_causes; no f-strings in heavy_reads.py; purity passes."
+          }
+        ],
+        "overallPass": true
+      }
+    },
+    {
+      "phaseId": "source-size-measurement",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-10T07:53:04+00:00",
+      "baseRef": "8618c4a0e3e67fa90648254fb9b5208bf1bf49c4",
+      "baseDirty": true,
+      "notes": "Already dirty at start (phases 1-2, uncommitted): docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md src/adops/application/ports.py src/adops/application/run_pipeline.py src/adops/domain/environment.py src/adops/domain/pipeline.py src/adops/infrastructure/dlt_sync.py tests/unit/application/fakes.py tests/unit/application/test_run_pipeline.py tests/unit/domain/test_deploy_rerun.py tests/unit/domain/test_pipeline.py tests/unit/infrastructure/test_dagster_orchestrator.py tests/unit/interface/test_validate_command.py docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.status.last_good.json docs/roadmaps/agentic-dataops/next-horizon-brief.md src/adops/application/heavy_reads.py src/adops/domain/heavy_read.py tests/unit/application/test_heavy_reads.py tests/unit/domain/test_heavy_read.py  | Changed by this phase: src/adops/infrastructure/source_statistics.py (new), src/adops/infrastructure/{dlt_sync,mongo_source,mongo_feed,mongo_cursor}.py, src/adops/templates/demo/seed/01_shop.sql, tests/unit/infrastructure/{test_source_statistics (new),test_mongo_source,mongo_fakes,test_dlt_sync,test_dlt_sync_mongo_incremental}.py, tests/e2e/test_demo_sync.py, docs/roadmaps/agentic-dataops/discoveries.md (2 lines). | What: DltSync.heavy_facts measures size from Source statistics (Postgres pg_class reltuples+pg_total_relation_size summed over leaf partitions, MySQL information_schema.tables BASE TABLE, SQL Server dm_db_partition_stats rows for index_id 0/1, Mongo $collStats storageStats with estimated_document_count fallback; views/capped/missing -> None), cursor indexed only as PK or leading index column, cursor-match count (>= saved cursor or backfill rewind start) only when indexed. Statistics errors caught in source_statistics/MongoCollection (no _guarded). Saved cursor read via mongo_cursor.saved_cursor (now generic, same name, one definition) through a scratch dlt pipelines_dir so an unfinished load is not dropped early; skipped when the DuckDB Warehouse file does not exist yet (would create it). Exact COUNT(*) preflight left unchanged, recorded as known gap. Demo seed: orders.updated_at index + ANALYZE customers/orders; e2e asserts no Heavy Read/Cursor Index note after every passing demo run. Unplanned: mongo_feed.py (MongoFeed.heavy_facts holds the client factory and rewind conversion), tests/e2e/test_demo_sync.py (no-heavy-note assertion). Gates by implementer: ruff pass; unit 4940 passed + 1 fixed failure (empty-table halt created DuckDB file -> _warehouse_exists), 100% coverage before the fix; affected infra tests 349 passed after; e2e duckdb job 14 passed, postgres job 8 passed; manual check on real MySQL 8.4 + SQL Server 2022 containers gave correct facts. | Graded 9/9/9/10/10 by verify helper (unit 4941 passed, 100% coverage; connectors mysql 22, mssql 20, mongodb 28). Compensation known: revert source_statistics.py, MongoCollection size/cursor_indexed/cursor_match_count, MongoFeed.heavy_facts, DltSync.heavy_facts/_saved_cursor/_warehouse_exists, and the demo seed index+ANALYZE lines; nothing stored.",
+      "unplannedFiles": [
+        "src/adops/infrastructure/mongo_feed.py",
+        "tests/e2e/test_demo_sync.py"
+      ],
+      "completedAt": "2026-12-10T08:48:37+00:00",
+      "gateRun": [
+        {
+          "name": "unit+coverage (g1,g2,g3)",
+          "pass": true,
+          "exit": 0
+        },
+        {
+          "name": "ruff (g4)",
+          "pass": true,
+          "exit": 0
+        },
+        {
+          "name": "identifier guard (g6)",
+          "pass": true,
+          "exit": 0
+        },
+        {
+          "name": "e2e duckdb job (g7)",
+          "pass": true,
+          "exit": 0
+        },
+        {
+          "name": "e2e postgres job (g7)",
+          "pass": true,
+          "exit": 0
+        },
+        {
+          "name": "connector mysql (g8)",
+          "pass": true,
+          "exit": 0
+        },
+        {
+          "name": "connector mssql (g8)",
+          "pass": true,
+          "exit": 0
+        },
+        {
+          "name": "connector mongodb (g8)",
+          "pass": true,
+          "exit": 0
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "source-size-measurement",
+        "dimensionScores": [
+          {
+            "dimensionId": "statistics-not-row-scans",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "statistics-errors-become-unknown",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "cursor-index-and-match-count",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "demo-e2e-output-unchanged",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "adapters-measure-only",
+            "score": 10,
+            "pass": true
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "MongoCollection.cursor_indexed counts a hashed/text index led by the cursor as usable, so a {updated_at: hashed} index would trigger a $gte count_documents full scan; a Postgres view gets cursor_indexed False, not None."
+      }
+    },
+    {
+      "phaseId": "heavy-read-slot-port",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-10T08:53:48Z",
+      "baseRef": "8618c4a0e3e67fa90648254fb9b5208bf1bf49c4",
+      "baseDirty": true,
+      "notes": "already dirty at start (phases 1-3 of h43, uncommitted): docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md src/adops/application/ports.py src/adops/application/run_pipeline.py src/adops/domain/environment.py src/adops/domain/pipeline.py src/adops/infrastructure/dlt_sync.py src/adops/infrastructure/mongo_cursor.py src/adops/infrastructure/mongo_feed.py src/adops/infrastructure/mongo_source.py src/adops/templates/demo/seed/01_shop.sql tests/e2e/test_demo_sync.py tests/unit/application/fakes.py tests/unit/application/test_run_pipeline.py tests/unit/domain/test_deploy_rerun.py tests/unit/domain/test_pipeline.py tests/unit/infrastructure/mongo_fakes.py tests/unit/infrastructure/test_dagster_orchestrator.py tests/unit/infrastructure/test_dlt_sync.py tests/unit/infrastructure/test_dlt_sync_mongo_incremental.py tests/unit/infrastructure/test_mongo_source.py tests/unit/interface/test_validate_command.py docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.status.last_good.json docs/roadmaps/agentic-dataops/next-horizon-brief.md src/adops/application/heavy_reads.py src/adops/domain/heavy_read.py src/adops/infrastructure/source_statistics.py tests/unit/application/test_heavy_reads.py tests/unit/domain/test_heavy_read.py tests/unit/infrastructure/test_source_statistics.py  || Phase files: src/adops/application/{ports,environment_warehouse,heavy_reads,run_pipeline,run_lifecycle}.py, tests/unit/application/{fakes,run_lifecycle_fakes,test_heavy_reads,test_run_pipeline,test_run_lifecycle_branch,test_fake_environment_warehouse}.py, tests/unit/interface/test_server.py. Of these, ports/heavy_reads/run_pipeline/fakes/test_heavy_reads/test_run_pipeline were already dirty from phases 1-3, so the diff from baseRef also holds phase 1-3 hunks; this phase owns the HeavyReadSlot/HeavyReadBusy/step_aside/HeavySlotAccess/HeavySlotHold/HeavyReadSlotUnavailable/heavy_slot hunks. Change: HeavyReadSlot port + HeavyReadBusy; RunWarehouse.step_aside; HeavyReads keeps verdicts (needs_slot, slot_tables); HeavySlotHold enters the slot once per Step via ExitStack before the first preflight, or after a reload before the re-preflight; HeavyReadSlotUnavailable(StepError) not retryable; RunContext.heavy_slot/heavy_slot_timeout threaded via heavy_slot_access(opened.step_aside) into run_pipeline -> _build_plan -> PlannedStep. Lifecycle threading tests live in test_heavy_reads.py, not test_run_lifecycle_environment.py (unchanged). Amendment 1: parity test excludes step_aside on the real RunHandle only (RUN_NAMES_NOT_YET_REAL), which heavy-read-slot-adapter must remove; test_server stub accepts heavy_slot and asserts the Server passes None. || Graded 10/10/10/9 (no 10s re-scored). Compensation known: revert port, step_aside, RunContext fields, PlannedStep slot entry and HeavyReadSlotUnavailable; heavy_slot defaults None so nothing outside application depends on them.",
+      "amendments": [
+        {
+          "at": "2026-12-10T09:10:55Z",
+          "by": "execute",
+          "reason": "Adding step_aside to the RunWarehouse port breaks the fake/real/port name-parity test until the real RunHandle gets it in heavy-read-slot-adapter, and passing heavy_slot to run_pipeline breaks the fixed-keyword run_pipeline stub in test_server.py. Both test files must change in this phase.",
+          "grounding": "tests/unit/application/test_fake_environment_warehouse.py test_each_stand_in_handle_has_the_real_handles_names and tests/unit/interface/test_server.py ReleaseServer.record failed in the full unit run",
+          "before": {
+            "filesAffected": [
+              "src/adops/application/ports.py",
+              "src/adops/application/environment_warehouse.py",
+              "src/adops/application/heavy_reads.py",
+              "src/adops/application/run_pipeline.py",
+              "src/adops/application/run_lifecycle.py",
+              "tests/unit/application/fakes.py",
+              "tests/unit/application/run_lifecycle_fakes.py",
+              "tests/unit/application/test_heavy_reads.py",
+              "tests/unit/application/test_run_pipeline.py",
+              "tests/unit/application/test_run_lifecycle_environment.py"
+            ]
+          },
+          "after": {
+            "filesAffected": [
+              "src/adops/application/ports.py",
+              "src/adops/application/environment_warehouse.py",
+              "src/adops/application/heavy_reads.py",
+              "src/adops/application/run_pipeline.py",
+              "src/adops/application/run_lifecycle.py",
+              "tests/unit/application/fakes.py",
+              "tests/unit/application/run_lifecycle_fakes.py",
+              "tests/unit/application/test_heavy_reads.py",
+              "tests/unit/application/test_run_pipeline.py",
+              "tests/unit/application/test_run_lifecycle_environment.py",
+              "tests/unit/application/test_fake_environment_warehouse.py",
+              "tests/unit/interface/test_server.py"
+            ]
+          }
+        }
+      ],
+      "unplannedFiles": [
+        "tests/unit/application/test_run_lifecycle_branch.py"
+      ],
+      "completedAt": "2026-12-10T09:20:14Z",
+      "gateRun": [
+        {
+          "name": "unit+coverage (g1, g2/g3 purity, g11)",
+          "command": "ADOPS_TEST_POSTGRES_DSN=postgresql://postgres:adops@localhost:55432/postgres uv run pytest tests/unit --cov --cov-report=term-missing",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff (g4)",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier guard (g6)",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "heavy-read-slot-port",
+        "dimensionScores": [
+          {
+            "dimensionId": "slot-entered-once-per-step",
+            "score": 10,
+            "pass": true,
+            "evidence": "Two-heavy-table, reload (SQL and Mongo), already-held, release on sync and preflight errors, and light/size-unknown cursor paths pinned by exact event sequences (test_heavy_reads.py, test_run_pipeline.py:5166-5235); ExitStack hold run_pipeline.py:424"
+          },
+          {
+            "dimensionId": "slot-wait-stands-aside-from-warehouse-lock",
+            "score": 10,
+            "pass": true,
+            "evidence": "step_aside identity, 3 aside/poll/back triples with none while held, and the light path asserted through run_and_record and run_on_branch; docstring at environment_warehouse.py:101"
+          },
+          {
+            "dimensionId": "slot-failure-shape",
+            "score": 10,
+            "pass": true,
+            "evidence": "Both texts asserted verbatim, retryable False, one waiting line, PASSED/FAILED/SKIPPED through run_and_record; HeavyReadSlotUnavailable(StepError) at run_pipeline.py:216, not in RETRYABLE_ERRORS"
+          },
+          {
+            "dimensionId": "slot-threaded-without-layer-leaks",
+            "score": 9,
+            "pass": true,
+            "evidence": "No psycopg/fcntl/heavy_read_slot in application; purity test passes; threaded through both run_lifecycle call sites, run_pipeline, _build_plan, PlannedStep. Not 10: 15-argument positional PlannedStep constructor hides the path"
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "Slot ownership is split between HeavySlotHold's held flag and PlannedStep's ExitStack; a future _take_heavy_slot call outside the with-block would break release.",
+        "sizeChecks": [],
+        "simplerPath": ""
+      }
+    },
+    {
+      "phaseId": "heavy-read-slot-adapter",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-10T09:29:31Z",
+      "baseRef": "8618c4a0e3e67fa90648254fb9b5208bf1bf49c4",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/environment_warehouse.py,src/adops/application/ports.py,src/adops/application/run_lifecycle.py,src/adops/application/run_pipeline.py,src/adops/domain/environment.py,src/adops/domain/pipeline.py,src/adops/infrastructure/dlt_sync.py,src/adops/infrastructure/mongo_cursor.py,src/adops/infrastructure/mongo_feed.py,src/adops/infrastructure/mongo_source.py,src/adops/templates/demo/seed/01_shop.sql,tests/e2e/test_demo_sync.py,tests/unit/application/fakes.py,tests/unit/application/run_lifecycle_fakes.py,tests/unit/application/test_fake_environment_warehouse.py,tests/unit/application/test_run_lifecycle_branch.py,tests/unit/application/test_run_pipeline.py,tests/unit/domain/test_deploy_rerun.py,tests/unit/domain/test_pipeline.py,tests/unit/infrastructure/mongo_fakes.py,tests/unit/infrastructure/test_dagster_orchestrator.py,tests/unit/infrastructure/test_dlt_sync.py,tests/unit/infrastructure/test_dlt_sync_mongo_incremental.py,tests/unit/infrastructure/test_mongo_source.py,tests/unit/interface/test_server.py,tests/unit/interface/test_validate_command.py,docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.status.last_good.json,docs/roadmaps/agentic-dataops/next-horizon-brief.md,src/adops/application/heavy_reads.py,src/adops/domain/heavy_read.py,src/adops/infrastructure/source_statistics.py,tests/unit/application/test_heavy_reads.py,tests/unit/domain/test_heavy_read.py,tests/unit/infrastructure/test_source_statistics.py | Changed: src/adops/infrastructure/heavy_read_slot.py (new), warehouse_lock.py, environment_warehouse.py, interface/run_command.py, interface/mcp_server.py; tests: test_heavy_read_slot.py (new), test_warehouse_lock.py, test_environment_warehouse.py, test_run_command.py, test_mcp_server.py, test_server.py, application/test_fake_environment_warehouse.py. Heavy Read Slot adapter (Dagster-Postgres advisory key (0x68656176,0) or <project>/.adops/heavy_read.lock flock, connects only inside hold(); wait 0 tries once without on_wait); warehouse_lock now yields a step-aside (Postgres Pipeline lock releases only the shared key, re-takes within lock_timeout; DuckDB and Warehouse-wide: no-op); RunHandle.step_aside(); run_context builds the slot with heavy_slot_wait (default 2 h); MCP passes ASSISTANT_HEAVY_SLOT_WAIT=0. RUN_NAMES_NOT_YET_REAL dropped from the parity test. Local: ruff clean, unit 5005 passed 100% branch coverage with ADOPS_TEST_POSTGRES_DSN. | Graded 10/10/9 by fresh helper; e2e DuckDB 14 passed, Postgres 8 passed. Compensation known: revert heavy_read_slot.py, the step-aside, and the run_command/mcp_server wiring; nothing persists.",
+      "unplannedFiles": [
+        "tests/unit/interface/test_server.py",
+        "tests/unit/application/test_fake_environment_warehouse.py"
+      ],
+      "completedAt": "2026-12-10T10:19:02Z",
+      "gateRun": [
+        {
+          "name": "ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "unit+coverage",
+          "command": "uv run pytest tests/unit --cov",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "e2e sync and Server on DuckDB",
+          "command": "uv run pytest tests/e2e -m e2e -k \"test_demo_sync or (test_server and duckdb)\"",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "e2e Server on Postgres",
+          "command": "uv run pytest tests/e2e -m e2e -k \"test_server and postgres\"",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "heavy-read-slot-adapter",
+        "dimensionScores": [
+          {
+            "dimensionId": "lock-adapter-exclusive-and-separate",
+            "score": 10,
+            "pass": true,
+            "evidence": "Real-Postgres exclusion + closed-session free + pg_locks key/app-name pin + no connect before hold(); fake-clock deadline, on_wait once, sleeps inside step_aside; flock path; no secrets in errors."
+          },
+          {
+            "dimensionId": "step-aside-frees-warehouse-wide-holders",
+            "score": 10,
+            "pass": true,
+            "evidence": "Real-Postgres no-starvation test, re-take asserted, same Pipeline excluded throughout, re-take timeout via fake clock, DuckDB and Warehouse-wide no-op, exact lock modes pinned, RunHandle.step_aside identity + real repair."
+          },
+          {
+            "dimensionId": "entry-points-build-the-slot",
+            "score": 9,
+            "pass": true,
+            "evidence": "Slot choice by DAGSTER_PG_*, 7200 for Server/adops run/backfill run_one, MCP run/preview/background busy reply; server.py and backfill_command.py untouched. 9: MCP wait 0 proven by behaviour only; backfill via run_one."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "HeavyReadSlotUnreachable (Dagster Postgres down or .adops unusable) is not a Step error; the run fails as unexpected HeavyReadSlotUnreachable (run_pipeline.py:442 translates only HeavyReadBusy).",
+        "sizeChecks": []
+      }
+    },
+    {
+      "phaseId": "heavy-reads-connector-proof",
+      "status": "in-progress",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-10T10:38:23Z",
+      "baseRef": "8618c4a0e3e67fa90648254fb9b5208bf1bf49c4",
+      "baseDirty": true,
+      "notes": "Already dirty at start (h43 phases 1-5, uncommitted): docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md src/adops/application/environment_warehouse.py src/adops/application/ports.py src/adops/application/run_lifecycle.py src/adops/application/run_pipeline.py src/adops/domain/environment.py src/adops/domain/pipeline.py src/adops/infrastructure/dlt_sync.py src/adops/infrastructure/environment_warehouse.py src/adops/infrastructure/mongo_cursor.py src/adops/infrastructure/mongo_feed.py src/adops/infrastructure/mongo_source.py src/adops/infrastructure/warehouse_lock.py src/adops/interface/mcp_server.py src/adops/interface/run_command.py src/adops/templates/demo/seed/01_shop.sql tests/e2e/test_demo_sync.py tests/unit/application/fakes.py tests/unit/application/run_lifecycle_fakes.py tests/unit/application/test_run_lifecycle_branch.py tests/unit/application/test_run_pipeline.py tests/unit/domain/test_deploy_rerun.py tests/unit/domain/test_pipeline.py tests/unit/infrastructure/mongo_fakes.py tests/unit/infrastructure/test_dagster_orchestrator.py tests/unit/infrastructure/test_dlt_sync.py tests/unit/infrastructure/test_dlt_sync_mongo_incremental.py tests/unit/infrastructure/test_environment_warehouse.py tests/unit/infrastructure/test_mongo_source.py tests/unit/infrastructure/test_warehouse_lock.py tests/unit/interface/test_mcp_server.py tests/unit/interface/test_run_command.py tests/unit/interface/test_server.py tests/unit/interface/test_validate_command.py docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.md docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.status.json docs/roadmaps/agentic-dataops/horizons/horizon-43-heavy-reads-approval-roadmap.status.last_good.json docs/roadmaps/agentic-dataops/next-horizon-brief.md src/adops/application/heavy_reads.py src/adops/domain/heavy_read.py src/adops/infrastructure/heavy_read_slot.py src/adops/infrastructure/source_statistics.py tests/unit/application/test_heavy_reads.py tests/unit/domain/test_heavy_read.py tests/unit/infrastructure/test_heavy_read_slot.py tests/unit/infrastructure/test_source_statistics.py "
+    }
+  ]
+}

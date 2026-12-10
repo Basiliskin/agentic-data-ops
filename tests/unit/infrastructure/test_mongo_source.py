@@ -421,6 +421,144 @@ def test_an_unreachable_server_during_a_filtered_read_names_only_the_table(error
     assert raised.value.table == "orders"
 
 
+def measured(mongo: FakeMongo, read):
+    with open_collection(SOURCE, "orders", mongo.factory) as collection:
+        return read(collection)
+
+
+def test_size_comes_from_collstats_storage_stats_and_never_counts_documents():
+    mongo = FakeMongo()
+    orders = mongo.add("orders", DATED)
+
+    assert measured(mongo, lambda c: c.size()) == (3, 300)
+    assert orders.commands == [("aggregate", [{"$collStats": {"storageStats": {}}}])]
+    assert not [call for call in orders.filters if call[0] == "count_documents"]
+    assert orders.find_calls == 0
+
+
+def test_a_sharded_collection_sums_the_statistics_of_every_shard():
+    mongo = FakeMongo()
+    mongo.add("orders", DATED).storage_stats = [
+        {"count": 2_000_000, "size": 40},
+        {"count": 1_000_000, "size": 2},
+    ]
+
+    assert measured(mongo, lambda c: c.size()) == (3_000_000, 42)
+
+
+@pytest.mark.parametrize(
+    "fail",
+    [
+        lambda orders: setattr(orders, "stats_error", OperationFailure(f"denied {SENTINEL}")),
+        lambda orders: setattr(orders, "storage_stats", [{"size": 10}]),
+    ],
+    ids=["collstats-refused", "no-count-in-stats"],
+)
+def test_without_collstats_the_size_is_the_estimated_count_never_count_documents(fail):
+    mongo = FakeMongo()
+    orders = mongo.add("orders", DATED)
+    fail(orders)
+
+    assert measured(mongo, lambda c: c.size()) == (3, None)
+    assert "estimated_document_count" in orders.commands
+    assert ("count_documents", {}) not in orders.filters
+
+
+def test_a_refused_collstats_and_estimate_give_an_unknown_size():
+    mongo = FakeMongo()
+    orders = mongo.add("orders", DATED)
+    orders.stats_error = OperationFailure(f"denied {SENTINEL}")
+    orders.estimate_error = OperationFailure(f"denied {SENTINEL}")
+
+    assert measured(mongo, lambda c: c.size()) == (None, None)
+
+
+@pytest.mark.parametrize("info", [VIEW, CAPPED], ids=["view", "capped"])
+def test_a_view_or_capped_collection_is_not_measured(info):
+    mongo = FakeMongo()
+    orders = mongo.add("orders", DATED, info)
+
+    assert measured(mongo, lambda c: c.size()) == (None, None)
+    assert orders.commands == []
+    assert orders.filters == []
+
+
+def test_a_missing_collection_has_an_unknown_size():
+    assert measured(FakeMongo(), lambda c: c.size()) == (None, None)
+
+
+def test_a_refused_collection_listing_gives_an_unknown_size():
+    mongo = FakeMongo()
+    mongo.add("orders", DATED)
+    mongo.database.list_error = OperationFailure(f"denied {SENTINEL}")
+
+    assert measured(mongo, lambda c: c.size()) == (None, None)
+
+
+@pytest.mark.parametrize("error", UNREACHABLE)
+def test_an_unreachable_server_while_measuring_names_only_the_table(error):
+    mongo = FakeMongo()
+    mongo.add("orders", DATED).stats_error = error
+
+    with pytest.raises(SourceUnreachable) as raised:
+        measured(mongo, lambda c: c.size())
+
+    assert raised.value.table == "orders"
+    assert SENTINEL not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("key", "indexed"),
+    [
+        ([("updated_at", 1)], True),
+        ([("updated_at", -1), ("customer_id", 1)], True),
+        ([("customer_id", 1), ("updated_at", 1)], False),
+    ],
+    ids=["single", "leading-compound", "second-key-only"],
+)
+def test_the_cursor_is_indexed_only_when_an_index_leads_with_it(key, indexed):
+    mongo = FakeMongo()
+    mongo.add("orders", DATED).indexes["by_cursor"] = {"key": key}
+
+    assert measured(mongo, lambda c: c.cursor_indexed("updated_at")) is indexed
+
+
+def test_the_id_index_makes_an_id_cursor_indexed_and_no_other_field():
+    mongo = FakeMongo()
+    mongo.add("orders", DATED)
+
+    assert measured(mongo, lambda c: c.cursor_indexed("_id")) is True
+    assert measured(mongo, lambda c: c.cursor_indexed("updated_at")) is False
+
+
+def test_refused_index_information_leaves_the_cursor_index_unknown():
+    mongo = FakeMongo()
+    mongo.add("orders", DATED).index_error = OperationFailure(f"denied {SENTINEL}")
+
+    assert measured(mongo, lambda c: c.cursor_indexed("updated_at")) is None
+
+
+def test_the_cursor_match_count_uses_the_same_gte_query_as_the_read():
+    mongo = FakeMongo()
+    orders = mongo.add("orders", DATED)
+    after = CursorBound("updated_at", AT.isoformat())
+
+    count = measured(mongo, lambda c: c.cursor_match_count(after))
+    read = measured(mongo, lambda c: list(c.documents(after)))
+
+    assert count == len(read) == 2
+    counted = [query for call, query in orders.filters if call == "count_documents"]
+    found = [query for call, query in orders.filters if call == "find"]
+    assert counted == found == [{"updated_at": {"$gte": AT}}]
+
+
+def test_a_refused_cursor_match_count_is_unknown():
+    mongo = FakeMongo()
+    mongo.add("orders", DATED).count_error = OperationFailure(f"denied {SENTINEL}")
+
+    assert measured(mongo, lambda c: c.cursor_match_count(CursorBound("updated_at", AT))) is None
+
+
 @pytest.mark.parametrize(
     "query", [{"$and": []}, {"n": {"$gt": 1}}, {"n": {"$gt3": 1}}, {"$or": [{"n": {"$in": [1]}}]}]
 )

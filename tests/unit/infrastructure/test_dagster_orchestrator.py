@@ -24,6 +24,7 @@ from adops.application.ports import (
 )
 from adops.application.run_pipeline import InOrderOrchestrator, run_pipeline
 from adops.domain.checks import LoadFacts, SourceFacts
+from adops.domain.heavy_read import HeavyFacts
 from adops.domain.pipeline import SyncStep
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.reverse_sync_diff import Diff
@@ -137,6 +138,9 @@ class RecordingSync:
     load_facts: dict[str, LoadFacts] = field(default_factory=dict)
     fail_preflight_of: dict[str, Exception] = field(default_factory=dict)
     calls: list[tuple[str, str]] = field(default_factory=list)
+
+    def heavy_facts(self, step, table, source, warehouse) -> HeavyFacts:
+        return HeavyFacts(rows=1, bytes=1)
 
     def preflight(
         self, step: SyncStep, source: ResolvedConnection, warehouse: ResolvedWarehouse

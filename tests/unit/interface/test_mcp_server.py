@@ -4,7 +4,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -44,6 +44,7 @@ from adops.application.ports import (
     WarehouseUnreachable,
 )
 from adops.application.run_pipeline import (
+    InOrderOrchestrator,
     WarehouseUnreachableError,
     stage_branch_name,
     stage_environment,
@@ -62,6 +63,7 @@ from adops.infrastructure import environment_warehouse
 from adops.infrastructure.background_runs import runs_dir, write_status
 from adops.infrastructure.connection_probe import DriverConnectionProbe
 from adops.infrastructure.environment_warehouse import ProjectEnvironmentWarehouse
+from adops.infrastructure.heavy_read_slot import DAGSTER_PG_SETTINGS, FileHeavyReadSlot
 from adops.infrastructure.run_log_store import write_run_log
 from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT
 from adops.interface import cli, drop_branch_command, mcp_server, run_command
@@ -3116,3 +3118,58 @@ def test_the_connection_probe_seam_builds_the_driver_probe_checking_duckdb_insid
     assert isinstance(probe, DriverConnectionProbe)
     with pytest.raises(WarehouseBusy):
         probe.duckdb("dev.duckdb")
+
+
+@contextmanager
+def heavy_read_slot_held(project: Path) -> Iterator[None]:
+    """Another heavy read holding this Project's flock Heavy Read Slot."""
+    slot = FileHeavyReadSlot(project / ".adops" / "heavy_read.lock")
+    with slot.hold(0, lambda: None, nullcontext):
+        yield
+
+
+@pytest.fixture
+def flock_slot(monkeypatch):
+    for name in DAGSTER_PG_SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+
+
+def assert_slot_busy(error: str) -> None:
+    assert "busy" in error and "try again later" in error
+    assert "unexpected" not in error and "HeavyReadBusy" not in error
+
+
+@pytest.fixture
+def steps_run(seams):
+    """The run's Steps really run, so a Sync Step asks for the Heavy Read Slot."""
+    seams.orchestrator = InOrderOrchestrator()
+    return seams
+
+
+@pytest.mark.usefixtures("steps_run", "flock_slot")
+async def test_a_busy_heavy_read_slot_gives_run_a_busy_reply_at_once(project):
+    with heavy_read_slot_held(project):
+        result = await run_tool(project, pipeline="shop_sync", environment="dev")
+
+    [step] = outcome(result)["steps"]
+    assert step["status"] == "failed"
+    assert_slot_busy(step["error"])
+
+
+@pytest.mark.usefixtures("steps_run", "flock_slot")
+async def test_a_busy_heavy_read_slot_gives_preview_a_busy_reply_at_once(project):
+    with heavy_read_slot_held(project):
+        result = await run_tool(project, "preview", pipeline="shop_sync", environment="dev")
+
+    [error] = outcome(result)["errors"]
+    assert_slot_busy(error["error"])
+
+
+@pytest.mark.usefixtures("steps_run", "flock_slot")
+def test_a_background_run_on_a_busy_heavy_read_slot_replies_busy_without_waiting(project):
+    with heavy_read_slot_held(project):
+        status = mcp_server.background_run(project, RUN_ID, "shop_sync", None, False)
+
+    assert status["state"] == "failed"
+    [step] = status["result"]["steps"]
+    assert_slot_busy(step["error"])

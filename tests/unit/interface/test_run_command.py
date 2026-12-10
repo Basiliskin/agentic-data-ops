@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import NoReturn
 
@@ -65,6 +66,12 @@ from adops.infrastructure.clock import SystemClock
 from adops.infrastructure.dagster_orchestrator import DagsterOrchestrator, JobCompileError
 from adops.infrastructure.dlt_state_folder import IDENTITY_FILE
 from adops.infrastructure.dlt_sync import CursorRewind, DltSync, _resource, source_engine
+from adops.infrastructure.heavy_read_slot import (
+    DAGSTER_PG_SETTINGS,
+    FileHeavyReadSlot,
+    PostgresHeavyReadSlot,
+    SlotDatabase,
+)
 from adops.infrastructure.otel_export import OtlpRunTelemetry
 from adops.infrastructure.project_tree import ProjectTree
 from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT
@@ -3418,3 +3425,85 @@ def test_a_server_assistants_run_filters_its_env(three_environments, sight):
 
     [env] = sight.env
     assert_sees_only(env, DEV_NAMES, (*STAGE_NAMES, *PROD_NAMES))
+
+
+DAGSTER_PG = {
+    "DAGSTER_PG_HOST": "dagster-db",
+    "DAGSTER_PG_PORT": "5432",
+    "DAGSTER_PG_DB": "dagster",
+    "DAGSTER_PG_USER": "dagster",
+    "DAGSTER_PG_PASSWORD": SENTINEL,
+}
+
+
+@pytest.fixture
+def no_dagster_pg(monkeypatch):
+    for name in DAGSTER_PG_SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def run_contexts(monkeypatch) -> list[run_lifecycle.RunContext]:
+    """Every RunContext run_command hands to the run lifecycle; each run passes at once."""
+    seen: list[run_lifecycle.RunContext] = []
+
+    def record(context, pipeline, environment, *args, **kwargs) -> RunResult:
+        seen.append(context)
+        return RunResult(pipeline, environment, ())
+
+    monkeypatch.setattr(run_command, "run_and_record", record)
+    return seen
+
+
+@pytest.mark.usefixtures("no_dagster_pg")
+def test_a_project_with_the_dagster_settings_gets_the_dagster_postgres_slot(tmp_path):
+    (tmp_path / ".env").write_text("".join(f"{k}={v}\n" for k, v in DAGSTER_PG.items()))
+
+    context = run_command.run_context(tmp_path, InOrderOrchestrator(), DEFAULT_LOCK_TIMEOUT)
+
+    assert context.heavy_slot == PostgresHeavyReadSlot(
+        SlotDatabase("dagster-db", "5432", "dagster", "dagster", SENTINEL)
+    )
+
+
+@pytest.mark.usefixtures("no_dagster_pg")
+def test_a_project_without_the_dagster_settings_gets_its_own_flock_slot(tmp_path):
+    context = run_command.run_context(tmp_path, InOrderOrchestrator(), DEFAULT_LOCK_TIMEOUT)
+
+    assert context.heavy_slot == FileHeavyReadSlot(tmp_path / ".adops" / "heavy_read.lock")
+    assert not (tmp_path / ".adops").exists()
+
+
+@pytest.mark.usefixtures("no_dagster_pg")
+def test_a_server_run_context_waits_two_hours_for_the_heavy_read_slot(project):
+    context = run_command.run_context(project, InOrderOrchestrator(), DEFAULT_LOCK_TIMEOUT)
+
+    assert context.heavy_slot_timeout == 7200
+    assert context.lock_timeout == DEFAULT_LOCK_TIMEOUT
+
+
+@pytest.mark.usefixtures("no_dagster_pg")
+def test_adops_run_waits_two_hours_for_the_heavy_read_slot(project, run_contexts):
+    assert invoke(project).exit_code == 0
+
+    [context] = run_contexts
+    assert context.heavy_slot_timeout == 7200
+    assert isinstance(context.heavy_slot, FileHeavyReadSlot)
+
+
+@pytest.mark.usefixtures("no_dagster_pg")
+def test_a_backfill_run_waits_two_hours_for_the_heavy_read_slot(project, run_contexts):
+    rewind = SyncRewind("orders", datetime(2026, 1, 1, tzinfo=UTC))
+
+    run_command.run_one(project, "shop_sync", "dev", None, False, rewind=rewind)
+
+    [context] = run_contexts
+    assert context.heavy_slot_timeout == 7200
+
+
+@pytest.mark.usefixtures("no_dagster_pg")
+def test_run_project_passes_a_chosen_heavy_slot_wait(project, run_contexts):
+    run_command.run_project(project, "shop_sync", "dev", heavy_slot_wait=0)
+
+    [context] = run_contexts
+    assert context.heavy_slot_timeout == 0

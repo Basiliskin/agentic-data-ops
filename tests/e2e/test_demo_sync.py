@@ -121,7 +121,23 @@ def assert_no_secret_or_row_value(output, env):
     assert "Traceback" not in output
 
 
+HEAVY_NOTE_MARKERS = (
+    "heavy read of",
+    "heavy: approval",
+    "Source statistics could not be read",
+    "has no index on the Source",
+    "unplanned big Incremental",
+)
+
+
+def assert_no_heavy_note(output):
+    """The demo tables are small, analyzed and cursor-indexed, so no Heavy Read note appears."""
+    for marker in HEAVY_NOTE_MARKERS:
+        assert marker not in output
+
+
 def assert_all_checks_pass(output):
+    assert_no_heavy_note(output)
     for check in CUSTOMER_CHECKS:
         assert f"  check customers {check}: pass" in output
     for check in ORDER_CHECKS:

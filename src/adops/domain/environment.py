@@ -13,6 +13,7 @@ from pydantic import (
 )
 
 from adops.domain.errors import RuleViolation
+from adops.domain.heavy_read import HeavyLimit
 from adops.domain.names import IDENTIFIER
 from adops.domain.redaction import RedactionRule
 from adops.domain.secret_reference import SecretReference
@@ -160,6 +161,7 @@ class ProjectSettings(BaseModel):
     alert_webhook_env: SecretReference | None = None
     pii_salt_env: SecretReference | None = None
     pii_rules: dict[Annotated[str, StringConstraints(min_length=1)], RedactionRule] | None = None
+    heavy_limit: HeavyLimit | None = None
 
     @field_validator("timezone")
     @classmethod

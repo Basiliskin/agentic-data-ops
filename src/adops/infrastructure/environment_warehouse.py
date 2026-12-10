@@ -176,6 +176,7 @@ class RunHandle:
     _pieces: _StepPieces
     _steps: Sequence[Step]
     _lock_timeout: float
+    _step_aside: Callable[[], AbstractContextManager[None]]
 
     @property
     def fingerprints(self) -> StepFingerprintStore:
@@ -191,6 +192,9 @@ class RunHandle:
 
     def reverse_sync(self, first_changed: int | None = None) -> ReverseSync:
         return self._pieces.reverse_sync(self._steps, first_changed)
+
+    def step_aside(self) -> AbstractContextManager[None]:
+        return self._step_aside()
 
 
 @dataclass(frozen=True)
@@ -267,7 +271,7 @@ class ProjectEnvironmentWarehouse:
             self._lock_environment,
             lock_timeout,
             pipeline=pipeline.name,
-        ):
+        ) as step_aside:
             if lock_timeout == 0 and self._takes_dbt_lock(pipeline):
                 with dbt_lock(self._warehouse, 0, environment=self._lock_environment):
                     pass
@@ -284,6 +288,7 @@ class ProjectEnvironmentWarehouse:
                 self._pieces(),
                 pipeline.steps,
                 lock_timeout,
+                step_aside,
             )
 
     @contextmanager

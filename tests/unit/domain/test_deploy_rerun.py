@@ -363,3 +363,12 @@ def test_pii_rules_stay_out_of_the_settings_marker():
     assert salt_marker("pii_salt_env: PII_SALT\n" + PII_RULES) == salt_marker(
         "pii_salt_env: PII_SALT\n" + edited_rule
     )
+
+
+@pytest.mark.parametrize(
+    "heavy_limit",
+    ["heavy_limit: {rows: 2M}\n", "heavy_limit: {rows: 5M, size: 20 GB}\n", "heavy_limit: {}\n"],
+)
+@pytest.mark.parametrize("env", ["dev", "stage", "prod"])
+def test_a_heavy_limit_never_changes_the_marker(heavy_limit, env):
+    assert marker(ENVIRONMENTS + heavy_limit, env) == marker(ENVIRONMENTS, env)

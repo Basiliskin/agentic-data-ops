@@ -1,7 +1,7 @@
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -877,3 +877,27 @@ def test_try_lock_snapshots_try_the_lock_once_per_treatments_read_and_pass_saves
 
     assert read == treatments
     assert tries == ["try"]
+
+
+def test_a_runs_step_aside_is_its_run_locks_step_aside(duckdb_opening, monkeypatch):
+    stood_aside = nullcontext()
+
+    @contextmanager
+    def lock_with_step_aside(*args, **kwargs) -> Iterator[Callable[[], nullcontext]]:
+        yield lambda: stood_aside
+
+    monkeypatch.setattr(module, "warehouse_lock", lock_with_step_aside)
+
+    with duckdb_opening("stage").for_run(sync_only()) as run:
+        assert run.step_aside() is stood_aside
+
+
+def test_a_postgres_run_standing_aside_lets_a_repair_in(postgres_opening):
+    opening = postgres_opening("stage")
+    with opening.for_run(sync_only(), 0) as run:
+        with pytest.raises(WarehouseLocked), opening.for_repair(0):
+            pass
+        with run.step_aside(), opening.for_repair(2) as repair:
+            assert repair.environment == "stage"
+        with pytest.raises(WarehouseLocked), opening.for_repair(0):
+            pass

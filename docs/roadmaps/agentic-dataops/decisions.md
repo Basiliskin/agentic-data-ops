@@ -309,3 +309,12 @@
 - 2026-12-09 | horizon 42 | No not-PII acknowledgment setting in h42; the Sampled PII Warning repeats until the column gets a pii: entry — user choice
 - 2026-12-09 | horizon 42 | Sampling uses only the shipped BUILTIN_RULES, never user pii_rules; only str values of columns with no pii: entry; primary key, cursor and Mongo _id never sampled; never a Check, — see horizon-42 roadmap.md
 - 2026-12-09 | horizon 42 | h42 done bar same as h41: 100% unit coverage + MySQL/SQL Server/Mongo connector cases on a draft PR based on h41-pii-redaction-rules; ADR-0022/0023 amended, no new ADR; no release — user choice
+- 2026-12-09 | horizon 43 | ADR-0018 is split into rounds: h43 = approval and limits only (heavy: approval, size from Source statistics, one heavy read per Server, unplanned big Incremental + cursor-index — see horizon-43 roadmap.md
+- 2026-12-09 | horizon 43 | Heavy size is measured at Sync start from Source statistics before any row is read; adops validate stays offline and checks only the heavy: line's form; ADR-0018 is amended — user choice
+- 2026-12-09 | horizon 43 | Auto reloads that are big reads (pii tightening/cleanup, redaction change, Warehouse Switch, backfill over the limit) need the same heavy: approval as a first run — user choice
+- 2026-12-09 | horizon 43 | Heavy-read verdicts only warn in h43 (unapproved, stale, unknown size, unplanned big Incremental, no cursor index); runs and exit codes unchanged; warn->stop is one domain policy — see horizon-43 roadmap.md
+- 2026-12-09 | horizon 43 | Heavy-read warnings are Step notes only (run output, Run Log, MCP); no webhook alert until the stop release — user choice
+- 2026-12-09 | horizon 43 | heavy: is excluded from the Step Fingerprint (stale_after precedent) and heavy_limit stays out of the Settings Marker, so approvals and limit edits never rerun Steps
+- 2026-12-09 | horizon 43 | An unknown Source size is a warning, never light and never a Step failure; statistics errors do not go through DltSync._guarded
+- 2026-12-09 | horizon 43 | The Heavy Read Slot is entered once per Step, lives in the Dagster metadata Postgres when DAGSTER_PG_* is set (else a Project flock), waits 2 h (MCP: try once, busy) and releases the — see horizon-43 roadmap.md
+- 2026-12-09 | horizon 43 | h43 done bar same as h42: 100% unit coverage + MySQL/SQL Server/Mongo connector cases with a lowered heavy limit, draft PR with green CI, ADR-0018 amended, no release — user choice

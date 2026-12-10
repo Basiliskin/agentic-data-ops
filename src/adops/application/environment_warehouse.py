@@ -98,6 +98,16 @@ class RunWarehouse(Protocol):
         """The Reverse Sync for the Reverse Sync Steps; per Step in a Branch, as `transform`."""
         ...
 
+    def step_aside(self) -> AbstractContextManager[None]:
+        """For the block, let a Warehouse-wide holder (drop-branch, the Settings Marker save) in.
+
+        On Postgres it releases the shared Warehouse-wide key, keeps the Pipeline key, and takes
+        the shared key back after, waiting up to the run's lock_timeout and raising
+        WarehouseLocked past it. On DuckDB it is a no-op: the file lock shuts every other holder
+        out for the whole run.
+        """
+        ...
+
 
 class ReadWarehouse(Protocol):
     """An Environment Warehouse opened to read while a run may hold its lock.
