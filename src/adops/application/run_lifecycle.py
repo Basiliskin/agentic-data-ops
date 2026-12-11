@@ -14,6 +14,7 @@ from adops.application.pii_plan import build_pii_plan
 from adops.application.ports import (
     Clock,
     DeployStateStore,
+    FreeSpace,
     HeavyReadSlot,
     Orchestrator,
     ProjectReadError,
@@ -75,7 +76,8 @@ class RunContext:
 
     `heavy_slot` is the Heavy Read Slot a Sync Step holds while it reads a heavy table, waiting
     up to `heavy_slot_timeout` for it and telling `notice` it waits; None lets heavy reads run
-    without it.
+    without it. `free_space` measures free disk before a heavy read into DuckDB; None skips the
+    Free-Space Check.
     """
 
     source: ProjectSource
@@ -93,6 +95,7 @@ class RunContext:
     telemetry_timeout: float
     heavy_slot: HeavyReadSlot | None = None
     heavy_slot_timeout: float = HEAVY_SLOT_WAIT
+    free_space: FreeSpace | None = None
 
 
 def heavy_slot_access(context: RunContext, opened: RunWarehouse) -> HeavySlotAccess | None:
@@ -349,6 +352,7 @@ def run_on_branch(
             records=source.accepted_records(),
             segment=segment,
             heavy_slot=heavy_slot_access(context, opened),
+            free_space=context.free_space,
         )
 
     return holding_lock(warehouse, pipeline_text, name, run, context.lock_timeout, context.notice)
@@ -432,6 +436,7 @@ def run_in_environment(
             load_baseline=opened.load_baseline,
             backfill_table=None if rewind is None else rewind.table,
             heavy_slot=heavy_slot_access(context, opened),
+            free_space=context.free_space,
         )
 
     return holding_lock(

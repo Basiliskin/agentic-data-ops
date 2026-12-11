@@ -79,7 +79,7 @@ A Sync that reads the Source database's own change log, so it also captures dele
 _Avoid_: replication, streaming sync
 
 **Heavy read**:
-A Sync table read larger than the Project's limit (by default more than 1 million rows or documents, or 1 GB), from any Source (ADR-0018). It runs only when its Pipeline entry carries a written approval reason, committed through Git and recording the size it was approved for. The approval must be renewed once the table grows past three times that size. Only one runs per Server at a time, and a Branch Environment reads only a slice of it. Any run over the limit, including an unplanned big Incremental Sync, is written batch by batch into a hidden copy that replaces the visible table only once every batch has passed; only a Full Refresh or a first run needs the approval.
+A Sync table read larger than the Project's limit (by default more than 1 million rows or documents, or 1 GB), from any Source (ADR-0018); see **Heavy Read** under Heavy reads for the full rules. A Full Refresh or a first run should carry a written approval committed through Git, recording the size it was approved for; without one the run gets a warning. Only one runs per Server at a time. A heavy Full Refresh loads into a **Staging Copy** that replaces the visible table through one **Swap** only after every Check has passed; an Incremental run, however big, loads straight into the visible table.
 _Avoid_: big sync, large load, expensive query
 
 **Child table**:
@@ -354,7 +354,7 @@ _Avoid_: re-hash, scrub, backfill (a backfill rewinds one cursor and keeps the t
 ### Heavy reads
 
 **Heavy Read**:
-A Sync table read bigger than the Heavy Limit (ADR-0018): a Full Refresh, an Incremental first run, or a reload that reads the whole table (after a stricter `pii` setting, a changed Redaction Rule, an accepted `pii` change, a Warehouse switch, or a backfill window over the limit). Its size is measured from the Source's own statistics at Sync start, before any row is read.
+A Sync table read bigger than the Heavy Limit (ADR-0018): a Full Refresh, an Incremental first run, or a reload that reads the whole table (after a stricter `pii` setting, a changed Redaction Rule, an accepted `pii` change, a Warehouse switch, or a backfill window over the limit). Its size is measured from the Source's own statistics at Sync start, before any row is read. A heavy Full Refresh loads through a Staging Copy and a Swap; a heavy MongoDB read loads in Batches.
 _Avoid_: big table, large sync, full scan
 
 **Heavy Limit**:
@@ -384,6 +384,26 @@ _Avoid_: heavy lock, heavy queue
 **Cursor Index Warning**:
 The note an Incremental table gets when its cursor column or field leads no index on the Source, so every run scans the whole table to find changed rows. Such a table's changed rows are never counted.
 _Avoid_: missing index check
+
+**Staging Copy**:
+The hidden schema `heavy_<source>` (with the Branch prefix in a Branch) that a heavy Full Refresh table is read into before anyone can see it. The Checks run on it; a Swap then makes it visible, and it is dropped after the Swap or when the Step fails. Light tables never use one.
+_Avoid_: staging table, shadow table, `_staging` schema (dlt's own, emptied at each load)
+
+**Swap**:
+The one transaction that replaces a visible table's rows with its Staging Copy's after every Check has passed: add any new columns, empty the visible table, insert the Staging Copy's rows by column name. It keeps the table itself, so its views and grants survive. A MongoDB collection's Child tables are swapped in the same transaction.
+_Avoid_: rename, table switch, staging-optimized replace
+
+**Batch**:
+One group of documents a heavy MongoDB read hands to the load, all read through a single cursor, so a big collection is never held in memory whole. Its size is fixed inside adops (10,000 documents) and is not a setting. MongoDB only: SQL Sources stream rows without Batches.
+_Avoid_: page, chunk (and not the `skip`/`limit` paging it replaces)
+
+**Free-Space Check**:
+The check, before a Step reads any heavy Full Refresh table into a DuckDB Warehouse, that the disk has at least 1.5x the staged tables' Source-statistics size free. When it is short, the Step fails without reading the Source and keeps Yesterday's Table. When a size cannot be measured, the read goes ahead with a note; on a Postgres Warehouse it is skipped with a note. It is its own rule, not a heavy-read warning turned into a stop.
+_Avoid_: disk alert (that watches the Server's disk all the time), quota
+
+**Yesterday's Table**:
+The visible table as the last successful run left it. A heavy Full Refresh keeps it whenever its Step fails, a Check fails, a Breaking Change halts it, or the disk is short, because the new rows never left the Staging Copy. A light table has no such guarantee: its new rows are already in place when a Check fails.
+_Avoid_: backup, previous version, snapshot
 
 ### Repo tooling
 

@@ -64,6 +64,7 @@ from adops.domain.transform import DbtTestFacts, DbtTestStatus
 from adops.infrastructure.adops_store import LOAD_HISTORY_TABLE
 from adops.infrastructure.clock import SystemClock
 from adops.infrastructure.dagster_orchestrator import DagsterOrchestrator, JobCompileError
+from adops.infrastructure.disk_space import DiskSpace
 from adops.infrastructure.dlt_state_folder import IDENTITY_FILE
 from adops.infrastructure.dlt_sync import CursorRewind, DltSync, _resource, source_engine
 from adops.infrastructure.heavy_read_slot import (
@@ -3472,6 +3473,12 @@ def test_a_project_without_the_dagster_settings_gets_its_own_flock_slot(tmp_path
 
     assert context.heavy_slot == FileHeavyReadSlot(tmp_path / ".adops" / "heavy_read.lock")
     assert not (tmp_path / ".adops").exists()
+
+
+def test_a_run_context_measures_free_disk_in_its_own_project(tmp_path):
+    context = run_command.run_context(tmp_path, InOrderOrchestrator(), DEFAULT_LOCK_TIMEOUT)
+
+    assert context.free_space == DiskSpace(tmp_path)
 
 
 @pytest.mark.usefixtures("no_dagster_pg")

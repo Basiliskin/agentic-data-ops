@@ -6,7 +6,9 @@ from fakes import (
     ENV,
     PIPELINE,
     SETTINGS,
+    TABLE_TYPES,
     FakeEnvironmentWarehouse,
+    FakeLoadBaselineReader,
     FakeLoadHistory,
     FakeSnapshotStore,
     FakeTelemetry,
@@ -37,6 +39,7 @@ from adops.application.ports import (
 from adops.application.run_lifecycle import run_and_record
 from adops.application.run_pipeline import (
     RETRYABLE_ERRORS,
+    BreakingChangeError,
     CheckFailedError,
     HeavyReadSlotUnavailable,
     PlannedStep,
@@ -47,7 +50,9 @@ from adops.application.run_pipeline import (
 )
 from adops.domain.heavy_read import HeavyFacts, HeavyLimit, ReadKind, judge_heavy_read
 from adops.domain.loader import load_pipeline
+from adops.domain.pii import SampledPiiCount
 from adops.domain.pipeline import SyncStep
+from adops.domain.schema_snapshot import TableShape
 from adops.interface.mcp_server import run_reply
 from adops.interface.run_command import result_lines
 
@@ -383,6 +388,7 @@ def test_a_step_with_two_heavy_tables_holds_the_slot_once_around_its_reads():
         ("slot", "enter"),
         ("preflight", "orders"),
         ("sync", "orders"),
+        ("swap", "orders"),
         ("slot", "exit"),
     ]
 
@@ -431,6 +437,7 @@ def test_without_a_slot_a_heavy_step_runs_as_before():
         "heavy_facts",
         "preflight",
         "sync",
+        "swap",
     ]
     assert len(outcome.notes) == 2
 
@@ -596,3 +603,225 @@ def test_a_timed_out_slot_fails_only_its_step_through_run_and_record():
         StepStatus.SKIPPED,
     ]
     assert "2 hours" in result.steps[1].error and not result.retryable
+
+
+# Staged loads: Checks first, then the Swap
+
+
+@dataclass
+class OrderedSnapshotStore(FakeSnapshotStore):
+    """Writes each snapshot save into the Sync's events, so its order against swap shows."""
+
+    events: list[tuple[str, str]] = field(default_factory=list)
+
+    def save(self, warehouse, pipeline, source, table, shape, **options) -> None:
+        self.events.append(("save_snapshot", table))
+        super().save(warehouse, pipeline, source, table, shape, **options)
+
+
+def staged_step(sync: RecordingSync, step_index: int = 0, **options: object):
+    store = OrderedSnapshotStore(events=sync.events)
+    return replace(planned(step_index, **options), snapshot_store=store), store
+
+
+def load_events(sync: RecordingSync) -> list[tuple[str, str]]:
+    return [event for event in sync.events if event[0] not in ("heavy_facts", "preflight")]
+
+
+SMALL = HeavyFacts(rows=3, bytes=3)
+SAMPLED_EMAIL = SampledPiiCount("customers", "email", "email", 3, 3, False)
+FIRST_CUSTOMERS = {("shop", "shop", "customers"): TableShape(TABLE_TYPES["customers"])}
+
+
+def test_the_staged_tables_are_the_heavy_full_refresh_ones():
+    assert HeavyReads(steps()[1], BOTH_ORDERS_TABLES_BIG).staged_tables == {"order_items"}
+    assert HeavyReads(steps()[1], {"orders": BIG, "order_items": SMALL}).staged_tables == (
+        frozenset()
+    )
+    assert HeavyReads(steps()[0], {"customers": SMALL}).staged_tables == frozenset()
+    assert HeavyReads(steps()[2], {}).staged_tables == {"products"}
+
+
+def test_the_staged_tables_are_judged_again_after_a_pii_reload():
+    backfilled = HeavyFacts(rows=2_000_000, bytes=1, cursor_indexed=True, cursor_match_rows=5)
+    heavy = HeavyReads(steps()[0], {"customers": backfilled}, backfill_table="customers")
+    assert heavy.staged_tables == frozenset()
+
+    heavy.rejudge_reloads({"customers": ReadKind.RELOAD_PII_TIGHTENING})
+
+    assert heavy.staged_tables == {"customers"}
+
+
+def test_heavy_incremental_first_runs_are_read_in_batches_but_not_staged():
+    heavy = HeavyReads(steps()[1], BOTH_ORDERS_TABLES_BIG)
+
+    assert heavy.batched_tables == {"orders", "order_items"}
+    assert heavy.staged_tables == {"order_items"}
+    assert HeavyReads(steps()[1], {"orders": SMALL, "order_items": SMALL}).batched_tables == (
+        frozenset()
+    )
+
+
+def test_a_cursor_run_is_never_read_in_batches():
+    cursor_run = replace(BIG, saved_cursor=True)
+
+    assert HeavyReads(steps()[1], {"orders": cursor_run, "order_items": SMALL}).batched_tables == (
+        frozenset()
+    )
+
+
+def test_preflight_is_told_the_batched_tables():
+    sync = RecordingSync(heavy={"customers": BIG})
+
+    planned(0)(sync)
+
+    assert sync.batched == [{"customers"}]
+
+
+def test_a_reloaded_incremental_table_never_loads_through_a_staging_copy():
+    heavy = HeavyReads(steps()[1], {"orders": BIG, "order_items": SMALL})
+
+    heavy.rejudge_reloads({"orders": ReadKind.RELOAD_PII_CLEANUP})
+
+    assert heavy.staged_tables == frozenset()
+
+
+def test_a_heavy_table_is_swapped_after_every_check_and_before_its_snapshot_is_saved():
+    sync = RecordingSync(heavy={"customers": BIG})
+    step, store = staged_step(sync)
+
+    step(sync)
+
+    assert load_events(sync) == [
+        ("sync", "customers"),
+        ("swap", "customers"),
+        ("save_snapshot", "customers"),
+    ]
+    assert sync.staged == [("sync", {"customers"}), ("swap", {"customers"})]
+    assert store.saves == [("shop", "shop", "customers")]
+
+
+def test_a_failed_declared_check_discards_the_staging_copy_and_keeps_the_snapshot():
+    sync = RecordingSync(
+        heavy={"customers": BIG},
+        load_facts={"customers": healthy_load(duplicate_keys=2)},
+        sampled_pii=(SAMPLED_EMAIL,),
+    )
+    step, store = staged_step(sync)
+
+    with pytest.raises(CheckFailedError) as raised:
+        step(sync)
+
+    assert load_events(sync) == [("sync", "customers"), ("discard", "customers")]
+    assert sync.staged[-1] == ("discard", {"customers"})
+    assert store.saves == [] and store.shapes == {}
+    assert type(raised.value) is CheckFailedError
+    assert "key_unique failed" in str(raised.value)
+    assert any("customers.email" in note for note in raised.value.notes)
+    assert raised.value.notes[0] == BIG_CUSTOMERS
+
+
+def test_a_failed_volume_check_discards_the_staging_copy_too():
+    sync = RecordingSync(heavy={"customers": BIG}, load_facts={"customers": healthy_load(5000)})
+    baseline = FakeLoadBaselineReader({"customers": [20, 20, 20, 20, 20]})
+    step, store = staged_step(sync, load_baseline=baseline)
+
+    with pytest.raises(CheckFailedError) as raised:
+        step(sync)
+
+    assert "spike: 5000 rows loaded" in str(raised.value)
+    assert load_events(sync) == [("sync", "customers"), ("discard", "customers")]
+    assert store.saves == []
+
+
+def test_a_failed_load_discards_whatever_reached_the_staging_copy():
+    sync = RecordingSync(
+        heavy={"customers": BIG}, fail_sync_of={"customers": RuntimeError("connection reset")}
+    )
+    step, store = staged_step(sync)
+
+    with pytest.raises(SyncFailedError, match="connection reset"):
+        step(sync)
+
+    assert load_events(sync) == [("sync", "customers"), ("discard", "customers")]
+    assert store.saves == []
+
+
+def test_a_failed_swap_discards_the_staging_copy_and_saves_no_snapshot():
+    sync = RecordingSync(heavy={"customers": BIG}, fail_swap=RuntimeError("lock timeout"))
+    step, store = staged_step(sync)
+
+    with pytest.raises(SyncFailedError, match="lock timeout"):
+        step(sync)
+
+    assert load_events(sync) == [
+        ("sync", "customers"),
+        ("swap", "customers"),
+        ("discard", "customers"),
+    ]
+    assert store.saves == []
+
+
+def test_a_failing_discard_never_hides_the_steps_own_error():
+    sync = RecordingSync(
+        heavy={"customers": BIG},
+        load_facts={"customers": healthy_load(duplicate_keys=2)},
+        fail_discard=RuntimeError("schema heavy_shop is locked"),
+    )
+    step, _ = staged_step(sync)
+
+    with pytest.raises(CheckFailedError) as raised:
+        step(sync)
+
+    assert "key_unique failed" in str(raised.value)
+    assert ("discard", "customers") in sync.events
+
+
+def test_a_breaking_change_stops_before_anything_is_staged():
+    sync = RecordingSync(heavy={"customers": BIG})
+    step, store = staged_step(sync)
+    widened = {**TABLE_TYPES["customers"], "phone": "text"}
+    store.shapes[("shop", "shop", "customers")] = TableShape(widened)
+
+    with pytest.raises(BreakingChangeError):
+        step(sync)
+
+    assert load_events(sync) == []
+    assert store.saves == []
+    assert store.shapes[("shop", "shop", "customers")] == TableShape(widened)
+
+
+def test_a_light_step_makes_no_swap_or_discard_call():
+    sync = RecordingSync()
+    step, store = staged_step(sync)
+
+    step(sync)
+
+    assert load_events(sync) == [("sync", "customers"), ("save_snapshot", "customers")]
+    assert sync.staged == [("sync", frozenset())]
+    assert store.shapes == FIRST_CUSTOMERS
+
+
+def test_a_failing_light_step_makes_no_discard_call():
+    sync = RecordingSync(load_facts={"customers": healthy_load(duplicate_keys=2)})
+    step, _ = staged_step(sync)
+
+    with pytest.raises(CheckFailedError):
+        step(sync)
+
+    assert load_events(sync) == [("sync", "customers")]
+
+
+def test_only_the_heavy_full_refresh_table_of_a_mixed_step_is_swapped():
+    sync = RecordingSync(heavy={"order_items": BIG})
+    step, _ = staged_step(sync, 1)
+
+    step(sync)
+
+    assert load_events(sync) == [
+        ("sync", "orders"),
+        ("swap", "orders"),
+        ("save_snapshot", "orders"),
+        ("save_snapshot", "order_items"),
+    ]
+    assert sync.staged == [("sync", {"order_items"}), ("swap", {"order_items"})]

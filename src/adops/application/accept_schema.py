@@ -124,7 +124,8 @@ def find_schema_changes(
     )
     source = resolve_source(source_connection, secrets)
     warehouse = resolve_warehouse(environment.warehouse, secrets)
-    facts = sync.preflight(step, source, warehouse)[owner.name]
+    # Nothing is loaded here, so no read row needs to be kept.
+    facts = sync.preflight(step, source, warehouse, frozenset({owner.name}))[owner.name]
     if not facts.table_exists:
         raise _not_in_source(step, table)
 

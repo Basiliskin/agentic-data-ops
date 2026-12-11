@@ -106,11 +106,15 @@ class MongoCollection:
             return CollectionKind.CAPPED
         return CollectionKind.NORMAL
 
-    def documents(self, after: CursorBound | None = None) -> Iterator[ReadDocument]:
+    def documents(
+        self, after: CursorBound | None = None, batch_size: int | None = None
+    ) -> Iterator[ReadDocument]:
+        """One find() cursor; `batch_size` is how many documents each round trip fetches."""
         with self._reachable():
             collection = self._database[self._table]
-            found = collection.find() if after is None else collection.find(self._query(after))
-            for document in found:
+            query = () if after is None else (self._query(after),)
+            options = {} if batch_size is None else {"batch_size": batch_size}
+            for document in collection.find(*query, **options):
                 yield read_document(document)
 
     def count_documents(self, query: Mapping[str, Any]) -> int:

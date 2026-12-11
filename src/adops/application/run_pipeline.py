@@ -1,6 +1,6 @@
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping, Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
@@ -34,6 +34,7 @@ from adops.application.ports import (
     Clock,
     CollectionKindRefused,
     DeployStateStore,
+    FreeSpace,
     HeavyReadBusy,
     LoadBaselineReader,
     LoadHistory,
@@ -41,6 +42,7 @@ from adops.application.ports import (
     Orchestrator,
     ProjectFiles,
     ResolvedConnection,
+    ResolvedDuckDb,
     ResolvedMongo,
     ResolvedSource,
     ResolvedWarehouse,
@@ -58,6 +60,7 @@ from adops.application.ports import (
     StepStatus,
     StepTask,
     Sync,
+    SyncResult,
     TargetUnreachable,
     Transform,
     TransformResult,
@@ -100,6 +103,13 @@ from adops.domain.checks import (
 )
 from adops.domain.environment import Environment
 from adops.domain.errors import PipelineValidationError
+from adops.domain.free_space import (
+    SKIPPED_ON_POSTGRES_NOTE,
+    FreeSpaceVerdict,
+    judge_free_space,
+    short_message,
+    unknown_note,
+)
 from adops.domain.heavy_read import HeavyLimit, ReadKind
 from adops.domain.loader import (
     ensure_sources_defined,
@@ -211,6 +221,15 @@ class DocumentShapeError(StepError):
 class WarehouseUnreachableError(StepError):
     def __init__(self, pipeline: str, step: str) -> None:
         super().__init__(f"Pipeline {pipeline}, Step {step}: Warehouse is unreachable")
+
+
+class NotEnoughDiskSpaceError(StepError):
+    """The disk cannot hold a heavy read into DuckDB; refused before any row is read, never
+    retried."""
+
+    def __init__(self, step: str, tables: Sequence[str], source_bytes: int, free: int) -> None:
+        self.tables = tuple(tables)
+        super().__init__(short_message(step, tables, source_bytes, free))
 
 
 class HeavyReadSlotUnavailable(StepError):
@@ -405,6 +424,7 @@ class PlannedStep:
     # Unlike backfill_table, set in every Environment: a dev backfill is still a heavy read.
     heavy_backfill_table: str | None = None
     heavy_slot: HeavySlotAccess | None = None
+    free_space: FreeSpace | None = None
 
     @property
     def name(self) -> str:
@@ -421,20 +441,43 @@ class PlannedStep:
             self.heavy_limit,
             self.heavy_backfill_table,
         )
+        space_notes: list[str] = []
+        self._check_free_space(heavy, space_notes)
         with ExitStack() as stack:
             slot = HeavySlotHold(self.heavy_slot, self.name, stack)
             self._take_heavy_slot(slot, heavy)
             source_facts = self._guard(
-                lambda: sync.preflight(self.step, self.source, self.warehouse)
+                lambda: sync.preflight(self.step, self.source, self.warehouse, heavy.batched_tables)
             )
             unmarked = unmarked_source_pii(self.step.tables, source_facts)
             pii_notes = (LIKELY_PII_NOTE.format(columns=", ".join(unmarked)),) if unmarked else ()
             try:
-                outcome = self._sync(sync, source_facts, heavy, slot)
+                outcome = self._sync(sync, source_facts, heavy, slot, space_notes)
             except CheckFailedError as error:
-                error.notes = (*heavy.notes, *pii_notes, *error.notes)
+                error.notes = (*heavy.notes, *space_notes, *pii_notes, *error.notes)
                 raise
-        return replace(outcome, notes=(*heavy.notes, *pii_notes, *outcome.notes))
+        return replace(outcome, notes=(*heavy.notes, *space_notes, *pii_notes, *outcome.notes))
+
+    def _check_free_space(self, heavy: HeavyReads, notes: list[str]) -> None:
+        """Refuse the Step before any read when the disk cannot hold its staged tables; the
+        notes say when the check was skipped or could not measure."""
+        tables = heavy.staged_in_order
+        if self.free_space is None or not tables:
+            return
+        if not isinstance(self.warehouse, ResolvedDuckDb):
+            note = SKIPPED_ON_POSTGRES_NOTE
+        else:
+            source_bytes = heavy.staged_bytes
+            free = self.free_space.free_bytes(self.warehouse, self.environment)
+            verdict = judge_free_space(source_bytes, free)
+            if verdict is FreeSpaceVerdict.ENOUGH:
+                return
+            if verdict is FreeSpaceVerdict.SHORT:
+                assert source_bytes is not None and free is not None
+                raise NotEnoughDiskSpaceError(self.name, tables, source_bytes, free)
+            note = unknown_note(tables)
+        if note not in notes:
+            notes.append(note)
 
     def _take_heavy_slot(self, slot: HeavySlotHold, heavy: HeavyReads) -> None:
         try:
@@ -449,6 +492,7 @@ class PlannedStep:
         source_facts: Mapping[str, SourceFacts],
         heavy: HeavyReads,
         slot: HeavySlotHold,
+        space_notes: list[str],
     ) -> StepOutcome:
         checks: list[CheckResult] = []
         for table in self.step.tables:
@@ -477,17 +521,48 @@ class PlannedStep:
         reloaded, reload_notes = self._reload_for_pii(sync, accepted, snapshots)
         heavy.rejudge_reloads(reloaded)
         if reloaded:
+            self._check_free_space(heavy, space_notes)
             self._take_heavy_slot(slot, heavy)
             # A Mongo read starts at the saved cursor, which the reload has just cleared.
             source_facts = self._guard(
-                lambda: sync.preflight(self.step, self.source, self.warehouse)
+                lambda: sync.preflight(self.step, self.source, self.warehouse, heavy.batched_tables)
             )
             if documents is not None:
                 documents = self._document_tables(source_facts)
         if documents is not None:
             shapes = documents.shapes_after({t: found.changes for t, found in accepted.items()})
 
-        result = self._guard(lambda: sync.sync(self.step, self.source, self.warehouse))
+        staged = heavy.staged_tables
+        try:
+            result = self._guard(lambda: sync.sync(self.step, self.source, self.warehouse, staged))
+            checks += self._load_checks(result, documents, reloaded)
+            sampled_notes = sampled_pii_notes(result.sampled_pii)
+            try:
+                _raise_if_failed(self.name, checks, result.rows_loaded)
+            except CheckFailedError as error:
+                error.notes = (*error.notes, *sampled_notes)
+                raise
+            if staged:
+                self._guard(lambda: sync.swap(self.step, self.warehouse, staged))
+        except Exception:
+            self._discard(sync, staged)
+            raise
+        self._save_shapes(shapes, accepted)
+        applied = tuple(
+            f"Applied accepted-change record {record_id} in {self.environment}"
+            for found in accepted.values()
+            for record_id in found.record_ids
+        )
+        notes = (*applied, *reload_notes, *result.notes, *sampled_notes)
+        return StepOutcome(tuple(checks), dict(result.rows_loaded), notes=notes)
+
+    def _load_checks(
+        self,
+        result: SyncResult,
+        documents: DocumentTables | None,
+        reloaded: Collection[str],
+    ) -> list[CheckResult]:
+        checks: list[CheckResult] = []
         now = self.clock.now()
         for table in self.step.tables:
             load_facts = result.load_facts.get(table.name)
@@ -502,21 +577,15 @@ class PlannedStep:
                     f"Step {self.name}: no load facts reported for {unreported[0]}"
                 )
             checks += documents.child_checks(result.child_load_facts)
-        checks += self._volume_checks(result.rows_loaded, reloaded)
-        sampled_notes = sampled_pii_notes(result.sampled_pii)
-        try:
-            _raise_if_failed(self.name, checks, result.rows_loaded)
-        except CheckFailedError as error:
-            error.notes = (*error.notes, *sampled_notes)
-            raise
-        self._save_shapes(shapes, accepted)
-        applied = tuple(
-            f"Applied accepted-change record {record_id} in {self.environment}"
-            for found in accepted.values()
-            for record_id in found.record_ids
-        )
-        notes = (*applied, *reload_notes, *result.notes, *sampled_notes)
-        return StepOutcome(tuple(checks), dict(result.rows_loaded), notes=notes)
+        return checks + self._volume_checks(result.rows_loaded, reloaded)
+
+    def _discard(self, sync: Sync, staged: frozenset[str]) -> None:
+        if not staged:
+            return
+        # The Step's own error is what the user needs; a Staging Copy left behind by a failed
+        # discard is dropped before the next staged load.
+        with suppress(Exception):
+            sync.discard(self.step, self.warehouse, staged)
 
     def _reload_for_pii(
         self, sync: Sync, accepted: Mapping[str, AcceptedChanges], snapshots: Collection[str]
@@ -931,6 +1000,7 @@ def run_pipeline(
     load_baseline: LoadBaselineReader | None = None,
     backfill_table: str | None = None,
     heavy_slot: HeavySlotAccess | None = None,
+    free_space: FreeSpace | None = None,
 ) -> RunResult:
     """Run a Pipeline; a Branch run uses stage's settings under the Branch Environment's name.
 
@@ -945,6 +1015,7 @@ def run_pipeline(
     A stage or prod run given a `load_baseline` judges each loaded table's row count against
     its past loads, except `backfill_table`, whose Load Record is marked as a backfill.
     A Sync Step with a table that needs it holds `heavy_slot` once, before its first read.
+    A Sync Step that stages a heavy table into DuckDB first asks `free_space` for free disk.
     """
     if branch is not None and deploy is not None:
         raise ValueError("a run is either a Branch run or a deploy run, not both")
@@ -1002,6 +1073,7 @@ def run_pipeline(
         pii_rules=rules,
         heavy_limit=settings.heavy_limit,
         heavy_slot=heavy_slot,
+        free_space=free_space,
     )
     if fingerprinting is not None and saves_stage_fingerprint(environment_name):
         plan = _saving_fingerprints(plan, pipeline, fingerprinting, rules)
@@ -1278,6 +1350,7 @@ def _build_plan(
     pii_rules: Mapping[str, RedactionRule] = BUILTIN_RULES,
     heavy_limit: HeavyLimit | None = None,
     heavy_slot: HeavySlotAccess | None = None,
+    free_space: FreeSpace | None = None,
 ) -> RunPlan:
     running = pipeline.steps[first : _segment_end(pipeline, segment)]
     sources = [environment.sources[step.source] for step in running if isinstance(step, SyncStep)]
@@ -1318,6 +1391,7 @@ def _build_plan(
                     heavy_limit,
                     backfill_table,
                     heavy_slot,
+                    free_space,
                 )
             )
         elif isinstance(step, TransformStep):

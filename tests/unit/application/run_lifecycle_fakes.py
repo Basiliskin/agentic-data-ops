@@ -8,6 +8,7 @@ from fakes import (
     PIPELINE,
     SETTINGS,
     FakeEnvironmentWarehouse,
+    FakeFreeSpace,
     FakeLocks,
     FixedClock,
     RecordingHeavyReadSlot,
@@ -167,6 +168,7 @@ def run_context(
     telemetry_timeout: float = 5.0,
     heavy_slot: RecordingHeavyReadSlot | None = None,
     heavy_slot_timeout: float = HEAVY_SLOT_WAIT,
+    free_space: FakeFreeSpace | None = None,
 ) -> RunContext:
     return RunContext(
         source=source or FakeProjectSource(),
@@ -184,4 +186,5 @@ def run_context(
         telemetry_timeout=telemetry_timeout,
         heavy_slot=heavy_slot,
         heavy_slot_timeout=heavy_slot_timeout,
+        free_space=free_space,
     )

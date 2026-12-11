@@ -60,6 +60,7 @@ from adops.infrastructure.dagster_server import (
     build_server_definitions,
 )
 from adops.infrastructure.dbt_transform import profile_renderer
+from adops.infrastructure.disk_space import DiskSpace
 from adops.infrastructure.dlt_sync import duckdb_file
 from adops.infrastructure.otel_export import OtlpRunTelemetry
 from adops.infrastructure.run_liveness import ENVIRONMENT_TAG, LIVENESS_HELD, LIVENESS_TAG
@@ -718,6 +719,7 @@ class ReleaseServer:
         self.resumes: list[str | None] = []
         self.backfill_tables: list[str | None] = []
         self.heavy_slots: list[object] = []
+        self.free_spaces: list[object] = []
         self.baselines_are_history: list[bool] = []
         self.switch_to: str | None = None
         self.failed_step = "sync_shop"
@@ -736,8 +738,10 @@ class ReleaseServer:
         load_baseline,
         backfill_table,
         heavy_slot,
+        free_space,
     ) -> RunResult:
         self.heavy_slots.append(heavy_slot)
+        self.free_spaces.append(free_space)
         self.resumes.append(resume_from)
         self.backfill_tables.append(backfill_table)
         self.baselines_are_history.append(load_baseline is load_history)
@@ -836,6 +840,14 @@ def test_a_scheduled_run_waits_two_hours_for_the_heavy_read_slot(release_server)
 
     [access] = release_server.heavy_slots
     assert access.wait == HEAVY_SLOT_WAIT == 2 * 60 * 60
+
+
+def test_a_scheduled_run_measures_free_disk_in_the_server_project(release_server):
+    with instance_for_test() as instance:
+        run_through_dagster_loader(instance)
+
+    [free_space] = release_server.free_spaces
+    assert isinstance(free_space, DiskSpace)
 
 
 def test_a_retry_that_starts_at_a_later_step_still_reads_the_release_named_at_start(

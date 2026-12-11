@@ -2,6 +2,7 @@ import os
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -13,14 +14,17 @@ import yaml
 from dialects import mongodb, mssql, mysql
 
 from adops.application.environment_warehouse import SyncRewind
-from adops.application.ports import ResolvedDuckDb, ResolvedSource, RunResult
+from adops.application.ports import FreeSpace, ResolvedDuckDb, ResolvedSource, RunResult
 from adops.application.run_lifecycle import run_and_record
 from adops.application.run_pipeline import InOrderOrchestrator, PlannedStep, run_pipeline
 from adops.domain.environment import Environment
 from adops.domain.loader import load_project_settings
 from adops.domain.pipeline import SyncStep
+from adops.infrastructure import dlt_sync
 from adops.infrastructure.adops_store import WarehouseSnapshotStore
 from adops.infrastructure.dlt_sync import CursorRewind, DltSync
+from adops.infrastructure.mongo_batches import BatchedRead
+from adops.infrastructure.mongo_feed import MongoFeed
 from adops.interface.accept_schema_command import SchemaAcceptance, accept_project_schema
 from adops.interface.run_command import run_context
 
@@ -226,9 +230,12 @@ class ProjectOnDisk:
         pii_rules: dict[str, Any] | None = None,
         heavy_limit: dict[str, Any] | None = None,
         rewind: SyncRewind | None = None,
+        free_space: FreeSpace | None = None,
     ) -> RunResult:
         self.write(steps, salt=salt, pii_rules=pii_rules, heavy_limit=heavy_limit)
         context = run_context(self.directory, InOrderOrchestrator(), lock_timeout=30)
+        if free_space is not None:
+            context = replace(context, free_space=free_space)
         return run_and_record(context, PIPELINE, environment, branch, rewind=rewind)
 
     def accept_in_dev(self, table: str) -> SchemaAcceptance:
@@ -268,3 +275,29 @@ class ProjectOnDisk:
 @pytest.fixture
 def project_on_disk(tmp_path: Path, source: SourceDatabase) -> ProjectOnDisk:
     return ProjectOnDisk(tmp_path, source.connection)
+
+
+@dataclass(frozen=True)
+class FixedFreeSpace:
+    """Free disk as a fixed number, so a test can make a heavy read too big for the disk."""
+
+    free: int
+
+    def free_bytes(self, warehouse: ResolvedDuckDb, environment: str) -> int:
+        return self.free
+
+
+@pytest.fixture
+def mongo_batches(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Heavy collections load in Batches of 2; returns each loaded Batch's size."""
+    sizes: list[int] = []
+    monkeypatch.setattr(dlt_sync, "MongoFeed", partial(MongoFeed, batch_size=2))
+    read = BatchedRead.batches
+
+    def recorded(self: BatchedRead) -> Iterator[list[Any]]:
+        for batch in read(self):
+            sizes.append(len(batch))
+            yield batch
+
+    monkeypatch.setattr(BatchedRead, "batches", recorded)
+    return sizes

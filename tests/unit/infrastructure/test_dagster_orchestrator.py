@@ -143,7 +143,11 @@ class RecordingSync:
         return HeavyFacts(rows=1, bytes=1)
 
     def preflight(
-        self, step: SyncStep, source: ResolvedConnection, warehouse: ResolvedWarehouse
+        self,
+        step: SyncStep,
+        source: ResolvedConnection,
+        warehouse: ResolvedWarehouse,
+        batched: frozenset[str] = frozenset(),
     ) -> Mapping[str, SourceFacts]:
         self.calls.append(("preflight", step.name))
         if step.name in self.fail_preflight_of:
@@ -153,11 +157,23 @@ class RecordingSync:
         }
 
     def sync(
-        self, step: SyncStep, source: ResolvedConnection, warehouse: ResolvedConnection
+        self,
+        step: SyncStep,
+        source: ResolvedConnection,
+        warehouse: ResolvedConnection,
+        staged: frozenset[str],
     ) -> SyncResult:
         self.calls.append(("sync", step.name))
         facts = {t.name: self.load_facts.get(t.name, load()) for t in step.tables}
         return SyncResult({n: f.warehouse_rows_after for n, f in facts.items()}, facts)
+
+    def swap(self, step: SyncStep, warehouse: ResolvedConnection, staged: frozenset[str]) -> None:
+        self.calls.append(("swap", step.name))
+
+    def discard(
+        self, step: SyncStep, warehouse: ResolvedConnection, staged: frozenset[str]
+    ) -> None:
+        self.calls.append(("discard", step.name))
 
 
 def cursor_facts() -> dict[str, LoadFacts]:

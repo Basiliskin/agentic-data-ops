@@ -117,3 +117,10 @@
 - 2026-12-09 | horizon 43 | Does the h43 known gap still hold when batched loads start: the SQL preflight exact COUNT(*) (dlt_sync.py _source_row_count, and again in _load_table for source_rows)? Can the — see horizon-43 roadmap.md
 - 2026-12-09 | horizon 43 | For the Branch slice: how do the 100,000-row slice (oldest/newest/random) and 'skipped on Branch: partial read' fit with ADR-0013 Built-in Checks, with Defer, and with the h40 rule — see horizon-43 roadmap.md
 - 2026-12-10 | horizon 43 | Mongo cursor_indexed counts a hashed/text index led by the cursor, which cannot serve $gte, so the match count could full-scan; should only ascending/descending keys count?
+- 2026-12-10 | horizon 44 | Did the h44 spike measure real DuckDB main-file growth after the Staging Copy schema is dropped (with/without CHECKPOINT), big enough to justify a separate Staging File? — resolved
+- 2026-12-10 | horizon 44 | How large is the gap between Source-statistics size and peak DuckDB disk use measured in h44; does the Free-Space multiplier give false refusals or let a disk fill?
+- 2026-12-10 | horizon 44 | What would routing light replace tables through the Staging Copy + Swap cost in time and disk, and would it change Step Fingerprints, Run Log output or test expectations?
+- 2026-12-10 | horizon 44 | Can the DuckDB Warehouse flock be released while a heavy table loads, given dlt state restore and readers (dbt, WarehouseBusy checks, Assistant) that expect the whole-run lock?
+- 2026-12-10 | horizon 44 | Can the SQL preflight exact COUNT(*) be replaced by a statistics estimate now that the Staging Copy row count is measured before the Swap, without weakening source_rows?
+- 2026-12-10 | horizon 44 | With drop-first kept, a failed heavy pii reload leaves the table missing until the next run; is that acceptable, or should pii reloads also use the Swap?
+- 2026-12-10 | horizon 44 | Does the alerts path (application/alerts.py, webhook_alerts.py) need a warning carrier before a stage/prod heavy-read alert can exist? Today it sends only failures.

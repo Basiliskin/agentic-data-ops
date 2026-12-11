@@ -32,7 +32,9 @@ from adops.domain.heavy_read import (
     heavy_action,
     heavy_note,
     judge_heavy_read,
+    needs_batched_read,
     needs_heavy_slot,
+    needs_staging_load,
 )
 from adops.domain.pipeline import SyncTable
 
@@ -377,6 +379,79 @@ def verdict_of(facts_, kind=ReadKind.FULL_REFRESH, approval_=None):
 )
 def test_every_heavy_read_takes_the_slot_but_an_unmeasured_cursor_run_does_not(verdict, expected):
     assert needs_heavy_slot(verdict) is expected
+
+
+STAGED_OUTCOMES = {
+    HeavyOutcome.APPROVED,
+    HeavyOutcome.UNAPPROVED,
+    HeavyOutcome.STALE,
+    HeavyOutcome.SIZE_UNKNOWN,
+}
+WHOLE_TABLE_REPLACES = {
+    ReadKind.FULL_REFRESH,
+    ReadKind.RELOAD_PII_TIGHTENING,
+    ReadKind.RELOAD_REDACTION_CHANGE,
+    ReadKind.RELOAD_PII_CLEANUP,
+    ReadKind.RELOAD_WAREHOUSE_SWITCH,
+}
+
+
+@pytest.mark.parametrize("kind", list(ReadKind))
+@pytest.mark.parametrize("outcome", list(HeavyOutcome))
+def test_only_a_heavy_whole_table_replace_loads_through_a_staging_copy(outcome, kind):
+    verdict = heavy_read.HeavyVerdict(outcome, kind, facts(), LIMIT)
+
+    expected = outcome in STAGED_OUTCOMES and kind in WHOLE_TABLE_REPLACES
+    assert needs_staging_load(verdict) is expected
+
+
+@pytest.mark.parametrize(
+    ("verdict", "expected"),
+    [
+        (verdict_of(facts(rows=2_000_000), approval_=approval()), True),
+        (verdict_of(facts(rows=2_000_000)), True),
+        (verdict_of(facts(rows=9_000_000), approval_=approval()), True),
+        (verdict_of(facts(rows=None, bytes=None)), True),
+        (verdict_of(facts(rows=2_000_000), ReadKind.RELOAD_PII_CLEANUP), True),
+        (verdict_of(facts()), False),
+        (verdict_of(facts(rows=None, bytes=None), ReadKind.INCREMENTAL_FIRST_RUN), False),
+        (verdict_of(cursor_run(5_000_000), ReadKind.INCREMENTAL_CURSOR), False),
+        (verdict_of(facts(rows=2_000_000), ReadKind.BACKFILL), False),
+    ],
+    ids=[
+        "approved",
+        "unapproved",
+        "stale",
+        "size-unknown",
+        "pii-reload",
+        "light",
+        "size-unknown-incremental-first-run",
+        "big-incremental-cursor-run",
+        "backfill",
+    ],
+)
+def test_judged_reads_that_load_through_a_staging_copy(verdict, expected):
+    assert needs_staging_load(verdict) is expected
+
+
+@pytest.mark.parametrize("kind", list(ReadKind))
+@pytest.mark.parametrize("outcome", list(HeavyOutcome))
+def test_a_heavy_whole_table_replace_or_incremental_first_run_is_read_in_batches(outcome, kind):
+    verdict = heavy_read.HeavyVerdict(outcome, kind, facts(), LIMIT)
+
+    batched_kinds = WHOLE_TABLE_REPLACES | {ReadKind.INCREMENTAL_FIRST_RUN}
+    assert needs_batched_read(verdict) is (outcome in STAGED_OUTCOMES and kind in batched_kinds)
+
+
+def test_every_staged_read_is_also_read_in_batches():
+    for outcome in HeavyOutcome:
+        for kind in ReadKind:
+            verdict = heavy_read.HeavyVerdict(outcome, kind, facts(), LIMIT)
+            assert not needs_staging_load(verdict) or needs_batched_read(verdict)
+
+
+def test_needs_staging_load_sits_in_the_domain_next_to_needs_heavy_slot():
+    assert needs_staging_load.__module__ == needs_heavy_slot.__module__ == heavy_read.__name__
 
 
 VERDICTS = {

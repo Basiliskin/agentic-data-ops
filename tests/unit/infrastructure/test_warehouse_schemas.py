@@ -17,6 +17,7 @@ from adops.application.ports import (
     ResolvedWarehouse,
     WarehouseUnreachable,
 )
+from adops.domain.branch_environment import SchemaLayout
 from adops.domain.freshness import AlertedState
 from adops.domain.schema_snapshot import TableShape
 from adops.infrastructure import adops_store, warehouse_schemas
@@ -34,6 +35,7 @@ from adops.infrastructure.adops_store import (
     WarehouseSnapshotStore,
 )
 from adops.infrastructure.dlt_sync import warehouse_destination
+from adops.infrastructure.staging_load import staging_schema
 from adops.infrastructure.warehouse_lock import PIPELINE_LOCK_NAMESPACE
 from adops.infrastructure.warehouse_schemas import (
     ADOPS_DDL_LOCK_KEY,
@@ -158,6 +160,24 @@ def test_drop_branch_removes_exactly_the_branchs_schemas(warehouses):
     assert set(dropped.schemas) == FEAT
     assert warehouses.warehouse.schemas() == before - FEAT
     assert STAGE_SCHEMAS | NEIGHBOURS <= warehouses.warehouse.schemas()
+
+
+def test_drop_branch_drops_the_branchs_staging_copy_and_keeps_stages(warehouses):
+    branch_copy = staging_schema(SchemaLayout.for_branch("br_feat"), "shop")
+    stage_copy = staging_schema(SchemaLayout.default(), "shop")
+    warehouses.create({branch_copy, stage_copy})
+
+    dropped = drop_branch(
+        warehouses.settings(),
+        "feat",
+        warehouses.env(),
+        warehouses.admin(),
+        LocalBranchState(warehouses.project),
+    )
+
+    assert dropped.schemas == (branch_copy,)
+    assert stage_copy in warehouses.warehouse.schemas()
+    assert branch_copy not in warehouses.warehouse.schemas()
 
 
 def test_dropping_a_branch_twice_succeeds(warehouses):
