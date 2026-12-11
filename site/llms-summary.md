@@ -15,9 +15,18 @@
   before it is loaded, and `redact:` rules (built-in email, phone, card, ip, iban, or your own
   regex) replace personal data inside free text. Unmarked columns get a warning when their names
   or a sample of their first 1,000 values look like personal data (counts only, never values).
+- Heavy Reads: a table read over `heavy_limit` (default 1 million rows or 1 GB) should have a
+  `heavy:` approval in Git. Its size is checked at Sync start from Source statistics; unapproved,
+  stale or unmeasured reads only add a warning Step note (no alert, exit code unchanged). One
+  Heavy Read runs per Server at a time. A heavy Full Refresh loads into a hidden Staging Copy and
+  one Swap after every Check passes, so a failure keeps Yesterday's Table. On DuckDB a Free-Space
+  Check needs 1.5x the staged size free or fails the Step before reading (skipped with a note on
+  Postgres). MongoDB reads heavy collections in Batches from one cursor.
 - The home page shows a replay of a real terminal session and a Comparison section: a star
   scorecard (maintainer's own scores, as of 2026-12-04; connectors and observability re-checked 2026-12-07
-  for 0.9, scores kept) against mature SaaS taken together, then
+  for 0.9, scores kept; re-checked 2026-12-11 for 0.10, scores kept: reliability for Heavy Reads,
+  which keep Yesterday's Table on a failed heavy Full Refresh but still run on one VM, and data
+  privacy for PII protection before load) against mature SaaS taken together, then
   a feature table against Fivetran, dbt Cloud, Dagster+, Hightouch, Monte Carlo and DIY Airbyte +
   Airflow.
 - Scorecard, adops vs mature SaaS (out of 5): cost 5/2, self-hosting 5/1, data privacy 5/3,

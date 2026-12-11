@@ -18,7 +18,7 @@ One `uv tool install adops` gives you the whole data pipeline: extract and load,
 schedule, deploy and reverse sync, already wired together. You don't have to connect a loader (such
 as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yourself.
 
-> **Status: 0.9.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
+> **Status: 0.10.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
 > through GitHub (pull request → stage → release → prod) is proven on real self-hosted runners.
 > `adops init` starts your own Project with a working Starter Pipeline, and `adops upgrade` keeps
 > it current. Docs and a comparison with SaaS tools: https://basiliskin.github.io/agentic-data-ops/
@@ -52,6 +52,17 @@ as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yo
   Each row is changed before it is loaded, so the raw value never reaches the Warehouse, and columns
   you haven't marked get a warning when their names or first 1,000 values look like personal data.
   See [personal data](#keep-personal-data-out-of-the-warehouse).
+- **Heavy Reads are approved in Git.** A table read bigger than `heavy_limit` (by default 1 million
+  rows or 1 GB) is a Heavy Read and should carry a `heavy:` approval committed through Git. Its size
+  is checked at Sync start from the Source's own statistics, without reading rows. An unapproved,
+  stale or unmeasured Heavy Read only gets a warning Step note: the run, its exit code and alerts
+  don't change. Only one Heavy Read runs per Server at a time. A heavy Full Refresh loads into a
+  hidden Staging Copy, and one Swap makes it visible only after every Check passes, so a failed
+  Check, a Breaking Change, an error or a killed run keeps Yesterday's Table. On a DuckDB Warehouse
+  a Free-Space Check first needs 1.5x the staged size free, and otherwise fails the Step before
+  reading the Source (on Postgres it is skipped with a note). MongoDB reads a heavy collection in
+  Batches from one cursor. See
+  [ADR-0018](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md).
 - **Self-hosted, secrets stay with you.** No hosted data service to sign up for: it runs on your
   machines, with GitHub only for pull requests and deploys. Warehouse passwords stay in each
   machine's `.env` and never go to GitHub or to the AI model.
@@ -419,6 +430,13 @@ update the Server with [Upgrade a Server](https://github.com/Basiliskin/agentic-
 - **Personal data**: a per-column `pii:` setting drops or hashes (HMAC-SHA256) a value before it
   is loaded, or redacts emails, cards and your own patterns inside free text; `keep` is raw only in
   stage and prod. Unmarked columns are sampled and get a counts-only warning.
+- **Heavy Reads**: a table over `heavy_limit` is sized at Sync start from Source statistics and
+  should have a `heavy:` approval in Git; unapproved, stale or unmeasured reads only add a warning
+  Step note. The Heavy Read Slot allows one Heavy Read per Server at a time. A heavy Full Refresh
+  loads into a Staging Copy (`heavy_<source>`) and a Swap after the Checks keeps Yesterday's Table
+  on failure; on DuckDB a Free-Space Check (1.5x the staged size) fails the Step before reading,
+  and on Postgres it is skipped with a note. MongoDB loads heavy collections in Batches of 10,000
+  documents from one cursor.
 - **Environments**: dev, stage and prod are fully separate. **Branch Environments** build a pull
   request into `br_<branch>__*` schemas in stage's warehouse, rebuild only changed Steps and read
   stage's results for the rest.
