@@ -1,0 +1,28 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-45-ship-0-10-release-roadmap.json",
+  "roadmapTask": "release 0.10.0 with horizons 40-44 (PII protection, redaction rules, sampled PII warning, heavy reads parts 1-2) plus site wording; fix the flaky rollback timing test",
+  "createdAt": "2026-12-11T13:55:14Z",
+  "updatedAt": "2026-12-11T13:55:14Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "loosen-rollback-busy-warehouse-time-limit",
+      "status": "in-progress",
+      "attempts": 1,
+      "startedAt": "2026-12-11T13:55:14Z",
+      "baseRef": "19c579d847aebe3b6a9ec0d63afed77842b1f15b",
+      "baseDirty": true,
+      "notes": "Already dirty at start (planning docs): MAP.md, blockers.md, decisions.md, discoveries.md, state.md, archive/discoveries-through-horizon-40.md, horizon-45 roadmap .json/.md."
+    },
+    {
+      "phaseId": "bump-version-and-heavy-read-wording",
+      "status": "not-started",
+      "attempts": 0
+    },
+    {
+      "phaseId": "push-tag-and-publish-0-10-0",
+      "status": "not-started",
+      "attempts": 0
+    }
+  ]
+}

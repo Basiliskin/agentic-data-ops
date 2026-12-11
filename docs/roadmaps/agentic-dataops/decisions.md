@@ -331,3 +331,10 @@
 - 2026-12-11 | horizon 44 | DUCKDB_PEAK_MULTIPLIER = 1.5 x Source-statistics size for the Free-Space Check — because the peak was 0.71x on 1M rows with the load package deleted before the Swap (1.04x if kept)
 - 2026-12-11 | horizon 44 | Separate DuckDB Staging File stays deferred — because the file kept freed blocks after CHECKPOINT (85.5 to 170.9 MB) but the next heavy run reused them (129.0 MB)
 - 2026-12-11 | horizon 44 | No dlt schema copying after a Swap — because the Step's own pipeline learned Swap-created tables and columns from the Warehouse on its next load (measured)
+- 2026-12-11 | horizon 45 | Release h40-h44 as adops 0.10.0 (minor bump: pii:, pii_rules:, sampled PII warning, heavy: approval + Staging Copy/Swap, new regex dependency) — user choice
+- 2026-12-11 | horizon 45 | Flaky rollback busy-Warehouse test: wall-clock limit loosened 5 s -> 60 s (still far below the 30-min lock wait); no skip/xfail; other wall-clock asserts left as they are — user choice
+- 2026-12-11 | horizon 45 | 0.10.0 site/README wording adds Heavy Reads within ADR-0018 (warn-only approvals, DuckDB Free-Space Check fails the Step) and Status 0.10.x; scorecard re-dated — user choice
+- 2026-12-11 | horizon 45 | 0.10.0 proof bar = h39's: all 7 ci.yml jobs + pages.yml green on the exact tagged SHA, release.yml publish, clean 3.13 install with regex — user choice
+- 2026-12-11 | horizon 45 | Old question on first Promotion user feedback dropped (no feedback exists); reopen only if feedback arrives — user choice
+- 2026-12-11 | horizon 45 | The extended E2E is enough proof that a PR's record is exercised in its Branch before merge — user choice
+- 2026-12-11 | horizon 45 | The Mongo Incremental shape-check question is answered by the shipped 0.9.0 / h38 Incremental Mongo work — user choice

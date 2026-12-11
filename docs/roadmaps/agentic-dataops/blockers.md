@@ -45,7 +45,7 @@
 - 2026-11-21 | horizon 8 | How does an Environment know it already applied an accepted-change record, and what happens if the Source has drifted again by the time the record is applied? — resolved by decision 2026-11-22
 - 2026-11-21 | horizon 8 | After a Server crash, how should runs left STARTED be cleared so the skip-overlap rule does not skip every later tick: Dagster run monitoring, a startup sweep, or both? — resolved by decision 2026-11-22
 - 2026-11-21 | horizon 8 | What does the Assistant need from the MCP server beyond edit/validate/test-connection/run/Preview/read-logs, and how does server code tell a dev/Branch request from stage/prod — resolved by decision 2026-11-21
-- 2026-11-21 | horizon 8 | What did the first user feedback on Promotion say (runner setup, fork policy, 30-minute lock), and does any of it change horizon-8 choices?
+- 2026-11-21 | horizon 8 | What did the first user feedback on Promotion say (runner setup, fork policy, 30-minute lock), and does any of it change horizon-8 choices? — resolved by decision 2026-12-11 (dropped: no feedback yet)
 - 2026-11-21 | horizon 8 | Without GitHub Enterprise a private repo's prod has no required reviewers: is "only writers can publish releases" an acceptable prod gate, or should — resolved by decision 2026-11-27 (Promotion trials)
 - 2026-11-21 | horizon 9 | Does horizon 9 land as planned? The next horizon builds on mcp_server.py's guard helper, error mapping and mcp_harness.assert_no_secret. Check their real names and signatures — resolved by decision 2026-11-21
 - 2026-11-21 | horizon 9 | drop_project_branch takes stage's Warehouse lock but has no lock_timeout path. Can it fail fast like run/preview without changing the CLI's 30-minute wait? — resolved by decision 2026-11-21
@@ -60,7 +60,7 @@
 - 2026-11-22 | horizon 13 | Did h13 settle on the parenthesised BreakingChange.message wording ('<col> retyped (<from> -> <to>)') for record files? The analysis draft used a form without parens. Check the — resolved by decision 2026-11-22
 - 2026-11-22 | horizon 13 | Is a UTC-timestamp record id (<ts>-<pipeline>-<table>) unique enough? Two accept-schema runs in the same second, or on two machines, could collide. Nothing yet says what happens — resolved by decision 2026-11-22
 - 2026-11-22 | horizon 13 | When dev accept-schema finds changes that an existing unapplied record already covers, should it write a second, duplicate record? No rule exists yet. — resolved by decision 2026-11-22
-- 2026-11-22 | horizon 13 | With fresh Branch baselines and deferred Sync Steps, how often will a PR's record actually be exercised in its Branch before merge? Is the extended E2E enough proof?
+- 2026-11-22 | horizon 13 | With fresh Branch baselines and deferred Sync Steps, how often will a PR's record actually be exercised in its Branch before merge? Is the extended E2E — resolved by decision 2026-12-11 (extended e2e is enough)
 - 2026-11-22 | horizon 13 | Does the 20-minute e2e budget (g4) still have room for the extra stage runs in test_demo_incremental_breaking_change_and_missing_table on both Postgres and DuckDB? — resolved
 - 2026-11-27 | horizon 17 | Did horizon 17 ship as planned? At brief time src/adops/infrastructure/release_folders.py and src/adops/interface/release_command.py do not exist yet. — resolved by decision 2026-11-27 (horizon 17 completed)
 - 2026-11-27 | horizon 17 | Does a deploy need a new store for 'new accepted-change record'? The Warehouse may already be enough: schema_snapshot_store.py and accept_schema.py hold — resolved by decision 2026-11-27 (Deploy State table)
@@ -93,7 +93,7 @@
 - 2026-12-04 | horizon 30 | flaky test_a_warehouse_switch_prints_one_line_with_the_kept_folder_only (port "5433" vs timestamp digits) — resolved by decision 2026-12-05 (already fixed in f45af61)
 - 2026-12-04 | horizon 30 | Slow-run trial blocked: add a phase where run_status holds up to ~25 s while running and the Skills say not to end the turn while running, then repeat the trial — user chose REPLAN — resolved
 - 2026-12-04 | horizon 31 | GoatCounter code 'adops' in scripts/build_site.py needed a real GoatCounter account before the Pages deploy — resolved: user created the adops site 2026-12-04
-- 2026-12-06 | horizon 37 | How will the Mongo shape check measure Incremental documents before writing? Preflight has to read only the documents past the stored cursor, so preflight must read dlt state from — see horizon-37 roadmap.md
+- 2026-12-06 | horizon 37 | How will the Mongo shape check measure Incremental documents before writing? Preflight has to read only the documents past — see horizon-37 roadmap.md — resolved by decision 2026-12-11 (answered by 0.9.0 / h38)
 - 2026-12-06 | horizon 37 | Does dlt 1.32 merge on `_id` with root_key propagation really remove every Child row of a re-merged parent when the Child key columns are our own (parent `_id` plus list position, or — see horizon-37 roadmap.md
 - 2026-12-06 | horizon 37 | On Incremental, how does `adops backfill` find the cursor's type (date, datetime, ObjectId, number) for a Mongo table without sa.inspect? Can the type of the saved last_value be — see — see horizon-37 roadmap.md
 - 2026-12-06 | horizon 37 | When a Child table goes missing on an Incremental run, is that a Breaking Change? The document rules count a missing column as dropped only on Full Refresh. Does the same mode rule — see horizon-37 roadmap.md
@@ -124,3 +124,4 @@
 - 2026-12-10 | horizon 44 | Can the SQL preflight exact COUNT(*) be replaced by a statistics estimate now that the Staging Copy row count is measured before the Swap, without weakening source_rows?
 - 2026-12-10 | horizon 44 | With drop-first kept, a failed heavy pii reload leaves the table missing until the next run; is that acceptable, or should pii reloads also use the Swap?
 - 2026-12-10 | horizon 44 | Does the alerts path (application/alerts.py, webhook_alerts.py) need a warning carrier before a stage/prod heavy-read alert can exist? Today it sends only failures.
+- 2026-12-11 | horizon 45 | Loosen or rework these wall-clock asserts if they flake on CI? test_pii_redact.py:102,159; test_otel_export.py:379,428,438; test_connection_probe.py:78; test_run_command.py:2940-2945
