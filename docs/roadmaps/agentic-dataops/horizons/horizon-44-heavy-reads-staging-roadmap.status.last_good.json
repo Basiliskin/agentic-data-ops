@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-44-heavy-reads-staging-roadmap.json",
   "roadmapTask": "plan heavy reads part 2 — the ADR-0018 items deferred from horizon 43",
   "createdAt": "2026-12-11T04:36:00Z",
-  "updatedAt": "2026-12-11T10:47:16Z",
+  "updatedAt": "2026-12-11T11:31:17Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -483,12 +483,25 @@
     },
     {
       "phaseId": "test-staged-loads-on-real-sources",
-      "status": "in-progress",
+      "status": "awaiting-verification",
       "attempts": 1,
       "startedAt": "2026-12-11T10:47:16Z",
       "baseRef": "3086ae7f59c8f8ce0119295e3d251b363c864a3c",
       "baseDirty": true,
-      "notes": "already dirty at start (phases 1-5 uncommitted): docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/next-horizon-brief.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/accept_schema.py,src/adops/application/heavy_reads.py,src/adops/application/ports.py,src/adops/application/run_lifecycle.py,src/adops/application/run_pipeline.py,src/adops/domain/heavy_read.py,src/adops/infrastructure/dlt_sync.py,src/adops/infrastructure/mongo_feed.py,src/adops/infrastructure/mongo_source.py,src/adops/interface/run_command.py,tests/unit/application/fakes.py,tests/unit/application/run_lifecycle_fakes.py,tests/unit/application/test_accept_schema.py,tests/unit/application/test_heavy_reads.py,tests/unit/application/test_run_pipeline.py,tests/unit/application/test_sampled_pii_notes.py,tests/unit/domain/test_heavy_read.py,tests/unit/infrastructure/mongo_fakes.py,tests/unit/infrastructure/test_dagster_orchestrator.py,tests/unit/infrastructure/test_dlt_sync.py,tests/unit/infrastructure/test_warehouse_schemas.py,tests/unit/interface/test_mcp_server.py,tests/unit/interface/test_run_command.py,tests/unit/interface/test_server.py,docs/roadmaps/agentic-dataops/horizons/horizon-44-heavy-reads-staging-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-44-heavy-reads-staging-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-44-heavy-reads-staging-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-44-heavy-reads-staging-roadmap.status.last_good.json,src/adops/domain/free_space.py,src/adops/infrastructure/disk_space.py,src/adops/infrastructure/mongo_batches.py,src/adops/infrastructure/staging_load.py,tests/unit/application/test_free_space_check.py,tests/unit/domain/test_free_space.py,tests/unit/infrastructure/test_disk_space.py,tests/unit/infrastructure/test_mongo_batches.py,tests/unit/infrastructure/test_staging_load.py"
+      "notes": "already dirty at start (phases 1-5 uncommitted): docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/next-horizon-brief.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/accept_schema.py,src/adops/application/heavy_reads.py,src/adops/application/ports.py,src/adops/application/run_lifecycle.py,src/adops/application/run_pipeline.py,src/adops/domain/heavy_read.py,src/adops/infrastructure/dlt_sync.py,src/adops/infrastructure/mongo_feed.py,src/adops/infrastructure/mongo_source.py,src/adops/interface/run_command.py,tests/unit/application/fakes.py,tests/unit/application/run_lifecycle_fakes.py,tests/unit/application/test_accept_schema.py,tests/unit/application/test_heavy_reads.py,tests/unit/application/test_run_pipeline.py,tests/unit/application/test_sampled_pii_notes.py,tests/unit/domain/test_heavy_read.py,tests/unit/infrastructure/mongo_fakes.py,tests/unit/infrastructure/test_dagster_orchestrator.py,tests/unit/infrastructure/test_dlt_sync.py,tests/unit/infrastructure/test_warehouse_schemas.py,tests/unit/interface/test_mcp_server.py,tests/unit/interface/test_run_command.py,tests/unit/interface/test_server.py,docs/roadmaps/agentic-dataops/horizons/horizon-44-heavy-reads-staging-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-44-heavy-reads-staging-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-44-heavy-reads-staging-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-44-heavy-reads-staging-roadmap.status.last_good.json,src/adops/domain/free_space.py,src/adops/infrastructure/disk_space.py,src/adops/infrastructure/mongo_batches.py,src/adops/infrastructure/staging_load.py,tests/unit/application/test_free_space_check.py,tests/unit/domain/test_free_space.py,tests/unit/infrastructure/test_disk_space.py,tests/unit/infrastructure/test_mongo_batches.py,tests/unit/infrastructure/test_staging_load.py | changed: tests/connectors/test_staged_loads.py (new), tests/connectors/conftest.py, docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md, GLOSSARY.md. Connector cases (swap, failed declared Check keeps rows, Free-Space refusal) x mysql/mssql/mongodb (+ mariadb via -k mysql), Mongo Batches of 2 and Child rows; conftest gains FixedFreeSpace + ProjectOnDisk.run(free_space=) and a mongo_batches fixture (monkeypatch, recorded sizes); ADR-0018 second round marked decided, Deferred list rewritten; GLOSSARY Heavy read fixed + 5 entries. Local: connectors 100 passed (mysql 8.4, mssql 2022, mongo 8), 32 passed on mariadb 11.4; unit 5228 passed 100% cov; ruff, Identifier Guard green. Draft PR to follow.",
+      "unplannedFiles": [],
+      "failures": [
+        {
+          "at": "2026-12-11T11:16:46Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "gate",
+          "gate": "CI unit job (PR #9 run 48769395493)",
+          "detail": "FAILED tests/unit/interface/test_rollback_command.py::test_a_busy_warehouse_is_refused_at_once - assert (752.33 - 745.77) < 5",
+          "resolvedBy": "retry",
+          "resolution": "timing flake on a slow runner in code this horizon did not touch; failed job rerun green, unchanged; recorded in discoveries.md"
+        }
+      ]
     }
   ]
 }
