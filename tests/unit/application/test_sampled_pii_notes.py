@@ -68,7 +68,9 @@ class SamplingSync(RecordingSync):
 
     rows: dict[str, list[dict[str, object]]] = field(default_factory=dict)
 
-    def sync(self, step: SyncStep, source, warehouse: ResolvedWarehouse) -> SyncResult:
+    def sync(
+        self, step: SyncStep, source, warehouse: ResolvedWarehouse, staged: frozenset[str]
+    ) -> SyncResult:
         counts: list[SampledPiiCount] = []
         for table in step.tables:
             counter = PiiSampleCounter(table.name, lambda _: True)
@@ -78,7 +80,7 @@ class SamplingSync(RecordingSync):
                     counter.observe(column, value)
             counts += counter.counts()
         self.sampled_pii = tuple(counts)
-        return super().sync(step, source, warehouse)
+        return super().sync(step, source, warehouse, staged)
 
 
 def sampling_sync(**options: object) -> SamplingSync:

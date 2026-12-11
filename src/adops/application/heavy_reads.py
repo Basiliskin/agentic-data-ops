@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from adops.application.ports import HeavyReadSlot, ResolvedSource, ResolvedWarehouse, Sync
 from adops.domain.checks import SyncMode
+from adops.domain.free_space import total_bytes
 from adops.domain.heavy_read import (
     HeavyAction,
     HeavyFacts,
@@ -17,7 +18,9 @@ from adops.domain.heavy_read import (
     heavy_action,
     heavy_note,
     judge_heavy_read,
+    needs_batched_read,
     needs_heavy_slot,
+    needs_staging_load,
 )
 from adops.domain.pipeline import SyncStep, SyncTable
 
@@ -141,6 +144,34 @@ class HeavyReads:
     def slot_tables(self) -> tuple[str, ...]:
         """The tables that need the Heavy Read Slot, in Step order."""
         return tuple(name for name, verdict in self._verdicts.items() if needs_heavy_slot(verdict))
+
+    @property
+    def staged_tables(self) -> frozenset[str]:
+        """The heavy Full Refresh tables that load through a Staging Copy and a Swap."""
+        return frozenset(
+            table.name
+            for table in self.step.tables
+            if table.mode is SyncMode.FULL_REFRESH
+            and needs_staging_load(self._verdicts[table.name])
+        )
+
+    @property
+    def batched_tables(self) -> frozenset[str]:
+        """The heavy tables whose rows are read in Batches: every staged table, and heavy
+        Incremental first runs, which load straight into the visible table."""
+        return frozenset(
+            name for name, verdict in self._verdicts.items() if needs_batched_read(verdict)
+        )
+
+    @property
+    def staged_in_order(self) -> tuple[str, ...]:
+        staged = self.staged_tables
+        return tuple(table.name for table in self.step.tables if table.name in staged)
+
+    @property
+    def staged_bytes(self) -> int | None:
+        """The staged tables' summed Source-statistics size; None when any is unmeasured."""
+        return total_bytes(self.facts.get(name, UNMEASURED).bytes for name in self.staged_in_order)
 
     def _judge(self, table: SyncTable, cause: ReadKind | None) -> None:
         facts = self.facts.get(table.name, UNMEASURED)

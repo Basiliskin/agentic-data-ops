@@ -230,8 +230,9 @@ def test_table_missing_from_preflight_report_counts_as_not_in_source():
     sync = RecordingSync()
     original = sync.preflight
 
-    def preflight_without_orders(step, source, warehouse):
-        return {k: v for k, v in original(step, source, warehouse).items() if k != "orders"}
+    def preflight_without_orders(step, source, warehouse, batched):
+        facts = original(step, source, warehouse, batched)
+        return {k: v for k, v in facts.items() if k != "orders"}
 
     sync.preflight = preflight_without_orders  # type: ignore[method-assign]
 
@@ -847,9 +848,9 @@ def test_the_clock_is_read_after_the_load_once_per_step():
     sync = RecordingSync(load_facts=MEASURED)
     original = sync.sync
 
-    def sync_then_note(step, source, warehouse):
+    def sync_then_note(step, source, warehouse, staged):
         assert clock.reads == len([c for c in sync.calls if c[0] == "sync"])
-        return original(step, source, warehouse)
+        return original(step, source, warehouse, staged)
 
     sync.sync = sync_then_note  # type: ignore[method-assign]
 
@@ -5078,7 +5079,7 @@ def test_a_reloaded_table_is_judged_as_a_reload_before_it_is_read_again(
     result = reload(sync)
 
     assert result.succeeded
-    assert sync.events[:7] == [
+    assert sync.events[:8] == [
         ("heavy_facts", "customers"),
         ("judge", ReadKind.FULL_REFRESH),
         ("preflight", "customers"),
@@ -5086,6 +5087,7 @@ def test_a_reloaded_table_is_judged_as_a_reload_before_it_is_read_again(
         ("judge", kind),
         ("preflight", "customers"),
         ("sync", "customers"),
+        ("swap", "customers"),
     ]
     assert heavy_note_of(result.steps[0].notes, "customers").endswith(f"to the table ({cause})")
 
@@ -5101,8 +5103,23 @@ def test_a_collection_is_measured_before_its_documents_are_read(monkeypatch):
         ("judge", ReadKind.FULL_REFRESH),
         ("preflight", "orders"),
         ("sync", "orders"),
+        ("swap", "orders"),
     ]
     assert heavy_note_of(outcome.notes, "orders")
+
+
+def test_a_failed_child_check_discards_the_heavy_collections_staging_copy():
+    store = FakeSnapshotStore()
+    loads = {"orders__items": ChildLoadFacts(rows_written=1, duplicate_keys=1, null_keys=0)}
+    sync = mongo_sync(heavy={"orders": BIG}, child_load_facts=loads)
+
+    with pytest.raises(CheckFailedError, match="orders__items: key_unique failed"):
+        mongo_step(store)(sync)
+
+    assert sync.events[-2:] == [("sync", "orders"), ("discard", "orders")]
+    assert ("swap", "orders") not in sync.events
+    assert sync.staged[-1] == ("discard", {"orders"})
+    assert store.saves == []
 
 
 def test_a_reloaded_collection_is_judged_again_before_its_second_read(monkeypatch):
@@ -5123,6 +5140,7 @@ def test_a_reloaded_collection_is_judged_again_before_its_second_read(monkeypatc
         ("judge", ReadKind.RELOAD_PII_CLEANUP),
         ("preflight", "orders"),
         ("sync", "orders"),
+        ("swap", "orders"),
     ]
     assert heavy_note_of(outcome.notes, "orders").endswith(
         "(reloaded whole because a pii change was accepted)"
@@ -5201,13 +5219,14 @@ def test_a_step_holding_the_slot_from_the_start_does_not_take_it_again_for_a_rel
 
     assert result.succeeded
     assert slot.count("enter") == slot.count("exit") == 1
-    assert sync.events[:7] == [
+    assert sync.events[:8] == [
         ("heavy_facts", "customers"),
         ("slot", "enter"),
         ("preflight", "customers"),
         ("drop_tables_for_reload", "customers"),
         ("preflight", "customers"),
         ("sync", "customers"),
+        ("swap", "customers"),
         ("slot", "exit"),
     ]
 
@@ -5229,5 +5248,6 @@ def test_a_reloaded_collection_takes_the_slot_before_its_second_read():
         ("drop_tables_for_reload", "orders"),
         ("preflight", "orders"),
         ("sync", "orders"),
+        ("swap", "orders"),
         ("slot", "exit"),
     ]

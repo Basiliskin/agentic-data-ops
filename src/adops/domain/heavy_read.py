@@ -270,6 +270,34 @@ def needs_heavy_slot(verdict: HeavyVerdict) -> bool:
     return True
 
 
+STAGED_OUTCOMES = frozenset(
+    {HeavyOutcome.APPROVED, HeavyOutcome.UNAPPROVED, HeavyOutcome.STALE, HeavyOutcome.SIZE_UNKNOWN}
+)
+STAGED_KINDS = frozenset(
+    {
+        ReadKind.FULL_REFRESH,
+        ReadKind.RELOAD_PII_TIGHTENING,
+        ReadKind.RELOAD_REDACTION_CHANGE,
+        ReadKind.RELOAD_PII_CLEANUP,
+        ReadKind.RELOAD_WAREHOUSE_SWITCH,
+    }
+)
+
+
+def needs_staging_load(verdict: HeavyVerdict) -> bool:
+    """A heavy whole-table replace loads into a Staging Copy so yesterday's table survives a
+    failed Check; Incremental reads have no table to keep or hold a cursor the copy would lose."""
+    return verdict.outcome in STAGED_OUTCOMES and verdict.kind in STAGED_KINDS
+
+
+def needs_batched_read(verdict: HeavyVerdict) -> bool:
+    """A heavy read that replaces a whole table, or starts an Incremental one, is read in
+    Batches rather than held in memory; cursor runs and backfills read only part of a table."""
+    return verdict.outcome in STAGED_OUTCOMES and (
+        verdict.kind in STAGED_KINDS or verdict.kind is ReadKind.INCREMENTAL_FIRST_RUN
+    )
+
+
 def _is_cursor_run(verdict: HeavyVerdict) -> bool:
     return verdict.kind is ReadKind.INCREMENTAL_CURSOR and verdict.facts.saved_cursor
 

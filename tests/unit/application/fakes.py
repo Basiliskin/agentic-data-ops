@@ -236,8 +236,14 @@ class RecordingSync:
     sampled_pii: tuple[SampledPiiCount, ...] = ()
     heavy: dict[str, HeavyFacts] = field(default_factory=dict)
     fail_heavy_facts: Exception | None = None
-    # heavy_facts, preflight, sync and drop_tables_for_reload in the order they were called.
+    fail_swap: Exception | None = None
+    fail_discard: Exception | None = None
+    # heavy_facts, preflight, sync, swap, discard and drop_tables_for_reload in call order.
     events: list[tuple[str, str]] = field(default_factory=list)
+    # The staged tables each sync, swap and discard call was given, in call order.
+    staged: list[tuple[str, frozenset[str]]] = field(default_factory=list)
+    # The batched tables each preflight call was given.
+    batched: list[frozenset[str]] = field(default_factory=list)
 
     def heavy_facts(
         self,
@@ -252,10 +258,15 @@ class RecordingSync:
         return self.heavy.get(table.name, LIGHT)
 
     def preflight(
-        self, step: SyncStep, source: ResolvedConnection, warehouse: ResolvedWarehouse
+        self,
+        step: SyncStep,
+        source: ResolvedConnection,
+        warehouse: ResolvedWarehouse,
+        batched: frozenset[str] = frozenset(),
     ) -> Mapping[str, SourceFacts]:
         self.calls.append(("preflight", step.name))
         self.events.append(("preflight", step.name))
+        self.batched.append(batched)
         self.connections.append(source)
         self.sources.append(source)
         if step.name in self.fail_preflight_of:
@@ -268,10 +279,15 @@ class RecordingSync:
         }
 
     def sync(
-        self, step: SyncStep, source: ResolvedConnection, warehouse: ResolvedWarehouse
+        self,
+        step: SyncStep,
+        source: ResolvedConnection,
+        warehouse: ResolvedWarehouse,
+        staged: frozenset[str],
     ) -> SyncResult:
         self.calls.append(("sync", step.name))
         self.events.append(("sync", step.name))
+        self.staged.append(("sync", staged))
         self.connections.append(warehouse)
         if step.name in self.fail_sync_of:
             raise self.fail_sync_of[step.name]
@@ -288,6 +304,18 @@ class RecordingSync:
             child_load_facts=self.child_load_facts,
             sampled_pii=self.sampled_pii,
         )
+
+    def swap(self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]) -> None:
+        self.events.append(("swap", step.name))
+        self.staged.append(("swap", staged))
+        if self.fail_swap is not None:
+            raise self.fail_swap
+
+    def discard(self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]) -> None:
+        self.events.append(("discard", step.name))
+        self.staged.append(("discard", staged))
+        if self.fail_discard is not None:
+            raise self.fail_discard
 
     def make_columns_nullable(
         self,
@@ -868,6 +896,18 @@ class FakeLocks:
 
     def mark(self, event: str) -> None:
         self.events.append((event,))
+
+
+@dataclass
+class FakeFreeSpace:
+    """The FreeSpace port in memory: hands out `free` in turn, repeating the last value."""
+
+    free: list[int | None] = field(default_factory=lambda: [10**15])
+    asked: list[tuple[ResolvedDuckDb, str]] = field(default_factory=list)
+
+    def free_bytes(self, warehouse: ResolvedDuckDb, environment: str) -> int | None:
+        self.asked.append((warehouse, environment))
+        return self.free[min(len(self.asked), len(self.free)) - 1]
 
 
 @dataclass

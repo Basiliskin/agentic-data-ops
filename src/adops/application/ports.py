@@ -146,6 +146,15 @@ class HeavyReadSlot(Protocol):
         ...
 
 
+class FreeSpace(Protocol):
+    """The free disk a heavy read into a DuckDB Warehouse can use."""
+
+    def free_bytes(self, warehouse: ResolvedDuckDb, environment: str) -> int | None:
+        """The smaller of the free bytes by the Warehouse file and by the Environment's dlt
+        state folder; None when either cannot be measured."""
+        ...
+
+
 @dataclass(frozen=True)
 class SyncResult:
     rows_loaded: Mapping[str, int]
@@ -170,12 +179,34 @@ class Sync(Protocol):
         ...
 
     def preflight(
-        self, step: SyncStep, source: ResolvedSource, warehouse: ResolvedWarehouse
-    ) -> Mapping[str, SourceFacts]: ...
+        self,
+        step: SyncStep,
+        source: ResolvedSource,
+        warehouse: ResolvedWarehouse,
+        batched: frozenset[str],
+    ) -> Mapping[str, SourceFacts]:
+        """Measure the Step's tables before any load; a `batched` table's rows are not kept,
+        so its load reads them again a Batch at a time."""
+        ...
 
     def sync(
-        self, step: SyncStep, source: ResolvedSource, warehouse: ResolvedWarehouse
-    ) -> SyncResult: ...
+        self,
+        step: SyncStep,
+        source: ResolvedSource,
+        warehouse: ResolvedWarehouse,
+        staged: frozenset[str],
+    ) -> SyncResult:
+        """Load the Step's tables; a `staged` table goes into its Staging Copy, measured there,
+        and stays out of sight until `swap`."""
+        ...
+
+    def swap(self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]) -> None:
+        """Make each staged table's Staging Copy the visible table, then drop the copy."""
+        ...
+
+    def discard(self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]) -> None:
+        """Drop the staged tables' Staging Copies and keep yesterday's tables."""
+        ...
 
     def make_columns_nullable(
         self,

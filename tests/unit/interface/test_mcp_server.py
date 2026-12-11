@@ -183,7 +183,9 @@ class AcceptSync:
     table_exists: bool = True
     nullable: list[str] = field(default_factory=list)
 
-    def preflight(self, step, source: ResolvedConnection, warehouse) -> dict[str, SourceFacts]:
+    def preflight(
+        self, step, source: ResolvedConnection, warehouse, batched=frozenset()
+    ) -> dict[str, SourceFacts]:
         if self.error is not None:
             raise self.error
         columns = CUSTOMERS if self.table_exists else {}

@@ -40,11 +40,41 @@ def _operator_matches(value: Any, op: str, operand: Any) -> bool:
     raise NotImplementedError(op)
 
 
+class FakeCursor:
+    """A find() cursor that hands out documents one at a time and counts how many it has.
+
+    adops never pages a read, so sort, skip and limit fail the test that calls them.
+    """
+
+    def __init__(self, documents: list[Mapping[str, Any]], error: Exception | None) -> None:
+        self._documents = documents
+        self._error = error
+        self.yielded = 0
+
+    def __iter__(self) -> Iterator[Mapping[str, Any]]:
+        for document in self._documents:
+            self.yielded += 1
+            yield document
+        if self._error is not None:
+            raise self._error
+
+    def sort(self, *_: object, **__: object) -> None:
+        raise AssertionError("a read must never sort")
+
+    def skip(self, *_: object, **__: object) -> None:
+        raise AssertionError("a read must never skip")
+
+    def limit(self, *_: object, **__: object) -> None:
+        raise AssertionError("a read must never limit")
+
+
 class FakeCollection:
     def __init__(self, documents: list[Mapping[str, Any]], info: Mapping[str, Any]) -> None:
         self.documents = documents
         self.info = info
         self.find_calls = 0
+        self.batch_sizes: list[int | None] = []
+        self.cursors: list[FakeCursor] = []
         self.find_error: Exception | None = None
         self.count_error: Exception | None = None
         self.find_one_error: Exception | None = None
@@ -56,14 +86,15 @@ class FakeCollection:
         self.index_error: Exception | None = None
         self.commands: list[Any] = []
 
-    def find(self, filter: Mapping[str, Any] | None = None) -> Iterator[Mapping[str, Any]]:
+    def find(
+        self, filter: Mapping[str, Any] | None = None, batch_size: int | None = None
+    ) -> FakeCursor:
         self.find_calls += 1
         self.filters.append(("find", filter))
-        documents = self._matching(filter or {})
-        error = self.find_error
-        yield from documents
-        if error is not None:
-            raise error
+        self.batch_sizes.append(batch_size)
+        cursor = FakeCursor(self._matching(filter or {}), self.find_error)
+        self.cursors.append(cursor)
+        return cursor
 
     def find_one(self, filter: Mapping[str, Any]) -> Mapping[str, Any] | None:
         self.filters.append(("find_one", filter))

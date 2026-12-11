@@ -35,7 +35,7 @@ from adops.application.ports import (
 from adops.application.run_pipeline import SyncFailedError
 from adops.domain.branch_environment import SchemaLayout
 from adops.domain.checks import LoadFacts, SourceFacts, SyncMode
-from adops.domain.document_shape import ChildLoadFacts
+from adops.domain.document_shape import ChildLoadFacts, is_child_table
 from adops.domain.heavy_read import HeavyFacts
 from adops.domain.pii import is_unmarked_column
 from adops.domain.pipeline import (
@@ -48,6 +48,7 @@ from adops.domain.pipeline import (
 )
 from adops.domain.redaction import RuleTimedOut
 from adops.domain.schema_snapshot import DLT_COLUMN_PREFIX, normalize_column_type
+from adops.infrastructure import staging_load
 from adops.infrastructure.mongo_cursor import cursor_bound, cursor_path, rewind_start, saved_cursor
 from adops.infrastructure.mongo_feed import FedTable, MongoFeed, pii_key
 from adops.infrastructure.mongo_source import CursorBound
@@ -164,8 +165,7 @@ def _postgres_destination(
         },
         # A full refresh lands in the staging schema first and replaces the table in one
         # transaction, so a Transform reading it meanwhile never sees it truncated and empty.
-        replace_strategy="insert-from-staging",
-        **options,
+        **{"replace_strategy": "insert-from-staging", **options},
     )
 
 
@@ -202,10 +202,10 @@ def warehouse_destination(
     project_dir: Path,
     *,
     branch_schemas: bool = False,
+    **options: Any,
 ) -> Destination:
     if kind not in WAREHOUSE_DESTINATIONS:
         raise UnknownConnectionKindError("Warehouse", kind, WAREHOUSE_DESTINATIONS)
-    options: dict[str, Any] = {}
     if branch_schemas:
         # dlt would otherwise collapse the "__" in Branch Schema names to "_".
         options["enable_dataset_name_normalization"] = False
@@ -246,6 +246,8 @@ class DltSync:
         self._source_kind = source_kind
         self._warehouse_kind = warehouse_kind
         self._settled: dict[str, tuple[str, ...]] = {}
+        self._staged: dict[str, frozenset[str]] = {}
+        self._staged_children: dict[str, set[str]] = {}
 
     def heavy_facts(
         self,
@@ -283,10 +285,15 @@ class DltSync:
         return True
 
     def preflight(
-        self, step: SyncStep, source: ResolvedSource, warehouse: ResolvedWarehouse
+        self,
+        step: SyncStep,
+        source: ResolvedSource,
+        warehouse: ResolvedWarehouse,
+        batched: frozenset[str] = frozenset(),
     ) -> Mapping[str, SourceFacts]:
+        """A SQL read already streams, so only a Mongo Step reads its `batched` tables apart."""
         if isinstance(source, ResolvedMongo):
-            return self._preflight_documents(step, source, warehouse)
+            return self._preflight_documents(step, source, warehouse, batched)
         engine = source_engine(self._source_kind or source.kind, source)
         facts: dict[str, SourceFacts] = {}
         try:
@@ -299,10 +306,14 @@ class DltSync:
         return facts
 
     def sync(
-        self, step: SyncStep, source: ResolvedSource, warehouse: ResolvedWarehouse
+        self,
+        step: SyncStep,
+        source: ResolvedSource,
+        warehouse: ResolvedWarehouse,
+        staged: frozenset[str] = frozenset(),
     ) -> SyncResult:
         if isinstance(source, ResolvedMongo):
-            return self._sync_documents(step, warehouse)
+            return self._sync_documents(step, warehouse, staged)
         engine = source_engine(self._source_kind or source.kind, source)
         pipeline = self._warehouse_pipeline(step, warehouse)
         rows_loaded: dict[str, int] = {}
@@ -311,16 +322,18 @@ class DltSync:
         sampled: list[PiiSampleCounter] = []
         marker = self._marker(step)
         try:
+            staging = self._open_staging(step, warehouse, staged) if staged else None
             for table in step.tables:
                 pii = _TablePii(self._pii.treatments(step.name, table.name), self._pii.salt, marker)
                 rewind = self._rewind_for(table)
                 sample = sample_counter(table)
                 sampled.append(sample)
+                staged_here = staging is not None and table.name in staged
                 rows_loaded[table.name], load_facts[table.name], aborted = self._guarded(
                     step,
                     table,
                     "load failed",
-                    _load_table,
+                    partial(_load_staged, staging) if staged_here else _load_table,
                     pipeline,
                     engine,
                     table,
@@ -333,6 +346,40 @@ class DltSync:
             engine.dispose()
         counts = tuple(count for sample in sampled for count in sample.counts())
         return SyncResult(rows_loaded, load_facts, tuple(notes), sampled_pii=counts)
+
+    def swap(self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]) -> None:
+        """Only tables this adapter loaded into a Staging Copy are swapped."""
+        tables = staged & self._staged.pop(step.name, frozenset())
+        children = self._staged_children.pop(step.name, set())
+        if tables:
+            self._copy(step, warehouse).swap(tables, children)
+
+    def discard(self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]) -> None:
+        self._staged.pop(step.name, None)
+        self._staged_children.pop(step.name, None)
+        self._copy(step, warehouse).clear(staged)
+
+    def _open_staging(
+        self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]
+    ) -> dlt.Pipeline:
+        """Clears every Staging Copy a killed run may have left for the Step, then opens one."""
+        self.discard(step, warehouse, frozenset(table.name for table in step.tables))
+        self._staged[step.name] = staged
+        self._staged_children[step.name] = set()
+        destination = warehouse_destination(
+            self._warehouse_kind,
+            warehouse,
+            self._project_dir,
+            branch_schemas=self._layout != DEFAULT_LAYOUT,
+            replace_strategy=staging_load.REPLACE_STRATEGY,
+        )
+        return self._copy(step, warehouse).open(destination)
+
+    def _copy(self, step: SyncStep, warehouse: ResolvedWarehouse) -> staging_load.StagingCopy:
+        connect = partial(warehouse_client, self._warehouse_pipeline(step, warehouse))
+        return staging_load.StagingCopy.for_step(
+            self._pipelines_dir, self._pipeline, step, self._layout, connect
+        )
 
     def make_columns_nullable(
         self,
@@ -360,7 +407,11 @@ class DltSync:
         return notes
 
     def _preflight_documents(
-        self, step: SyncStep, source: ResolvedMongo, warehouse: ResolvedWarehouse
+        self,
+        step: SyncStep,
+        source: ResolvedMongo,
+        warehouse: ResolvedWarehouse,
+        batched: frozenset[str],
     ) -> Mapping[str, SourceFacts]:
         return {
             table.name: self._guarded(
@@ -372,15 +423,26 @@ class DltSync:
                 table,
                 source,
                 warehouse,
+                table.name in batched,
             )
             for table in step.tables
         }
 
     def _preflight_collection(
-        self, step: SyncStep, table: SyncTable, source: ResolvedMongo, warehouse: ResolvedWarehouse
+        self,
+        step: SyncStep,
+        table: SyncTable,
+        source: ResolvedMongo,
+        warehouse: ResolvedWarehouse,
+        batched: bool,
     ) -> SourceFacts:
+        read = partial(
+            self._documents.preflight,
+            batched=batched,
+            pii=self._pii.treatments(step.name, table.name),
+        )
         if table.mode is SyncMode.FULL_REFRESH:
-            return self._documents.preflight(step, table, source)
+            return read(step, table, source)
         rewind = self._rewind_for(table)
         start = None
         if rewind is not None:
@@ -399,9 +461,11 @@ class DltSync:
             )
         if start is not None:
             after = CursorBound(cursor_path(table), start)
-        return self._documents.preflight(step, table, source, after, start)
+        return read(step, table, source, after, start)
 
-    def _sync_documents(self, step: SyncStep, warehouse: ResolvedWarehouse) -> SyncResult:
+    def _sync_documents(
+        self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]
+    ) -> SyncResult:
         pipeline = self._warehouse_pipeline(step, warehouse)
         rows_loaded: dict[str, int] = {}
         load_facts: dict[str, LoadFacts] = {}
@@ -410,16 +474,21 @@ class DltSync:
         notes = list(settled or ())
         marker = self._marker(step)
         sampled: list[PiiSampleCounter] = []
+        staging = self._open_staging(step, warehouse, staged) if staged else None
         for table in step.tables:
             pii = _TablePii(self._pii.treatments(step.name, table.name), self._pii.salt, marker)
             fed = self._guarded(step, table, "load failed", self._documents.take, step, table)
             samples = document_samples(table, fed)
             sampled += samples.values()
+            load: Callable[..., Any] = _load_documents
+            if staging is not None and table.name in staged:
+                swapped = self._staged_children[step.name]
+                load = partial(_load_staged_documents, staging, swapped)
             rows_loaded[table.name], load_facts[table.name], children, aborted = self._guarded(
                 step,
                 table,
                 "load failed",
-                _load_documents,
+                load,
                 pipeline,
                 table,
                 fed,
@@ -540,6 +609,26 @@ def _load_table(
     return row_counts.get(NAMING.normalize_table_identifier(table.name), 0), facts, aborted
 
 
+def _load_staged(
+    staging: dlt.Pipeline,
+    pipeline: dlt.Pipeline,
+    engine: sa.Engine,
+    table: SyncTable,
+    _rewind: CursorRewind | None,
+    pii: _TablePii,
+    sample: PiiSampleCounter,
+) -> tuple[int, LoadFacts, tuple[str, ...]]:
+    """Loads a Full Refresh into the Staging Copy and measures it there, before the Swap."""
+    _reach_source(engine, table)
+    source_rows = _source_row_count(engine, table.name)
+    before = _measure_warehouse(pipeline, table)
+    row_counts = _run(staging, _resource(engine, table, pii, sample))
+    _remove_loaded_packages(staging)
+    after = _measure_warehouse(staging, table, table.checks)
+    facts = _load_facts(before, after, source_rows)
+    return row_counts.get(NAMING.normalize_table_identifier(table.name), 0), facts, ()
+
+
 def _load_documents(
     pipeline: dlt.Pipeline,
     table: SyncTable,
@@ -560,6 +649,39 @@ def _load_documents(
     after = _measure_warehouse(pipeline, table, table.checks)
     with warehouse_client(pipeline) as client:
         children = fed.child_load_facts(client, row_counts)
+    facts = _load_facts(before, after, fed.documents_read)
+    return (
+        row_counts.get(NAMING.normalize_table_identifier(table.name), 0),
+        facts,
+        children,
+        aborted,
+    )
+
+
+def _load_staged_documents(
+    staging: dlt.Pipeline,
+    swapped: set[str],
+    pipeline: dlt.Pipeline,
+    table: SyncTable,
+    fed: FedTable,
+    pii: _TablePii,
+    settle: bool,
+    samples: Mapping[str, PiiSampleCounter],
+) -> tuple[int, LoadFacts, Mapping[str, ChildLoadFacts], tuple[str, ...]]:
+    """Loads a collection and its Child tables into the Staging Copy and measures them there.
+
+    Yesterday's Child tables are swapped too, so one the new read has no rows for is emptied.
+    """
+    aborted = _finish_pending_load(pipeline, pii.marker) if settle else ()
+    loaded = _loaded_types(pipeline)
+    before = _measure_warehouse(pipeline, table)
+    row_counts = _run(staging, fed.resource(loaded, pii.columns, pii.salt, samples))
+    _remove_loaded_packages(staging)
+    after = _measure_warehouse(staging, table, table.checks)
+    with warehouse_client(staging) as client:
+        children = fed.child_load_facts(client, row_counts)
+    swapped.update(name for name in loaded if is_child_table(name, table.name))
+    swapped.update(children)
     facts = _load_facts(before, after, fed.documents_read)
     return (
         row_counts.get(NAMING.normalize_table_identifier(table.name), 0),

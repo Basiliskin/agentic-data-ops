@@ -112,15 +112,16 @@ def test_preflights_only_the_accepted_table():
     preflighted = []
     original = sync.preflight
 
-    def preflight(step, source, warehouse):
+    def preflight(step, source, warehouse, batched):
         preflighted.append([table.name for table in step.tables])
-        return original(step, source, warehouse)
+        return original(step, source, warehouse, batched)
 
     sync.preflight = preflight
 
     accept("order_items", sync=sync)
 
     assert preflighted == [["order_items"]]
+    assert sync.batched == [{"order_items"}]
 
 
 def test_the_next_run_passes_against_the_accepted_shape():

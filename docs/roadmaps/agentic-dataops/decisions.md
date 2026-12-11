@@ -318,3 +318,16 @@
 - 2026-12-09 | horizon 43 | An unknown Source size is a warning, never light and never a Step failure; statistics errors do not go through DltSync._guarded
 - 2026-12-09 | horizon 43 | The Heavy Read Slot is entered once per Step, lives in the Dagster metadata Postgres when DAGSTER_PG_* is set (else a Project flock), waits 2 h (MCP: try once, busy) and releases the — see horizon-43 roadmap.md
 - 2026-12-09 | horizon 43 | h43 done bar same as h42: 100% unit coverage + MySQL/SQL Server/Mongo connector cases with a lowered heavy limit, draft PR with green CI, ADR-0018 amended, no release — user choice
+- 2026-12-10 | horizon 44 | Only heavy Full Refresh reads (approved/unapproved/stale/size unknown, incl. pii reloads) load via a Staging Copy + one Swap transaction after all Checks; light tables load as today — user choice
+- 2026-12-10 | horizon 44 | Swap = TRUNCATE (Postgres) or DELETE (DuckDB) + add new columns + INSERT with explicit column list, one transaction; not dlt staging-optimized (drops table, breaks views/grants)
+- 2026-12-10 | horizon 44 | SQL heavy loads use one streamed dlt run into the Staging Copy; no SQL Batch loop or BATCH_SIZE (sql_table already streams 50k-row chunks) — candid Rethink, user chose simpler path
+- 2026-12-10 | horizon 44 | DuckDB Staging Copy is a schema in the Warehouse file; separate Staging File only in a later round if the spike measures real bloat; whole-run DuckDB lock unchanged — user choice
+- 2026-12-10 | horizon 44 | Free-Space Check SHORT stops the table's Step before any read (new rule, not the HEAVY_POLICY warn->stop flip); size unknown warns; Postgres skipped with a note; multiplier from spike — user choice
+- 2026-12-10 | horizon 44 | pii reloads keep drop-first; Mongo Incremental first runs batch through one cursor but skip Staging Copy/Swap (no Yesterday's Table) — user choice
+- 2026-12-10 | horizon 44 | Mongo heavy reads: one find() cursor per pass with batch_size, MONGO_BATCH_SIZE 10,000 internal (test-only override), never sort/skip/limit
+- 2026-12-10 | horizon 44 | h44 done bar same as h43: 100% unit coverage, connector cases on MySQL/MariaDB/SQL Server/Mongo, ADR-0018 amended, draft PR with green CI, no release — user choice
+- 2026-12-11 | horizon 44 | Staging Copy = schema heavy_<source> (Branch-prefixed), pipeline adops_<pipeline>_<step>-heavy, truncate-and-insert, local dir wiped — because raw_<x>_heavy could be another Source's raw schema
+- 2026-12-11 | horizon 44 | Swap = add missing Staging Copy columns, TRUNCATE (Postgres) or DELETE (DuckDB), INSERT with named columns, one transaction; then DROP SCHEMA heavy_<source> — because measured: OID, grant, view kept; kill-safe
+- 2026-12-11 | horizon 44 | DUCKDB_PEAK_MULTIPLIER = 1.5 x Source-statistics size for the Free-Space Check — because the peak was 0.71x on 1M rows with the load package deleted before the Swap (1.04x if kept)
+- 2026-12-11 | horizon 44 | Separate DuckDB Staging File stays deferred — because the file kept freed blocks after CHECKPOINT (85.5 to 170.9 MB) but the next heavy run reused them (129.0 MB)
+- 2026-12-11 | horizon 44 | No dlt schema copying after a Swap — because the Step's own pipeline learned Swap-created tables and columns from the Warehouse on its next load (measured)

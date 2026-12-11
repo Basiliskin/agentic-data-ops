@@ -1,6 +1,9 @@
-"""Mongo collections read once per run: measured for preflight, then fed to dlt unchanged."""
+"""Mongo collections read once per run: measured for preflight, then fed to dlt unchanged.
 
-from collections.abc import Mapping
+A batched collection is the exception: preflight keeps none of it, and its load reads it again.
+"""
+
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
@@ -21,7 +24,6 @@ from adops.domain.document_shape import (
     FIELD_PATH_SEPARATOR,
     JSON,
     NUMERIC,
-    OBJECTID,
     PARENT_ID_COLUMN,
     PIN_TABLE_SEPARATOR,
     POSITION_COLUMN,
@@ -36,12 +38,12 @@ from adops.domain.document_shape import (
     DocumentTally,
     child_table_name,
     column_name,
-    document_label,
     snake_case,
 )
 from adops.domain.heavy_read import HeavyFacts
 from adops.domain.pii import ColumnTreatment, PiiTreatment
 from adops.domain.pipeline import SyncStep, SyncTable
+from adops.infrastructure.mongo_batches import MONGO_BATCH_SIZE, BatchedRead, tally_shapes
 from adops.infrastructure.mongo_cursor import cursor_path, rewind_start
 from adops.infrastructure.mongo_source import (
     ClientFactory,
@@ -84,8 +86,11 @@ def document_settings(table: SyncTable) -> DocumentSettings:
 class MongoFeed:
     """Keeps each collection's documents from preflight until the load that writes them."""
 
-    def __init__(self, client_factory: ClientFactory = mongo_client) -> None:
+    def __init__(
+        self, client_factory: ClientFactory = mongo_client, batch_size: int = MONGO_BATCH_SIZE
+    ) -> None:
         self._client_factory = client_factory
+        self._batch_size = batch_size
         self._read: dict[tuple[str, str], FedTable] = {}
 
     def preflight(
@@ -95,30 +100,41 @@ class MongoFeed:
         source: ResolvedMongo,
         after: CursorBound | None = None,
         rewind_start: Any = None,
+        *,
+        batched: bool = False,
+        pii: Treatments | None = None,
     ) -> SourceFacts:
         """Incremental tables are judged on the whole collection; the batch is what gets loaded.
 
         A backfill reads from `rewind_start`, given as `after`, and its load saves it first.
+        A `batched` collection is only tallied here, walked with its `pii` columns treated as
+        its load will treat them, so its Child tables are known before that load reads it again.
         """
         settings = document_settings(table)
+        tally = DocumentTally(settings)
+        cursor = cursor_path(table) if table.mode is SyncMode.INCREMENTAL else None
         with open_collection(source, table.name, self._client_factory) as collection:
             kind = collection.kind()
             if kind is None:
-                facts = DocumentTally(settings).facts(CollectionKind.NORMAL)
+                facts = tally.facts(CollectionKind.NORMAL)
                 return SourceFacts(table_exists=False, columns=frozenset(), document=facts)
             refusal = collection_kind_refusal(kind, table.mode)
             if refusal is not None:
                 raise CollectionKindRefused(table.name, refusal)
-            documents = tuple(collection.documents(after))
+            fed = FedTable(settings, tally.facts(kind), (), cursor, after is not None, rewind_start)
+            if batched:
+                fed.reread = BatchedRead(
+                    source, table.name, after, self._client_factory, self._batch_size
+                )
+                fed.learn_pii(pii or {})
+                tally_shapes(collection.documents(after, self._batch_size), tally, fed.learn)
+            else:
+                fed.documents = tuple(collection.documents(after))
+                tally_shapes(fed.documents, tally)
             whole = _whole_collection(collection, table)
-        tally = DocumentTally(settings)
-        for index, document in enumerate(documents, start=1):
-            tally.add(document.outline, _label(document, index))
         facts = tally.facts(kind)
-        cursor = cursor_path(table) if table.mode is SyncMode.INCREMENTAL else None
-        self._read[(step.name, table.name)] = FedTable(
-            settings, facts, documents, cursor, merge=after is not None, rewind_start=rewind_start
-        )
+        fed.facts = facts
+        self._read[(step.name, table.name)] = fed
         main = facts.tables[table.name]
         if whole is None:
             return SourceFacts(
@@ -184,16 +200,6 @@ def _whole_collection(collection: MongoCollection, table: SyncTable) -> tuple[in
     return collection.count_documents({}), collection.count_documents(missing)
 
 
-def _label(document: ReadDocument, index: int) -> str:
-    id_tag = document.outline.get("_id")
-    id_value = document.values.get("_id")
-    return document_label(
-        id_tag if isinstance(id_tag, str) else "",
-        id_value if id_tag == OBJECTID else None,
-        index,
-    )
-
-
 @dataclass
 class FedTable:
     """One collection's documents, turned into rows dlt nests exactly as the shape was measured."""
@@ -204,15 +210,31 @@ class FedTable:
     cursor: str | None = None
     merge: bool = False
     rewind_start: Any = None
+    reread: BatchedRead | None = None
     _child_columns: dict[str, tuple[str, ...]] = field(default_factory=dict)
     _variants: dict[str, dict[str, str]] = field(default_factory=dict)
     _pii: Treatments = field(default_factory=dict)
     _salt: str | None = None
     _samples: Mapping[str, PiiSampleCounter] = field(default_factory=dict)
+    _learning: bool = False
+    _loaded: int = 0
 
     @property
     def documents_read(self) -> int:
-        return self.facts.documents_read
+        """For a batched collection, the documents its load read, so every one is checked as
+        loaded even when the collection changed since preflight."""
+        return self.facts.documents_read if self.reread is None else self._loaded
+
+    def learn_pii(self, pii: Treatments) -> None:
+        self._pii = pii
+
+    def learn(self, values: Mapping[str, Any]) -> None:
+        """Walks one document as its load will, to learn its Child tables; nothing is kept."""
+        self._learning = True
+        try:
+            self._document_row(values)
+        finally:
+            self._learning = False
 
     def resource(
         self,
@@ -240,7 +262,7 @@ class FedTable:
                 and loaded[column] != DLT_TYPES[kind]
                 and not self._under_pii(table, column)
             }
-        rows = [self._document_row(document.values) for document in self.documents]
+        rows = self._batches() if self.reread is not None else self._rows(self.documents)
         main = self.settings.table
         root_key = {} if self.cursor is None or self.merge else {ROOT_KEY: _root_key_hint()}
         return dlt.resource(
@@ -254,6 +276,15 @@ class FedTable:
             },
             **self._disposition(),
         )
+
+    def _rows(self, documents: Iterable[ReadDocument]) -> list[Any]:
+        return [self._document_row(document.values) for document in documents]
+
+    def _batches(self) -> Iterator[list[Any]]:
+        assert self.reread is not None
+        for batch in self.reread.batches():
+            self._loaded += len(batch)
+            yield self._rows(batch)
 
     def _disposition(self) -> dict[str, Any]:
         if self.cursor is None:
@@ -356,9 +387,9 @@ class FedTable:
             if done is PiiTreatment.DROP:
                 continue
             if done is PiiTreatment.HASH:
-                row[key] = hash_value(self._salt, value)
+                row[key] = None if self._learning else hash_value(self._salt, value)
                 continue
-            if done is not None:
+            if done is not None and not self._learning:
                 value = treat_value(done, value, self._salt)
             key += self._variant_suffix(place.table, column)
             leaf = (

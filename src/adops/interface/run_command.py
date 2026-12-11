@@ -55,6 +55,7 @@ from adops.domain.errors import PipelineValidationError
 from adops.domain.loader import load_project_settings
 from adops.infrastructure.clock import SystemClock
 from adops.infrastructure.dagster_orchestrator import DagsterOrchestrator, JobCompileError
+from adops.infrastructure.disk_space import DiskSpace
 from adops.infrastructure.environment_warehouse import ProjectEnvironmentWarehouse
 from adops.infrastructure.heavy_read_slot import build_heavy_read_slot
 from adops.infrastructure.otel_export import OtlpRunTelemetry
@@ -449,6 +450,7 @@ def run_context(
         telemetry_timeout=OTEL_TIMEOUT_SECONDS,
         heavy_slot=build_heavy_read_slot(project, project_env(project)),
         heavy_slot_timeout=heavy_slot_wait,
+        free_space=DiskSpace(project),
     )
 
 

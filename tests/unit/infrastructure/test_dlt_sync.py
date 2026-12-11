@@ -186,6 +186,19 @@ def test_full_refresh_replaces_the_table_including_deletions_and_updates(shop):
     assert result.load_facts["customers"].warehouse_rows_after == 2
 
 
+@pytest.mark.parametrize("call", ["swap", "discard"])
+def test_swap_and_discard_leave_the_warehouse_as_it_was(shop, call):
+    customers = step(FULL_REFRESH_CUSTOMERS, name="customers")
+    shop.sync(customers)
+    schemas = "SELECT schema_name FROM information_schema.schemata ORDER BY 1"
+    before = (shop.warehouse_rows("SELECT * FROM raw_shop.customers"), shop.warehouse_rows(schemas))
+
+    getattr(shop.adapter(), call)(customers, shop.warehouse, frozenset({"customers"}))
+
+    after = (shop.warehouse_rows("SELECT * FROM raw_shop.customers"), shop.warehouse_rows(schemas))
+    assert after == before
+
+
 def test_full_refresh_source_row_count_is_measured_on_the_source(shop):
     result = shop.sync(step(FULL_REFRESH_CUSTOMERS, name="customers"))
 
