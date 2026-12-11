@@ -93,3 +93,4 @@
 - 2026-12-10 | horizon 44 | planned | 6 phases (Swap spike, staged load in Sync port, SQL Staging Copy + Swap, Free-Space Check, Mongo one-cursor Batches, connector proof + ADR-0018) | gate passed after heal
 - 2026-12-11 | horizon 44 | completed — 6/6 phases done, 2 amendments, 0 overrides; heavy Full Refresh via Staging Copy + Swap, Free-Space Check, Mongo Batches; draft PR #9 CI green, not merged
 - 2026-12-11 | horizon 45 | planned | 3 phases (loosen rollback test limit, bump 0.10.0 + heavy-read wording, CI-gated tag + PyPI publish) | gate passed, 1 major healed in place
+- 2026-12-11 | horizon 45 | completed | 3 phases; adops 0.10.0 on PyPI from tag v0.10.0 (da51fd4), ci 48809018617 green, release run 48812218149 (first attempt)

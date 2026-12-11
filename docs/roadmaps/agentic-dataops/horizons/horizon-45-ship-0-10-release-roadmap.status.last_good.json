@@ -1,0 +1,129 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-45-ship-0-10-release-roadmap.json",
+  "roadmapTask": "release 0.10.0 with horizons 40-44 (PII protection, redaction rules, sampled PII warning, heavy reads parts 1-2) plus site wording; fix the flaky rollback timing test",
+  "createdAt": "2026-12-11T13:55:14Z",
+  "updatedAt": "2026-12-11T15:20:49Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "loosen-rollback-busy-warehouse-time-limit",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-11T13:55:14Z",
+      "baseRef": "19c579d847aebe3b6a9ec0d63afed77842b1f15b",
+      "baseDirty": true,
+      "notes": "Already dirty at start (planning docs): MAP.md, blockers.md, decisions.md, discoveries.md, state.md, archive/discoveries-through-horizon-40.md, horizon-45 roadmap .json/.md. Changed: tests/unit/interface/test_rollback_command.py (line 204: < 5 -> < 60), blockers.md (one new open question line naming the other wall-clock asserts). Local commit 8a5852a on main with the planning docs and this ledger; not pushed; docs/roadmaps/.tmp not staged.",
+      "gateRun": "uv run ruff check (0); uv run python scripts/identifier_guard.py (0); ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov (5228 passed, 1 skipped, 100%); busy_warehouse test x5 on committed tree 8a5852a: 1 passed each in 4.57s, 0.77s, 4.12s, 0.72s, 0.72s",
+      "completedAt": "2026-12-11T14:14:05Z",
+      "gradeResult": {
+        "phaseId": "loosen-rollback-busy-warehouse-time-limit",
+        "dimensionScores": [
+          {
+            "dimensionId": "one-literal-diff-refusal-asserts-kept",
+            "score": 10,
+            "pass": true,
+            "evidence": "git diff HEAD~1 of the test file is exactly one line (< 5 -> < 60) at line 204; all refusal asserts kept; no skip/xfail/flaky; production files untouched."
+          },
+          {
+            "dimensionId": "limit-still-catches-blocking-wait",
+            "score": 10,
+            "pass": true,
+            "evidence": "Literal 60; rollback_command.py:92 for_repair(wait=0) and warehouse_lock.py:21 DEFAULT_LOCK_TIMEOUT = 30 * 60 confirmed by grep."
+          },
+          {
+            "dimensionId": "five-local-passes-recorded",
+            "score": 10,
+            "pass": true,
+            "evidence": "5 raw '1 passed, 17 deselected' lines with durations 4.57/0.77/4.12/0.72/0.72 s on committed tree 8a5852a."
+          },
+          {
+            "dimensionId": "commit-scope-explicit-paths",
+            "score": 10,
+            "pass": true,
+            "evidence": "git show --stat HEAD lists exactly the contracted paths plus the allowed ledger; docs/roadmaps/.tmp not tracked; main ahead 1, not pushed; pre-commit hook path active."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "Other wall-clock asserts (test_pii_redact.py:102,159 < 1 s; test_otel_export.py:428 < 2) can still flake on slow CI and block the 0.10.0 green run; they are only recorded in blockers.md.",
+        "sizeChecks": [],
+        "simplerPath": "",
+        "evidence": [
+          "test_rollback_command.py:196-208",
+          "rollback_command.py:92",
+          "warehouse_lock.py:21"
+        ]
+      }
+    },
+    {
+      "phaseId": "bump-version-and-heavy-read-wording",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-11T14:35:06Z",
+      "baseRef": "8a5852a7499cd60238ed36d57e772164f990d98d",
+      "baseDirty": true,
+      "notes": "Already dirty at start: this ledger (+ .status.last_good.json untracked). Changed: src/adops/__init__.py (0.10.0), README.md (Status 0.10.x + Heavy Read bullets in Why adops and How it works), site/index.html (Heavy Read feature item + 2026-12-11 scorecard re-check note), site/llms-summary.md (Heavy Reads bullet + 2026-12-11 as-of note). blockers.md already marked resolved in phase-1 commit 8a5852a, so not in this commit. Local commit da51fd4 on main, not pushed. Local gates: ruff 0, identifier_guard 0, build_site 0 (0 broken links, softwareVersion 0.10.0), unit 5228 passed 100%.",
+      "completedAt": "2026-12-11T14:54:18Z",
+      "gradeResult": {
+        "phaseId": "bump-version-and-heavy-read-wording",
+        "dimensionScores": [
+          {
+            "dimensionId": "version-0-10-0-reaches-every-reader",
+            "score": 10,
+            "pass": true,
+            "evidence": "release.yml sed, importlib.metadata, adops --version and built JSON-LD softwareVersion all print 0.10.0; double quotes; git diff 8a5852a -- tests src only __init__.py."
+          },
+          {
+            "dimensionId": "heavy-read-wording-within-adr-0018",
+            "score": 9,
+            "pass": true,
+            "evidence": "README bullet has all seven facts traced to ADR-0018; README links .md, site links .html; 0 broken links; no forbidden claims; Personal data bullet untouched. Site item drops 'from one cursor'."
+          },
+          {
+            "dimensionId": "glossary-terms-no-avoid-terms",
+            "score": 9,
+            "pass": true,
+            "evidence": "Avoid-term grep identical before/after for all three files; Staging Copy, Swap, Free-Space Check in README and llms-summary; casing spot-checked."
+          },
+          {
+            "dimensionId": "status-and-scorecard-redated-in-step",
+            "score": 10,
+            "pass": true,
+            "evidence": "All checked by grep: Status 0.10.x, no 0.9.x; 2026-12-11 notes on both surfaces with Reliability and Data privacy reasons; star counts agree; price and scoring dates kept."
+          },
+          {
+            "dimensionId": "three-blockers-resolved-and-gates",
+            "score": 9,
+            "pass": true,
+            "evidence": "blockers.md 48/63/96 resolved with reasons (in phase-1 commit); ruff, unit (5228 passed, 100%), identifier guard, build_site all exit 0 on da51fd4; not pushed."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "README describes Heavy Reads twice (Why adops and How it works); the two copies can drift when ADR-0018's next round turns warnings into stops.",
+        "sizeChecks": [],
+        "simplerPath": "",
+        "evidence": [
+          "git diff 8a5852a -- README.md site/ src",
+          "ADR-0018 lines 3,17,21,57,85,87",
+          "mongo_batches.py:22 MONGO_BATCH_SIZE = 10_000"
+        ]
+      },
+      "gateRun": "ruff 0; ADOPS_TEST_POSTGRES_DSN=... pytest tests/unit --cov 0 (5228 passed, 100%); identifier_guard 0; build_site 0 (0 broken links, softwareVersion 0.10.0). Graded by helper; grading payload: notes + 4 files ~70 diff lines, ADR-0018 grep, blockers lines."
+    },
+    {
+      "phaseId": "push-tag-and-publish-0-10-0",
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "startedAt": "2026-12-11T15:02:40Z",
+      "baseRef": "da51fd40bf7424265a94c16ad49da4b728637835",
+      "baseDirty": true,
+      "notes": "Already dirty at start: this ledger + .status.last_good.json. User approved push + tag + publish 2026-12-11. Done: pushed main 19c579d..da51fd4; ci 48809018617 all 7 jobs success on da51fd4 (e2e Postgres 15:02:48-15:18:27, e2e DuckDB 15:02:49-15:16:19, connectors ~2 min); pages 48809018598 success same sha; live site + llms.txt checked by curl after deploy (Free-Space Check wraps across a line break in llms.txt); tag v0.10.0 on da51fd4 via git tag + git push; release.yml 48812218149 success first attempt; PyPI lists wheel + sdist; clean uv venv py3.13.2 in scratchpad: adops 0.10.0, regex 2026.12.10. Files changed: docs/roadmaps/agentic-dataops/decisions.md (release line); memory note pypi-release.md outside git. Compensation known: yank on PyPI + 0.10.1; tag delete via git push origin :refs/tags/v0.10.0 before upload.",
+      "unplannedFiles": []
+    }
+  ]
+}

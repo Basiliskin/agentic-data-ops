@@ -338,3 +338,4 @@
 - 2026-12-11 | horizon 45 | Old question on first Promotion user feedback dropped (no feedback exists); reopen only if feedback arrives — user choice
 - 2026-12-11 | horizon 45 | The extended E2E is enough proof that a PR's record is exercised in its Branch before merge — user choice
 - 2026-12-11 | horizon 45 | The Mongo Incremental shape-check question is answered by the shipped 0.9.0 / h38 Incremental Mongo work — user choice
+- 2026-12-11 | horizon 45 | adops 0.10.0 on PyPI from tag v0.10.0 (da51fd4), ci 48809018617 all 7 green, pages 48809018598, release run 48812218149 (first attempt)
