@@ -7,6 +7,7 @@ environment variable.
 import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from adops.application.alerts import (
@@ -14,10 +15,12 @@ from adops.application.alerts import (
     failure_alert,
     notify_dead_run,
     notify_failure,
+    notify_heavy_read,
     notify_worker_lost,
 )
 from adops.application.environment_warehouse import Opener
 from adops.application.freshness_check import check_freshness
+from adops.application.heavy_reads import OnUnapprovedReads
 from adops.application.ports import (
     RunResult,
     StepReport,
@@ -27,6 +30,7 @@ from adops.application.ports import (
 from adops.application.run_lifecycle import RunContext, run_and_record
 from adops.application.run_pipeline import InOrderOrchestrator
 from adops.domain.environment import ProjectSettings
+from adops.domain.heavy_policy import UnapprovedRead
 from adops.domain.loader import load_pipeline, load_project_settings
 from adops.domain.pipeline import Pipeline
 from adops.domain.schedule import runs_on_schedule
@@ -123,7 +127,7 @@ def load_definitions(environ: Mapping[str, str]) -> Definitions:
             for stem, pipeline in pipelines.items()
         ],
         settings.timezone,
-        _runner(project, environment, first_steps),
+        _runner(project, environment, first_steps, settings.alert_webhook_env),
         _on_failure(project, settings.alert_webhook_env),
         release=str(project),
         warehouse_type=settings.environments[environment].warehouse.type,
@@ -178,12 +182,55 @@ def _pipelines(project: Path) -> dict[str, Pipeline]:
     }
 
 
-def _runner(project: Path, environment: str, first_steps: Mapping[str, str]) -> Runner:
+def _runner(
+    project: Path,
+    environment: str,
+    first_steps: Mapping[str, str],
+    webhook: SecretReference | None,
+) -> Runner:
+    # The (Step, table) pairs alerted in each Pipeline's current run, so its retries stay silent.
+    alerted: dict[str, set[tuple[str, str]]] = {}
+
     def run(pipeline: str, resume_from: str | None) -> RunResult:
-        context = run_context(project, InOrderOrchestrator(), DEFAULT_LOCK_TIMEOUT)
+        # A retry always names a Step, even after its first Step failed.
+        if resume_from is None:
+            alerted.pop(pipeline, None)
+        context = replace(
+            run_context(project, InOrderOrchestrator(), DEFAULT_LOCK_TIMEOUT),
+            on_unapproved_reads=_heavy_read_notifier(
+                project, webhook, alerted.setdefault(pipeline, set())
+            ),
+        )
         return _run_once(context, pipeline, environment, first_steps[pipeline], resume_from)
 
     return run
+
+
+def _heavy_read_notifier(
+    project: Path, webhook: SecretReference | None, alerted: set[tuple[str, str]]
+) -> OnUnapprovedReads:
+    """Alerts each Step and table once; a pair whose alert was not sent is tried again."""
+    open_sender = _alert_sender(project, webhook)
+
+    def notify(pipeline: str, environment: str, step: str, reads: Sequence[UnapprovedRead]) -> None:
+        new = [read for read in reads if (step, read.table) not in alerted]
+        if not new:
+            return
+        try:
+            sender = open_sender()
+        except Exception as error:
+            # Only the type: the error may quote a line of .env, and the run must go on.
+            print(f"alert webhook could not be read ({type(error).__name__})", file=sys.stderr)
+            return
+        if sender is None:
+            return
+        problem = notify_heavy_read(pipeline, environment, step, new, sender)
+        if problem:
+            print(problem, file=sys.stderr)
+            return
+        alerted.update((step, read.table) for read in new)
+
+    return notify
 
 
 def _run_once(

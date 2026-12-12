@@ -52,16 +52,18 @@ as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yo
   Each row is changed before it is loaded, so the raw value never reaches the Warehouse, and columns
   you haven't marked get a warning when their names or first 1,000 values look like personal data.
   See [personal data](#keep-personal-data-out-of-the-warehouse).
-- **Heavy Reads are approved in Git.** A table read bigger than `heavy_limit` (by default 1 million
-  rows or 1 GB) is a Heavy Read and should carry a `heavy:` approval committed through Git. Its size
-  is checked at Sync start from the Source's own statistics, without reading rows. An unapproved,
-  stale or unmeasured Heavy Read only gets a warning Step note: the run, its exit code and alerts
-  don't change. Only one Heavy Read runs per Server at a time. A heavy Full Refresh loads into a
-  hidden Staging Copy, and one Swap makes it visible only after every Check passes, so a failed
-  Check, a Breaking Change, an error or a killed run keeps Yesterday's Table. On a DuckDB Warehouse
-  a Free-Space Check first needs 1.5x the staged size free, and otherwise fails the Step before
-  reading the Source (on Postgres it is skipped with a note). MongoDB reads a heavy collection in
-  Batches from one cursor. See
+- **Heavy Reads are approved in Git.** A table read bigger than `heavy_limit` (by default 1
+  million rows or 1 GB) is a Heavy Read and needs a `heavy:` approval committed through Git. Its
+  size is checked at Sync start from the Source's own statistics, without reading rows. From the
+  next release after 0.10.0, a read whose approval is missing or stale is refused in every
+  Environment except stage and prod (a Heavy Read Stop); there the run goes on and the Server
+  sends a Heavy Read Alert before the read. In 0.10.0 both only get a warning Step note. See
+  [approve a Heavy Read](#approve-a-heavy-read). Only one Heavy Read runs per Server at a time. A
+  heavy Full Refresh loads into a hidden Staging Copy, and one Swap makes it visible only after
+  every Check passes, so a failed Check, a Breaking Change, an error or a killed run keeps
+  Yesterday's Table. On a DuckDB Warehouse a Free-Space Check first needs 1.5x the staged size
+  free, and otherwise fails the Step before reading the Source (on Postgres it is skipped with a
+  note). MongoDB reads a heavy collection in Batches from one cursor. See
   [ADR-0018](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md).
 - **Self-hosted, secrets stay with you.** No hosted data service to sign up for: it runs on your
   machines, with GitHub only for pull requests and deploys. Warehouse passwords stay in each
@@ -352,6 +354,9 @@ run after an upgrade. A reload loses rows the Source has already deleted. Backup
 touched are not scrubbed. The details are in
 [ADR-0022](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0022-pii-column-protection-before-load.md).
 
+Every such reload, a redaction change below included, reads the whole table. When the table is a
+Heavy Read, the reload needs [an approval](#approve-a-heavy-read) like any other.
+
 A free-text column (a support note, a comment) can keep its text and lose only the personal data
 inside it. `redact:` names the Redaction Rules to run on it, in order; each match is replaced before
 the row is loaded. The Built-in Rules are `email`, `phone`, `card` (only numbers that pass the Luhn
@@ -386,7 +391,47 @@ into a table against the Built-in Rules and adds a note to the Step, such as
 `orders.memo email 3 of 1000`. The note gives only table, column, rule and count, never a value,
 changes nothing and never fails the run. Mark the column, or leave it if the matches are expected.
 
+### Approve a Heavy Read
+
+A table read whole that is bigger than `heavy_limit` (by default 1 million rows or 1 GB) needs an
+approval. **From the next release after 0.10.0**, a Sync Step without one is refused in dev, in a
+pull request's Branch Environment and in every other Environment except stage and prod, so a run
+that only gave a warning on 0.10.0 can fail after you upgrade:
+
+```text
+Step sync_shop: Heavy Read refused. Once a person agrees to the read, put the heavy: line shown on the table in its Pipeline:
+  orders: 3,100,000 rows and 1.4 GB, limit 1,000,000 rows or 1.0 GB; it has no Heavy Approval; add: heavy: {reason: <why it may be read whole>, approved_at_size: 3100000 rows}
+```
+
+First let a person agree that the live Source can take the read. Then add the line to that table's
+entry in its Pipeline file, with the real reason in place of the `<...>` text, and commit it:
+
+```yaml
+# pipelines/shop_sync.yaml, on the table's entry in its Sync Step
+        tables:
+          - name: orders
+            mode: full_refresh
+            primary_key: id
+            heavy: {reason: finance needs the full order history, approved_at_size: 3M rows}
+```
+
+The size can be rows or bytes (`3M rows`, `40 GB`). Once the table grows past 3x that size, the
+approval is stale and the read is refused again until you renew the line. Merging the pull request
+is the approval for stage and prod. There is no switch that turns the refusal off; to change what
+counts as heavy for the whole Project, set `heavy_limit: {rows: ..., size: ...}` in `adops.yaml`.
+
+`adops accept-schema` in dev or with `--branch` refuses in the same way, with nothing changed and no
+record written, when accepting the change would reload a heavy table without a valid approval. With
+any other `--env` it still only reads that Environment and writes the record.
+
+In stage and prod the run goes on, and the Server sends a Heavy Read Alert to your alert webhook
+before each such read, on every run until the table is approved. The exact rules are in
+[ADR-0018](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md).
+
 ## Upgrade a Project to a new adops release
+
+From the next release after 0.10.0, a dev or Branch run that only warned about a Heavy Read can be
+refused: [approve the read](#approve-a-heavy-read) to let it run again.
 
 After `pip install --upgrade adops`, run `adops upgrade` in the Project folder. It replaces the
 files adops owns with the installed release's versions: the six `adops-*` Skills, the
@@ -431,12 +476,15 @@ update the Server with [Upgrade a Server](https://github.com/Basiliskin/agentic-
   is loaded, or redacts emails, cards and your own patterns inside free text; `keep` is raw only in
   stage and prod. Unmarked columns are sampled and get a counts-only warning.
 - **Heavy Reads**: a table over `heavy_limit` is sized at Sync start from Source statistics and
-  should have a `heavy:` approval in Git; unapproved, stale or unmeasured reads only add a warning
-  Step note. The Heavy Read Slot allows one Heavy Read per Server at a time. A heavy Full Refresh
-  loads into a Staging Copy (`heavy_<source>`) and a Swap after the Checks keeps Yesterday's Table
-  on failure; on DuckDB a Free-Space Check (1.5x the staged size) fails the Step before reading,
-  and on Postgres it is skipped with a note. MongoDB loads heavy collections in Batches of 10,000
-  documents from one cursor.
+  needs a `heavy:` approval in Git. From the next release after 0.10.0, an unapproved or stale
+  read is a Heavy Read Stop everywhere except stage and prod, where the Server sends a Heavy Read
+  Alert before the read (0.10.0 only adds a Step note). An unmeasured size, an unplanned big
+  Incremental run and a cursor without an index stay Step notes everywhere. The Heavy Read Slot
+  allows one Heavy Read per Server at a time. A heavy Full Refresh loads into a Staging Copy
+  (`heavy_<source>`) and a Swap after the Checks keeps Yesterday's Table on failure; on DuckDB a
+  Free-Space Check (1.5x the staged size) fails the Step before reading, and on Postgres it is
+  skipped with a note. MongoDB loads heavy collections in Batches of 10,000 documents from one
+  cursor.
 - **Environments**: dev, stage and prod are fully separate. **Branch Environments** build a pull
   request into `br_<branch>__*` schemas in stage's warehouse, rebuild only changed Steps and read
   stage's results for the rest.

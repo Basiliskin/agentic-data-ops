@@ -1,4 +1,4 @@
-"""Heavy Read warnings for a Sync Step, judged from Source statistics before any row is read."""
+"""Heavy Reads of a Sync Step, judged from Source statistics before any row is read."""
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack
@@ -7,25 +7,34 @@ from dataclasses import dataclass, field
 from adops.application.ports import HeavyReadSlot, ResolvedSource, ResolvedWarehouse, Sync
 from adops.domain.checks import SyncMode
 from adops.domain.free_space import total_bytes
-from adops.domain.heavy_read import (
+from adops.domain.heavy_policy import (
     HeavyAction,
+    UnapprovedRead,
+    heavy_action,
+    refused_reads,
+    unapproved_reads,
+)
+from adops.domain.heavy_read import (
     HeavyFacts,
     HeavyLimit,
     HeavyVerdict,
     ReadKind,
     cursor_index_note,
     cursor_index_warning,
-    heavy_action,
     heavy_note,
     judge_heavy_read,
     needs_batched_read,
     needs_heavy_slot,
     needs_staging_load,
 )
+from adops.domain.pii import EnvironmentKind
 from adops.domain.pipeline import SyncStep, SyncTable
 
 UNMEASURED = HeavyFacts()
 HEAVY_SLOT_WAIT = 2 * 60 * 60
+
+# Gets the Pipeline, the Environment, the Step and its unapproved or stale reads, in Step order.
+OnUnapprovedReads = Callable[[str, str, str, Sequence[UnapprovedRead]], None]
 
 
 def measure(
@@ -90,15 +99,20 @@ def heavy_notes(
     table: SyncTable,
     facts: HeavyFacts,
     kind: ReadKind,
+    environment_kind: EnvironmentKind,
     limit: HeavyLimit | None = None,
 ) -> tuple[str, ...]:
-    return _verdict_notes(table, judge_heavy_read(facts, kind, table.heavy, limit))
+    return _verdict_notes(
+        table, judge_heavy_read(facts, kind, table.heavy, limit), environment_kind
+    )
 
 
-def _verdict_notes(table: SyncTable, verdict: HeavyVerdict) -> tuple[str, ...]:
+def _verdict_notes(
+    table: SyncTable, verdict: HeavyVerdict, environment_kind: EnvironmentKind
+) -> tuple[str, ...]:
     notes: list[str] = []
     note = heavy_note(table.name, verdict)
-    if note is not None and heavy_action(verdict) is HeavyAction.WARN:
+    if note is not None and heavy_action(verdict, environment_kind) is HeavyAction.WARN:
         notes.append(note)
     if cursor_index_warning(verdict.facts, verdict.kind):
         notes.append(cursor_index_note(table.name, table.cursor or ""))
@@ -111,10 +125,11 @@ def needs_slot(verdicts: Iterable[HeavyVerdict]) -> bool:
 
 @dataclass
 class HeavyReads:
-    """The Step's Heavy Read notes, judged at Sync start and again for each reloaded table."""
+    """The Step's Heavy Verdicts, judged at Sync start and again for each reloaded table."""
 
     step: SyncStep
     facts: Mapping[str, HeavyFacts]
+    environment_kind: EnvironmentKind
     limit: HeavyLimit | None = None
     backfill_table: str | None = None
     _verdicts: dict[str, HeavyVerdict] = field(init=False, default_factory=dict)
@@ -133,8 +148,18 @@ class HeavyReads:
         return tuple(
             note
             for table in self.step.tables
-            for note in _verdict_notes(table, self._verdicts[table.name])
+            for note in _verdict_notes(table, self._verdicts[table.name], self.environment_kind)
         )
+
+    @property
+    def unapproved(self) -> tuple[UnapprovedRead, ...]:
+        """The unapproved and stale reads in Step order, also where they do not stop the Step."""
+        return unapproved_reads(self._verdicts)
+
+    @property
+    def refused(self) -> tuple[UnapprovedRead, ...]:
+        """The reads that stop the Step in this Environment, in Step order."""
+        return refused_reads(self.unapproved, self.environment_kind)
 
     @property
     def needs_slot(self) -> bool:

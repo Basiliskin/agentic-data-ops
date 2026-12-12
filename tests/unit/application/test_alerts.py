@@ -10,17 +10,21 @@ from adops.application.alerts import (
     TABLE_STALE_MESSAGE,
     Alert,
     FailureAlert,
+    HeavyReadAlert,
     StaleRunAlert,
     TableRecoveredNotice,
     TableStaleAlert,
     failure_alert,
     notify_dead_run,
     notify_failure,
+    notify_heavy_read,
     notify_stale_run,
     notify_table_recovered,
     notify_table_stale,
 )
 from adops.application.ports import RunResult, StepReport, StepStatus
+from adops.domain.heavy_policy import UnapprovedRead
+from adops.domain.heavy_read import HeavyApproval, HeavyFacts, ReadKind, judge_heavy_read
 
 SENTINEL_DSN = "postgres://adops:SENTINEL_PASSWORD@db.internal/shop"
 SENTINEL_TABLE = "SENTINEL_ROW_VALUE"
@@ -200,5 +204,36 @@ def test_a_failing_table_stale_sender_becomes_a_line_with_only_the_error_type():
 
 def test_a_failing_table_recovered_sender_becomes_a_line_with_only_the_error_type():
     line = notify_table_recovered("shop", "orders", "prod", LOADED_AT, "6h", BrokenSender())
+
+    assert line == "alert could not be sent (ConnectionRefusedError)"
+
+
+def heavy_reads() -> list[UnapprovedRead]:
+    facts = HeavyFacts(rows=5_000_000)
+    stale = HeavyApproval.model_validate({"reason": SENTINEL_TABLE, "approved_at_size": "5 rows"})
+    return [
+        UnapprovedRead(name, judge_heavy_read(facts, ReadKind.FULL_REFRESH, approval))
+        for name, approval in (("orders", None), ("items", stale))
+    ]
+
+
+def test_a_heavy_read_alert_holds_every_table_as_one_text_without_the_approvals_reason():
+    sender = RecordingSender()
+
+    assert notify_heavy_read("shop", "prod", "sync_shop", heavy_reads(), sender) is None
+
+    [alert] = sender.sent
+    assert alert == HeavyReadAlert(
+        "shop",
+        "prod",
+        "sync_shop",
+        "orders: 5,000,000 rows, limit 1,000,000 rows or 1.0 GB, no Heavy Approval; "
+        "items: 5,000,000 rows, limit 1,000,000 rows or 1.0 GB, Stale Approval for 5 rows",
+    )
+    assert "SENTINEL" not in json.dumps(asdict(alert))
+
+
+def test_a_failing_heavy_read_sender_becomes_a_line_with_only_the_error_type():
+    line = notify_heavy_read("shop", "prod", "sync_shop", heavy_reads(), BrokenSender())
 
     assert line == "alert could not be sent (ConnectionRefusedError)"

@@ -94,3 +94,5 @@
 - 2026-12-11 | horizon 44 | completed — 6/6 phases done, 2 amendments, 0 overrides; heavy Full Refresh via Staging Copy + Swap, Free-Space Check, Mongo Batches; draft PR #9 CI green, not merged
 - 2026-12-11 | horizon 45 | planned | 3 phases (loosen rollback test limit, bump 0.10.0 + heavy-read wording, CI-gated tag + PyPI publish) | gate passed, 1 major healed in place
 - 2026-12-11 | horizon 45 | completed | 3 phases; adops 0.10.0 on PyPI from tag v0.10.0 (da51fd4), ci 48809018617 green, release run 48812218149 (first attempt)
+- 2026-12-12 | horizon 46 | planned | 6 phases (stop rule, stop in runs, accept-schema refusal, connector proof, alert before the read, docs) | gate passed, 1 major fixed by a split
+- 2026-12-12 | horizon 46 | completed | 6 phases, no amendments or overrides; uncommitted, pull request not opened yet (CI MariaDB and e2e jobs still to confirm there)

@@ -26,7 +26,7 @@ from dagster._core.definitions.reconstruct import ReconstructableJob, Reconstruc
 from dagster._core.remote_representation.external_data import RepositorySnap
 from dagster._core.test_utils import create_run_for_test
 from dagster_shared.serdes import serialize_value
-from fakes import FakeFreshnessStore
+from fakes import FakeFreshnessStore, RecordingSync, healthy_load
 from otel_support import InMemoryEndpoints, root_spans, secret_scan
 from typer.testing import CliRunner
 
@@ -40,6 +40,7 @@ from adops.application.ports import (
     ResolvedDuckDb,
     ResolvedWarehouse,
     RunResult,
+    SourceUnreachable,
     StepReport,
     StepStatus,
     WarehouseLocked,
@@ -47,6 +48,7 @@ from adops.application.ports import (
 from adops.application.run_pipeline import InOrderOrchestrator, run_pipeline
 from adops.domain.deploy_rerun import settings_marker
 from adops.domain.freshness import AlertedState
+from adops.domain.heavy_read import HeavyFacts
 from adops.domain.loader import load_project_settings
 from adops.infrastructure import dagster_server, environment_warehouse
 from adops.infrastructure.dagster_server import (
@@ -739,6 +741,7 @@ class ReleaseServer:
         backfill_table,
         heavy_slot,
         free_space,
+        on_unapproved_reads,
     ) -> RunResult:
         self.heavy_slots.append(heavy_slot)
         self.free_spaces.append(free_space)
@@ -1478,3 +1481,241 @@ def test_without_a_webhook_setting_the_disk_alert_has_no_sender(project, capture
     load_definitions(environ(project))
 
     assert disk_check(captured).sender() is None
+
+
+# The Heavy Read Alert
+
+HUGE = HeavyFacts(rows=5_000_000, bytes=3_000_000_000, cursor_indexed=True)
+HUGE_TEXT = "5,000,000 rows and 3.0 GB, limit 1,000,000 rows or 1.0 GB"
+CUSTOMERS_ITEM = "      - name: customers\n"
+HEAVY_PIPELINE = """name: shop_sync
+steps:
+  - name: sync_shop
+    source: shop
+    tables:
+      - name: customers
+        mode: full_refresh
+        primary_key: id
+"""
+OTHER_PIPELINE = """name: other_sync
+steps:
+  - name: sync_products
+    source: shop
+    tables:
+      - {name: products, mode: full_refresh, primary_key: sku}
+"""
+TWO_STEPS = """name: shop
+steps:
+  - name: customers
+    source: shop
+    tables:
+      - {name: customers, mode: full_refresh, primary_key: id}
+  - name: orders
+    source: shop
+    tables:
+      - {name: orders, mode: full_refresh, primary_key: id}
+"""
+
+
+@pytest.fixture
+def heavy_sync(project, secrets_set, warehouses, webhook, monkeypatch) -> RecordingSync:
+    """The Sync of a stage whose customers table is an unapproved Heavy Read."""
+    (project / "pipelines" / "shop_sync.yaml").write_text(HEAVY_PIPELINE)
+    monkeypatch.setenv(WEBHOOK_VARIABLE, webhook.url(TOKEN_PATH))
+    monkeypatch.setattr(run_command, "build_orchestrator", lambda _: InOrderOrchestrator())
+    warehouses.pieces.sync.heavy = {"customers": HUGE}
+    return warehouses.pieces.sync
+
+
+def heavy_alerts(webhook) -> list[dict[str, str]]:
+    sent = [json.loads(body) for _, _, body in webhook.requests]
+    return [alert for alert in sent if "tables" in alert]
+
+
+def served_run(project: Path, captured: dict[str, object]) -> Callable[..., RunResult]:
+    load_definitions(environ(project))
+    run = captured["run"]
+    assert callable(run)
+    return run
+
+
+def test_an_unapproved_heavy_read_alerts_and_the_run_passes(project, captured, heavy_sync, webhook):
+    result = served_run(project, captured)("shop_sync", None)
+
+    assert result.succeeded
+    tables = f"customers: {HUGE_TEXT}, no Heavy Approval"
+    assert [path for path, _, _ in webhook.requests] == [TOKEN_PATH]
+    assert heavy_alerts(webhook) == [
+        {
+            "text": "Pipeline shop_sync in Environment stage starts a Heavy Read without a valid "
+            "Heavy Approval at Step sync_shop; the run goes on. "
+            f"Add or renew heavy: on each table: {tables}",
+            "pipeline": "shop_sync",
+            "environment": "stage",
+            "step": "sync_shop",
+            "tables": tables,
+        }
+    ]
+
+
+def test_a_stale_approval_alerts_without_the_reason_its_author_wrote(
+    project, captured, heavy_sync, webhook
+):
+    pipeline = project / "pipelines" / "shop_sync.yaml"
+    approval = f"        heavy: {{reason: {SENTINEL}, approved_at_size: 5 rows}}\n"
+    text = pipeline.read_text()
+    assert text.count(CUSTOMERS_ITEM) == 1
+    pipeline.write_text(text.replace(CUSTOMERS_ITEM, CUSTOMERS_ITEM + approval))
+
+    assert served_run(project, captured)("shop_sync", None).succeeded
+
+    [alert] = heavy_alerts(webhook)
+    assert alert["tables"] == f"customers: {HUGE_TEXT}, Stale Approval for 5 rows"
+    assert SENTINEL not in json.dumps(alert)
+
+
+def fail_the_read(sync: RecordingSync, project: Path, monkeypatch) -> None:
+    sync.fail_preflight_of = {"sync_shop": SourceUnreachable("shop")}
+
+
+def fail_a_check(sync: RecordingSync, project: Path, monkeypatch) -> None:
+    sync.load_facts = {"customers": healthy_load(duplicate_keys=2)}
+
+
+def fill_the_disk(sync: RecordingSync, project: Path, monkeypatch) -> None:
+    use_duckdb_stage(project)
+    monkeypatch.setattr(DiskSpace, "free_bytes", lambda *_: 1)
+
+
+@pytest.mark.parametrize("breaks", [fail_the_read, fail_a_check, fill_the_disk])
+def test_a_step_that_then_fails_has_already_alerted(
+    project, captured, heavy_sync, webhook, monkeypatch, breaks
+):
+    breaks(heavy_sync, project, monkeypatch)
+
+    result = served_run(project, captured)("shop_sync", None)
+
+    assert not result.succeeded
+    assert [alert["step"] for alert in heavy_alerts(webhook)] == ["sync_shop"]
+
+
+def test_the_retries_of_a_failed_first_step_do_not_repeat_the_alert(
+    project, heavy_sync, webhook, monkeypatch
+):
+    heavy_sync.fail_preflight_of = {"sync_shop": SourceUnreachable("shop")}
+    monkeypatch.setattr(
+        server, "build_server_definitions", partial(build_server_definitions, retry_delay_seconds=0)
+    )
+
+    outcome = run_shop_sync(project)
+
+    assert not outcome.success
+    assert heavy_sync.calls == [("preflight", "sync_shop")] * (dagster_server.MAX_RETRIES + 1)
+    assert len(heavy_alerts(webhook)) == 1
+    run = outcome.dagster_run
+    assert "SENTINEL_TOKEN" not in f"{run.run_config} {run.tags}"
+
+
+def test_each_fresh_run_of_a_renamed_pipeline_file_alerts_again(
+    project, captured, heavy_sync, webhook
+):
+    (project / "pipelines" / "shop_sync.yaml").rename(project / "pipelines" / "nightly.yaml")
+    run = served_run(project, captured)
+
+    run("nightly", None)
+    run("nightly", "sync_shop")
+    run("nightly", None)
+
+    assert [alert["pipeline"] for alert in heavy_alerts(webhook)] == ["shop_sync"] * 2
+
+
+def test_an_alert_that_failed_is_sent_by_the_retry(project, captured, heavy_sync, webhook, capsys):
+    run = served_run(project, captured)
+    webhook.status = 500
+    run("shop_sync", None)
+    webhook.status = 200
+
+    run("shop_sync", "sync_shop")
+    run("shop_sync", "sync_shop")
+
+    assert len(heavy_alerts(webhook)) == 2
+    assert capsys.readouterr().err == "alert could not be sent (HTTPError)\n"
+
+
+def test_two_heavy_steps_send_two_alerts(project, captured, heavy_sync, webhook):
+    heavy_sync.heavy = {"customers": HUGE, "orders": HUGE}
+    (project / "pipelines" / "shop_sync.yaml").write_text(TWO_STEPS)
+
+    served_run(project, captured)("shop_sync", None)
+
+    assert [alert["step"] for alert in heavy_alerts(webhook)] == ["customers", "orders"]
+
+
+def test_starting_one_pipeline_keeps_anothers_retry_silent(project, captured, heavy_sync, webhook):
+    heavy_sync.heavy = {"customers": HUGE, "products": HUGE}
+    (project / "pipelines" / "other.yaml").write_text(OTHER_PIPELINE)
+    run = served_run(project, captured)
+
+    run("shop_sync", None)
+    run("other", None)
+    run("shop_sync", "sync_shop")
+
+    assert [alert["pipeline"] for alert in heavy_alerts(webhook)] == ["shop_sync", "other_sync"]
+
+
+def no_setting(project: Path, monkeypatch, webhook) -> None:
+    settings = project / "adops.yaml"
+    line = f"alert_webhook_env: {WEBHOOK_VARIABLE}\n"
+    settings.write_text(settings.read_text().replace(line, ""))
+
+
+def empty_variable(project: Path, monkeypatch, webhook) -> None:
+    monkeypatch.setenv(WEBHOOK_VARIABLE, "")
+
+
+def failing_webhook(project: Path, monkeypatch, webhook) -> None:
+    webhook.status = 500
+
+
+def unreadable_setting(project: Path, monkeypatch, webhook) -> None:
+    def unreadable(_: Path) -> dict[str, str]:
+        raise OSError(f"bad line: {webhook.url(TOKEN_PATH)}")
+
+    monkeypatch.setattr(server, "project_env", unreadable)
+
+
+@pytest.mark.parametrize(
+    ("breaks", "line"),
+    [
+        (no_setting, ""),
+        (empty_variable, ""),
+        (failing_webhook, "alert could not be sent (HTTPError)\n"),
+        (unreadable_setting, "alert webhook could not be read (OSError)\n"),
+    ],
+)
+def test_a_missing_or_broken_webhook_leaves_the_result_as_without_alerts(
+    project, captured, heavy_sync, webhook, monkeypatch, capsys, breaks, line
+):
+    without_alerts = run_command.run_project(project, "shop_sync", "stage")
+    if breaks is no_setting:
+        no_setting(project, monkeypatch, webhook)
+    run = served_run(project, captured)
+    if breaks is not no_setting:
+        breaks(project, monkeypatch, webhook)
+    capsys.readouterr()
+
+    result = run("shop_sync", None)
+
+    assert result.succeeded
+    assert result.steps == without_alerts.steps
+    assert capsys.readouterr().err == line
+
+
+def test_a_cli_run_in_stage_notes_the_heavy_read_and_sends_nothing(project, heavy_sync, webhook):
+    outcome = runner.invoke(
+        cli.app, ["run", "shop_sync", "--env", "stage", "--project", str(project)]
+    )
+
+    assert outcome.exit_code == 0, outcome.output
+    assert "customers: heavy read of 5,000,000 rows" in outcome.output
+    assert webhook.requests == []

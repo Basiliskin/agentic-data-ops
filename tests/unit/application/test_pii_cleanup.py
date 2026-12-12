@@ -3,7 +3,6 @@ from typing import Any
 import pytest
 
 from adops.application.pii_cleanup import (
-    in_step_order,
     snapshot_treatments,
     tables_to_reload,
     tables_to_reload_for_redaction,
@@ -274,12 +273,6 @@ def test_snapshot_treatments_prefer_the_table_named_exactly():
     )
 
     assert snapshot_treatments(tables, "orders__items", DEV) == {"sku": HASH}
-
-
-def test_in_step_order_merges_table_names_once_in_step_order():
-    tables = step(table("a"), table("b"), table("c"))
-
-    assert in_step_order(tables, ("c",), ("a", "c")) == ("a", "c")
 
 
 TICKET = RedactionRule(pattern=r"TCK-\d+")

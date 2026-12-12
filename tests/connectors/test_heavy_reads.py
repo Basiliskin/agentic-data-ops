@@ -1,17 +1,21 @@
-"""Heavy Read warnings on real Sources, with a Heavy Limit of two rows so three rows are heavy.
+"""Heavy Reads on real Sources, with a Heavy Limit of two rows so three rows are heavy.
 
-Every case is warn-only: the Step passes and the warning is a note on it.
+In stage the Step passes and the warning is a note on it. In dev and in a Branch an unapproved
+or stale Heavy Read fails the Step, and what was loaded before stays as it was.
 """
 
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from conftest import SOURCE, ProjectOnDisk, SourceDatabase
+from conftest import BRANCH, BRANCH_RAW_SCHEMA, SOURCE, ProjectOnDisk, SourceDatabase
 
+from adops.application.accept_schema import NOTHING_ACCEPTED
 from adops.application.environment_warehouse import SyncRewind
 from adops.application.ports import RunResult, StepReport, StepStatus
+from adops.application.run_pipeline import HeavyReadStopError
 
 LIMIT = {"rows": 2}
 STAGE = "stage"
@@ -38,11 +42,51 @@ UNPLANNED_BIG = (
 BACKFILL = " (a backfill reads it again from the backfill start)"
 TIGHTENED = " (reloaded whole because a pii setting got stricter)"
 ACCEPTED_CHANGE = " (reloaded whole because a pii change was accepted)"
+REFUSED = (
+    "Step sync_orders: Heavy Read refused. Once a person agrees to the read, put the heavy: line "
+    "shown on the table in its Pipeline:\n  orders: {rows} rows and <bytes>, limit 2 rows or 1.0 GB"
+)
+ADD_APPROVAL = (
+    "; it has no Heavy Approval; add: "
+    "heavy: {reason: <why it may be read whole>, approved_at_size: 3 rows}"
+)
+RENEW_APPROVAL = (
+    "; it has a Stale Approval, more than 3x its approved_at_size 1 rows; renew it: "
+    "heavy: {reason: <why it may be read whole>, approved_at_size: 4 rows}"
+)
+NOTES = ["note 1", "note 2", "note 3"]
+HASHED = re.compile(r"[0-9a-f]{64}")
 LATER_ORDERS = (
     (4, "2026-01-04 10:00:00", 40),
     (5, "2026-01-05 10:00:00", 50),
     (6, "2026-01-06 10:00:00", 60),
 )
+
+
+@dataclass(frozen=True)
+class Target:
+    """Where a run that may be refused loads: its run options, Warehouse file and schema."""
+
+    options: dict[str, str]
+    warehouse: str
+    schema: str
+
+    def columns(self, project: ProjectOnDisk) -> dict[str, str]:
+        return project.columns(self.warehouse, "orders", self.schema)
+
+    def rows(self, project: ProjectOnDisk) -> list[tuple[Any, ...]]:
+        """Whole rows with dlt's load ids, so a reload of equal values still shows."""
+        key = project.dialect.PRIMARY_KEY
+        return project.query(self.warehouse, f"SELECT * FROM {self.schema}.orders ORDER BY {key}")
+
+    def notes(self, project: ProjectOnDisk) -> list[str]:
+        key = project.dialect.PRIMARY_KEY
+        found = project.rows(self.warehouse, "orders", key, "note", schema=self.schema)
+        return [note for _, note in found]
+
+
+DEV = Target({"environment": "dev"}, "dev", f"raw_{SOURCE}")
+IN_BRANCH = Target({"branch": BRANCH}, STAGE, BRANCH_RAW_SCHEMA)
 
 
 def orders(source: SourceDatabase, mode: str, **table: Any) -> dict[str, Any]:
@@ -58,6 +102,20 @@ def run(project: ProjectOnDisk, step: dict[str, Any], **options: Any) -> StepRep
     [report] = result.steps
     assert report.status is StepStatus.PASSED, report.error
     return report
+
+
+def passes(project: ProjectOnDisk, step: dict[str, Any], target: Target) -> StepReport:
+    [report] = project.run(step, heavy_limit=LIMIT, **target.options).steps
+    assert report.status is StepStatus.PASSED, report.error
+    return report
+
+
+def refused(project: ProjectOnDisk, step: dict[str, Any], target: Target) -> str:
+    """The failed Step's error, with the engine-specific byte size masked."""
+    [report] = project.run(step, heavy_limit=LIMIT, **target.options).steps
+    assert report.status is StepStatus.FAILED
+    assert report.error is not None
+    return MEASURED_BYTES.sub("<bytes>", report.error, count=1)
 
 
 def heavy_notes(report: StepReport) -> list[str]:
@@ -173,6 +231,114 @@ def test_an_accepted_pii_change_reload_is_judged_as_a_whole_read(source, heavy_p
 
     assert report.rows_loaded == {"orders": 3}
     assert heavy_notes(report) == [UNAPPROVED.format(rows=3) + ACCEPTED_CHANGE]
+
+
+@pytest.mark.parametrize("target", [DEV, IN_BRANCH], ids=["in dev", "in a Branch"])
+def test_an_unapproved_heavy_full_refresh_is_refused_until_it_is_approved(
+    source, heavy_project, target
+):
+    error = refused(heavy_project, orders(source, "full_refresh"), target)
+    after_refusal = target.columns(heavy_project)
+    report = passes(heavy_project, orders(source, "full_refresh", heavy=APPROVED), target)
+
+    assert error == REFUSED.format(rows=3) + ADD_APPROVAL
+    assert after_refusal == {}
+    assert report.rows_loaded == {"orders": 3}
+    assert len(target.rows(heavy_project)) == 3
+
+
+def test_a_stale_approval_is_refused_in_dev_until_it_is_renewed(source, heavy_project):
+    seeded(source, rows=LATER_ORDERS[:1])
+    stale = {"reason": "was tiny", "approved_at_size": "1 rows"}
+    renewed = {"reason": "still small", "approved_at_size": "4 rows"}
+
+    error = refused(heavy_project, orders(source, "full_refresh", heavy=stale), DEV)
+    after_refusal = DEV.columns(heavy_project)
+    report = passes(heavy_project, orders(source, "full_refresh", heavy=renewed), DEV)
+
+    assert error == REFUSED.format(rows=4) + RENEW_APPROVAL
+    assert after_refusal == {}
+    assert report.rows_loaded == {"orders": 4}
+    assert len(DEV.rows(heavy_project)) == 4
+
+
+def loaded_with_notes(source: SourceDatabase, project: ProjectOnDisk, target: Target) -> None:
+    """An approved first load, after which an ordinary run is light: its cursor is indexed and
+    the Source has no new rows, so only a reload is heavy."""
+    seeded(source, indexed=True)
+    source.dialect.add_text_column(source.connection, "orders", "note")
+    passes(project, orders(source, "incremental", heavy=APPROVED), target)
+    passes(project, orders(source, "incremental"), target)
+    assert target.notes(project) == NOTES
+
+
+def check_refused_reload(
+    source: SourceDatabase, project: ProjectOnDisk, target: Target, cause: str
+) -> None:
+    """Hashing note is refused and leaves the loaded table alone; approved, it reloads hashed."""
+    columns, rows = target.columns(project), target.rows(project)
+
+    error = refused(project, orders(source, "incremental", pii={"note": "hash"}), target)
+
+    assert error == REFUSED.format(rows=3) + cause + ADD_APPROVAL
+    assert target.columns(project) == columns
+    assert target.rows(project) == rows
+    assert target.notes(project) == NOTES
+
+    approved = orders(source, "incremental", pii={"note": "hash"}, heavy=APPROVED)
+    report = passes(project, approved, target)
+
+    assert report.rows_loaded == {"orders": 3}
+    assert_hashed(target.notes(project))
+
+
+def assert_hashed(notes: list[str]) -> None:
+    assert len(set(notes)) == 3
+    assert all(HASHED.fullmatch(note) for note in notes)
+
+
+@pytest.mark.parametrize("source_kind", ["mongodb", "mysql"], indirect=True)
+def test_a_refused_pii_tightening_reload_keeps_the_loaded_table(source, heavy_project):
+    loaded_with_notes(source, heavy_project, DEV)
+
+    check_refused_reload(source, heavy_project, DEV, TIGHTENED)
+
+
+@pytest.mark.parametrize("source_kind", ["mssql"], indirect=True)
+def test_a_refused_accepted_pii_change_reload_keeps_the_branch_table(source, heavy_project):
+    """SQL Server needs a record for the hash, which dev ignores and a Branch applies."""
+    loaded_with_notes(source, heavy_project, IN_BRANCH)
+    heavy_project.record("hash-note", "orders", "note retyped (varchar(max) -> text)")
+
+    check_refused_reload(source, heavy_project, IN_BRANCH, ACCEPTED_CHANGE)
+
+
+def test_accept_schema_refuses_a_heavy_reload_before_it_drops_or_records(source, heavy_project):
+    cause = ACCEPTED_CHANGE if source.kind == "mssql" else TIGHTENED
+    loaded_with_notes(source, heavy_project, DEV)
+    columns, rows = DEV.columns(heavy_project), DEV.rows(heavy_project)
+
+    heavy_project.write([orders(source, "incremental", pii={"note": "hash"})], heavy_limit=LIMIT)
+    with pytest.raises(HeavyReadStopError) as refusal:
+        heavy_project.accept_in_dev("orders")
+
+    error = MEASURED_BYTES.sub("<bytes>", str(refusal.value), count=1)
+    assert error == f"{REFUSED.format(rows=3)}{cause}{ADD_APPROVAL}\n{NOTHING_ACCEPTED}"
+    assert DEV.columns(heavy_project) == columns
+    assert DEV.rows(heavy_project) == rows
+    assert DEV.notes(heavy_project) == NOTES
+    assert not heavy_project.has_records()
+
+    approved = orders(source, "incremental", pii={"note": "hash"}, heavy=APPROVED)
+    heavy_project.write([approved], heavy_limit=LIMIT)
+    acceptance = heavy_project.accept_in_dev("orders")
+    passes(heavy_project, approved, DEV)
+
+    assert acceptance.accepted is not None
+    assert acceptance.accepted.reloaded_tables == ("orders",)
+    # Only SQL Server's hash is a retype, so only there does accepting it write a record.
+    assert heavy_project.has_records() == (source.kind == "mssql")
+    assert_hashed(DEV.notes(heavy_project))
 
 
 def loaded_orders(project: ProjectOnDisk) -> int:

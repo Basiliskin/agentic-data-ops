@@ -161,6 +161,8 @@ def server(server_demo, server_image):
     set_env(
         project,
         ADOPS_ENVIRONMENT="stage",
+        # A full host disk must not add a Disk Alert to the alerts these tests count.
+        ADOPS_DISK_ALERT_PERCENT="99",
         DAGSTER_PG_DB=dagster_db,
         DAGSTER_WEBSERVER_PORT=free_port(),
     )

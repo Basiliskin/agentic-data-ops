@@ -1,10 +1,12 @@
-"""Alerts the Server sends: names, fixed text and the sanitized Step error only."""
+"""Alerts the Server sends: names, fixed text, measured sizes and the sanitized Step error only."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
 from adops.application.ports import SUCCEEDED, RunResult
+from adops.domain.heavy_policy import UnapprovedRead, unapproved_text
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,16 @@ class DiskRecoveredNotice:
     threshold: int
 
 
+@dataclass(frozen=True)
+class HeavyReadAlert:
+    """Sent before a stage or prod Step reads tables whose Heavy Approval is missing or stale."""
+
+    pipeline: str
+    environment: str
+    step: str
+    tables: str
+
+
 Alert = (
     FailureAlert
     | StaleRunAlert
@@ -71,6 +83,7 @@ Alert = (
     | TableRecoveredNotice
     | DiskAlert
     | DiskRecoveredNotice
+    | HeavyReadAlert
 )
 
 
@@ -135,6 +148,16 @@ def notify_disk_alert(used_percent: int, threshold: int, sender: AlertSender) ->
 
 def notify_disk_recovered(used_percent: int, threshold: int, sender: AlertSender) -> str | None:
     return _notify(DiskRecoveredNotice(used_percent, threshold), sender)
+
+
+def notify_heavy_read(
+    pipeline: str,
+    environment: str,
+    step: str,
+    reads: Sequence[UnapprovedRead],
+    sender: AlertSender,
+) -> str | None:
+    return _notify(HeavyReadAlert(pipeline, environment, step, unapproved_text(reads)), sender)
 
 
 def _iso(moment: datetime | None) -> str | None:

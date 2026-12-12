@@ -12,6 +12,7 @@ from adops.application.accept_schema import (
     apply_schema_acceptance,
     find_schema_changes,
     plan_accepted_record,
+    refuse_heavy_reloads,
 )
 from adops.application.accept_schema import accept_schema as accept_table_schema
 from adops.application.connection_check import WAREHOUSE_BUSY
@@ -111,8 +112,9 @@ def accept_project_schema(
     """Find the table's Breaking Changes, write a record for them, and in dev accept them.
 
     The record is created before dev's baseline changes, so a refused record leaves dev as it
-    was. Every other Environment is only read, each snapshot load trying a DuckDB Warehouse's
-    lock once, and only the record file is written.
+    was, and a heavy reload dev refuses is refused before the record, so none is left behind.
+    Every other Environment is only read, each snapshot load trying a DuckDB Warehouse's lock
+    once, and only the record file is written.
     """
     settings_text, pipeline_text = run_command.read_project_files(project, pipeline)
     env = run_command.project_env(project)
@@ -124,6 +126,8 @@ def accept_project_schema(
         found = find_schema_changes(
             pipeline_text, settings_text, environment, table, env, sync, read.snapshots
         )
+        if environment == DEV:
+            refuse_heavy_reloads(found)
         plan = plan_accepted_record(
             found.pipeline,
             found.table,

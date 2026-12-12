@@ -1,0 +1,465 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.json",
+  "roadmapTask": "Stop unapproved heavy reads in dev, Branch and every other Environment except stage and prod; in stage and prod keep running and send a webhook alert before the read (MAP #47)",
+  "createdAt": "2026-12-12T06:41:08Z",
+  "updatedAt": "2026-12-12T16:07:25Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "decide-heavy-read-stop-per-environment",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-12T06:41:08Z",
+      "baseRef": "b96699e4282b5340d4b0632628bcf438156295ae",
+      "baseDirty": true,
+      "notes": "Dirty at start: docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/state.md, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.md | Changed: src/adops/domain/heavy_policy.py (new), tests/unit/domain/test_heavy_policy.py (new). heavy_action(verdict, EnvironmentKind) gives stop/warn/None; UnapprovedRead and refusal_text build the refusal with a pasteable heavy: line. Not used by any run yet. | Open for the next phase: the stale wording does not say it is the table that grew 3x; the placeholder reason in the shown heavy: line is accepted unedited.",
+      "completedAt": "2026-12-12T06:54:26Z",
+      "gradeResult": {
+        "phaseId": "decide-heavy-read-stop-per-environment",
+        "dimensionScores": [
+          {
+            "dimensionId": "stop-depends-on-environment-kind",
+            "score": 9,
+            "pass": true,
+            "evidence": "The EXPECTED table in test_heavy_policy.py covers all 6 outcomes x 5 kinds with the required answers, and a separate test fails if an outcome or kind is added without a row. heavy_action takes an EnvironmentKind; environment_kind('stage', is_branch=True) is tested to STOP. Not a 10: the WARN cases fall into a bare `case _`, so in the code itself (not the test) a new outcome would warn by default rather than by a named decision."
+          },
+          {
+            "dimensionId": "refusal-text-can-be-acted-on",
+            "score": 8,
+            "pass": true,
+            "evidence": "An exact-text test covers two tables in order with size, limit, missing/stale approval and 'Once a person agrees'. All 5 whole-read causes are tested for both missing and stale. The heavy: line is cut from the message, parsed by yaml plus SyncTable, and re-judged APPROVED for rows, bytes-only and 0 rows with 40 GB. No listed _Avoid_ synonym found in the text. Not higher: the stale wording reads badly ('it has a Stale Approval, more than 3x its approved_at_size 1,000,000 rows' does not say it is the table that is 3x larger)."
+          },
+          {
+            "dimensionId": "pure-rule-not-yet-in-use",
+            "score": 9,
+            "pass": true,
+            "evidence": "heavy_policy.py imports only collections.abc, dataclasses, enum, adops.domain.heavy_read and adops.domain.pii; no file reads or logging. git diff --stat b96699e -- src tests is empty, so the only code changes are the two new files and no existing test was edited. grep finds no importer under src/. Unit gate: 5279 passed, 1 skipped, 100% line and branch coverage, with ADOPS_TEST_POSTGRES_DSN set."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The shown line is valid unedited: I parsed it and HeavyApproval accepted reason '<why it may be read whole>'. Someone, or the Assistant, can paste it as is and pass the stop with no real reason. Nothing rejects the placeholder.",
+        "answers": {
+          "rightProblem": "Yes. Runs, accept-schema and the alert all need the same stop/warn answer, and heavy_read.py cannot import EnvironmentKind without a cycle (pii.py -> environment.py:16 -> heavy_read.py). One shared rule is the goal, not a workaround.",
+          "simplest": "One 81-line module: an enum, a match, a two-field value and text helpers. No port or wrapper. HeavyAction and heavy_action exist twice for now; the plan deletes the heavy_read.py copies next phase. Nothing else needs to go.",
+          "reliable": "Pure functions: nothing stored, accumulated, retried or swallowed, so no size check applies. Text grows by one line per refused table. Zero-row and bytes-only sizes are tested. With no size at all it would print 'None bytes', but such a read is never unapproved or stale.",
+          "fitsRepo": "Reuses format_rows, format_bytes, format_size, WHOLE_READ_CAUSES and STALE_FACTOR from heavy_read.py and EnvironmentKind from pii.py:76. Its _measured partly repeats heavy_read.py's _measured but leaves out unknown sizes on purpose."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "src/adops/domain/heavy_policy.py (whole file)",
+          "tests/unit/domain/test_heavy_policy.py (whole file)",
+          "src/adops/domain/heavy_read.py (judge_heavy_read, HEAVY_POLICY, heavy_note, HeavyApproval parser)",
+          "src/adops/domain/pii.py:76-118",
+          "GLOSSARY.md:354-386",
+          "grep -rn heavy_policy src tests: imported only by its own test",
+          "ad hoc run: a BACKFILL refusal line parsed by yaml and HeavyApproval with its placeholder reason accepted",
+          "docs/roadmaps/LESSONS.md does not exist"
+        ]
+      },
+      "unplannedFiles": [],
+      "gateRun": "unit+coverage: pass, ruff: pass, identifier-guard: pass, identifier-guard --staged: pass, wheel build: pass; e2e and connectors not run (nothing under src/ imports the new module)"
+    },
+    {
+      "phaseId": "stop-unapproved-heavy-reads-outside-stage-and-prod",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-12T06:59:20Z",
+      "baseRef": "b96699e4282b5340d4b0632628bcf438156295ae",
+      "baseDirty": true,
+      "notes": "Dirty at start: docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/state.md, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.status.last_good.json, src/adops/domain/heavy_policy.py, tests/unit/domain/test_heavy_policy.py || Changed: src/adops/domain/heavy_read.py, src/adops/domain/heavy_policy.py, src/adops/application/heavy_reads.py, src/adops/application/run_pipeline.py, tests/unit/domain/test_heavy_read.py, tests/unit/domain/test_heavy_policy.py, tests/unit/application/{fakes,test_heavy_reads,test_free_space_check,test_run_pipeline,test_run_lifecycle_branch}.py, tests/unit/infrastructure/test_mongo_batches.py. A Sync Step with an unapproved or stale Heavy Read fails with HeavyReadStopError outside stage and prod: at Step start before the disk check, slot and preflight, and again after a reload cause is found, before columns are relaxed or tables dropped. HeavyReads.unapproved lists the reads in every Environment; HeavyReads.refused only where they stop. heavy_policy.py gained unapproved_reads and refused_reads so the outcome list exists once, in the domain. heavy_policy.py and test_heavy_policy.py were untracked at start (phase 1). The unedited placeholder reason in the shown heavy: line is still accepted as an approval (phase 1 discovery left open).",
+      "unplannedFiles": [
+        "src/adops/domain/heavy_policy.py",
+        "tests/unit/domain/test_heavy_policy.py",
+        "tests/unit/application/fakes.py"
+      ],
+      "completedAt": "2026-12-12T07:21:44Z",
+      "gateRun": "unit+coverage (g1,g2,g3): pass; ruff (g6): pass; identifier-guard (g5): pass; identifier-guard-staged (g4): pass; wheel build (g7, build only): pass. NOT RUN: e2e (g8), connector databases (g9), site build (g10), release (g11)",
+      "gradeResult": {
+        "phaseId": "stop-unapproved-heavy-reads-outside-stage-and-prod",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "stop-depends-on-environment-kind",
+            "score": 9,
+            "pass": true,
+            "evidence": "run_pipeline.py:451 passes PlannedStep.environment_kind into HeavyReads. Tests stop unapproved and stale reads in dev, qa, staging, br_feat and a Branch on stage settings. Size unknown, unplanned big and missing cursor index stay notes in all five. Stage and prod keep the same Checks, rows, notes and sync/swap events. No bypass flag in the diff."
+          },
+          {
+            "dimensionId": "refused-step-changes-nothing",
+            "score": 9,
+            "pass": true,
+            "evidence": "Start refusal: events hold only heavy_facts. Late refusal: all three reload causes in qa and Branch, with and without an accepted dropped column, show preflight but no relax, drop, sync, swap or orders snapshot. Moving relax ahead of the stop in a scratch copy failed 8 cases. Judge before drop is pinned for SQL and Mongo. Not a 10: no repo test covers a late refusal on a Mongo Source (a scratch probe showed it stops correctly)."
+          },
+          {
+            "dimensionId": "failure-behaves-like-a-refused-step",
+            "score": 9,
+            "pass": true,
+            "evidence": "HeavyReadStopError is a plain StepError outside RETRYABLE_ERRORS. Tests check the exact error text through run_step with retryable False, an approved neighbour not loaded, later Steps skipped, approved Steps passing, and one message naming a stale and a backfill table in Step order without the light or approved ones."
+          },
+          {
+            "dimensionId": "rule-lives-in-domain-and-old-tests-keep-meaning",
+            "score": 8,
+            "pass": true,
+            "evidence": "The outcome and Environment lists exist once, in heavy_policy.py. The old rule is gone from heavy_read.py with no re-export. HeavyReads.unapproved is tested in stage. Adapted tests kept their assertions. Unit gate: 5313 passed, 1 skipped, 100% coverage. Held at 8: heavy_notes (heavy_reads.py:95) has no caller in src, yet gained a parameter here."
+          }
+        ]
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The refusal prints a heavy: line whose unedited placeholder reason is accepted as an approval, so a person or the Assistant can clear the stop by pasting, with no real reason given.",
+        "answers": {
+          "rightProblem": "Yes. The stop sits in PlannedStep.__call__ (run_pipeline.py:455) and again before the first Warehouse change in _sync; CLI, Server, Branch, backfill and MCP runs all pass through PlannedStep.",
+          "simplest": "Mostly. One small domain module, one thin error, one helper called twice. heavy_notes (heavy_reads.py:95) could go: only unit tests call it.",
+          "reliable": "Yes. A refusal changes nothing, so a rerun refuses again until the Pipeline is edited; the error is not retried. Nothing accumulates: one in-memory verdict per table of the Step.",
+          "fitsRepo": "Yes. HeavyReadStopError copies NotEnoughDiskSpaceError and reuses environment_kind (pii.py:110)."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "src/adops/application/run_pipeline.py:226-256, 436-580, 611-640, 718-743",
+          "src/adops/application/heavy_reads.py",
+          "src/adops/domain/heavy_policy.py",
+          "tests/unit/domain/test_heavy_policy.py",
+          "src/adops/domain/pii.py:76-118",
+          "git diff b96699e, changed src and unit tests",
+          "Scratch-copy mutation (relax before refuse): 8 failed"
+        ]
+      }
+    },
+    {
+      "phaseId": "refuse-unapproved-heavy-reloads-in-accept-schema",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-12T11:10:52Z",
+      "baseRef": "b96699e4282b5340d4b0632628bcf438156295ae",
+      "baseDirty": true,
+      "notes": "Dirty at start: docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/state.md, src/adops/application/heavy_reads.py, src/adops/application/run_pipeline.py, src/adops/domain/heavy_read.py, tests/unit/application/fakes.py, tests/unit/application/test_free_space_check.py, tests/unit/application/test_heavy_reads.py, tests/unit/application/test_run_lifecycle_branch.py, tests/unit/application/test_run_pipeline.py, tests/unit/domain/test_heavy_read.py, tests/unit/infrastructure/test_mongo_batches.py, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.status.last_good.json, src/adops/domain/heavy_policy.py, tests/unit/domain/test_heavy_policy.py || Changed: src/adops/application/accept_schema.py, src/adops/interface/accept_schema_command.py, src/adops/application/pii_cleanup.py, tests/unit/application/{test_accept_schema,test_pii_cleanup}.py, tests/unit/interface/{test_accept_schema_command,test_mcp_server}.py. find_schema_changes measures and judges the table as a reload only when accepting in dev or a Branch would drop it, and keeps the refused reads on FoundSchemaChanges.refused_reloads. refuse_heavy_reloads raises HeavyReloadRefusedError (a HeavyReadStopError) with the run's refusal text plus a nothing-accepted line; called in accept_project_schema before the record and in apply_schema_acceptance before any change. Unplanned files: in_step_order and its test were removed because reload_causes replaced its only use. || Gate fix, outside this phase's contract: two flaky tests. The Postgres step-aside test gives its run 10 s instead of one try to retake the lock (40 of 40 passes after); the disk test uses fixed free-space numbers instead of two live readings. || Known gap: only the accepted table is judged, not the other tables of its Step (see discoveries.md).",
+      "unplannedFiles": [
+        "src/adops/application/pii_cleanup.py",
+        "tests/unit/application/test_pii_cleanup.py",
+        "tests/unit/infrastructure/test_environment_warehouse.py",
+        "tests/unit/infrastructure/test_disk_space.py"
+      ],
+      "gateRun": "unit+coverage (g1,g2,g3): pass; ruff (g6): pass; identifier-guard (g5): pass; identifier-guard-staged (g4, nothing staged): pass; wheel build (g7, build only): pass. NOT RUN: e2e (g8), connectors (g9), site (g10), release (g11)",
+      "failures": [
+        {
+          "at": "2026-12-12T11:46:33Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "gate",
+          "gate": "uv run pytest tests/unit --cov --cov-report=term-missing",
+          "detail": "FAILED test_environment_warehouse.py::test_a_postgres_run_standing_aside_lets_a_repair_in: WarehouseLocked, gave up after 0 minutes (flaky before this phase too)",
+          "resolvedBy": "gate-fix",
+          "resolution": "The test's run now waits up to 10 s to retake the lock; 40 of 40 passes"
+        },
+        {
+          "at": "2026-12-12T11:46:33Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "gate",
+          "gate": "uv run pytest tests/unit --cov --cov-report=term-missing",
+          "detail": "FAILED test_disk_space.py::test_a_first_run_measures_the_nearest_folder_that_exists: two live free-space reads differ by 4096 bytes",
+          "resolvedBy": "gate-fix",
+          "resolution": "The test uses fixed free-space numbers"
+        }
+      ],
+      "completedAt": "2026-12-12T11:57:55Z",
+      "gradeResult": {
+        "phaseId": "refuse-unapproved-heavy-reloads-in-accept-schema",
+        "dimensionScores": [
+          {
+            "dimensionId": "refusal-comes-before-every-change",
+            "score": 9,
+            "pass": true,
+            "evidence": "Dev and Branch tests show no relax, drop, snapshot, treatment or record; stage's lock is given back; direct apply also refuses; removing or moving either check broke tests. Not a 10: stale is tested only on tables with no dropped column."
+          },
+          {
+            "dimensionId": "same-judgement-as-a-run",
+            "score": 8,
+            "pass": true,
+            "evidence": "Reuses measure, rejudge_reloads, refused, the Project limit and the run's refusal text; all 3 causes x dev/Branch tested unapproved, stale and approved. Not a 9: a heavy sibling table in the Step is not judged, and no test or message covers that."
+          },
+          {
+            "dimensionId": "child-tables-and-message",
+            "score": 9,
+            "pass": true,
+            "evidence": "orders__items is refused naming orders; the nothing-accepted line is in the application error; the MCP test compares the full text. Not a 10: the message does not explain why orders is named."
+          },
+          {
+            "dimensionId": "unaffected-paths-stay-untouched",
+            "score": 9,
+            "pass": true,
+            "evidence": "No-reload accepts and --env stage/staging/qa measure nothing and still succeed; mcp_server.py has no diff. Not a 10: the approved heavy dev CLI test does not assert the output lines itself."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "Only the accepted table is judged. If a sibling in the Step is heavy and unapproved, accept drops the light table and the next run refuses the whole Step, so it stays missing until approval.",
+        "answers": {
+          "rightProblem": "Yes: the check now runs before the record and any change. The sibling gap loses only a light table in a Step already refused.",
+          "simplest": "Small: one helper, one check, one error subclass. The early `if environment == DEV` is redundant.",
+          "reliable": "A refusal is repeatable and changes nothing. Unknown size goes ahead without a note. Nothing accumulates, so no size check applies.",
+          "fitsRepo": "Reuses measure, reload_causes, HeavyReads and HeavyReadStopError; replaces in_step_order with the run's own rule."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "src/adops/application/accept_schema.py",
+          "src/adops/interface/accept_schema_command.py",
+          "src/adops/application/heavy_reads.py",
+          "src/adops/domain/heavy_policy.py",
+          "8 mutations in a scratch copy, all caught"
+        ]
+      }
+    },
+    {
+      "phaseId": "prove-heavy-read-stop-on-real-sources",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-12T13:58:10Z",
+      "baseRef": "b96699e4282b5340d4b0632628bcf438156295ae",
+      "baseDirty": true,
+      "notes": "Dirty at start: docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/state.md, src/adops/application/accept_schema.py, src/adops/application/heavy_reads.py, src/adops/application/pii_cleanup.py, src/adops/application/run_pipeline.py, src/adops/domain/heavy_read.py, src/adops/interface/accept_schema_command.py, tests/unit/application/fakes.py, tests/unit/application/test_accept_schema.py, tests/unit/application/test_free_space_check.py, tests/unit/application/test_heavy_reads.py, tests/unit/application/test_pii_cleanup.py, tests/unit/application/test_run_lifecycle_branch.py, tests/unit/application/test_run_pipeline.py, tests/unit/domain/test_heavy_read.py, tests/unit/infrastructure/test_disk_space.py, tests/unit/infrastructure/test_environment_warehouse.py, tests/unit/infrastructure/test_mongo_batches.py, tests/unit/interface/test_accept_schema_command.py, tests/unit/interface/test_mcp_server.py, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.status.last_good.json, src/adops/domain/heavy_policy.py, tests/unit/domain/test_heavy_policy.py || Changed: tests/connectors/test_heavy_reads.py only. New cases: unapproved Full Refresh refused in dev and in a Branch, then passes once approved (all Sources); stale approval refused in dev, then passes renewed (all Sources); pii reload refused and the loaded table compared whole, dlt load ids included, then reloaded hashed once approved (mysql, mongodb in dev; mssql in a Branch with a record); accept-schema refused in dev with nothing dropped or recorded, then accepted once approved (all Sources). Earlier stage cases and their run helper are unchanged. || Checked by hand: with the refusal moved after the drop (run and accept-schema), all 6 reload and accept cases failed; source restored. MariaDB 11.4 run locally in a throwaway container: 12 passed; the CI MariaDB job has not run because nothing is pushed yet. || Still to confirm on the pull request: the connector-mysql (mariadb 11.4) CI job, and the e2e jobs for phases 2-3.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-12T14:12:46Z",
+      "gateRun": "ruff: pass; identifier-guard: pass; unit-coverage: pass (5346 passed, 100%); connectors: pass (115 passed); connectors-mariadb-local: pass (12 passed, test_heavy_reads.py only); wheel: pass; e2e: not run (no src or e2e file changed in this phase)",
+      "gradeResult": {
+        "phaseId": "prove-heavy-read-stop-on-real-sources",
+        "dimensionScores": [
+          {
+            "dimensionId": "old-rows-proven-unchanged",
+            "score": 10,
+            "pass": true,
+            "evidence": "Columns and whole rows compared before and after; three notes asserted loaded first; SQL Server reads the Branch schema. Beyond a 9: SELECT * includes dlt load ids, so a reload of equal values would show, and the mutation log shows 6 cases failing."
+          },
+          {
+            "dimensionId": "cases-hit-the-late-reload-stop",
+            "score": 9,
+            "pass": true,
+            "evidence": "Incremental table, indexed cursor, no new rows; an unapproved ordinary run passes first; errors hold the exact reload reason; approved again it reloads hashed. Not a 10: the light run's notes are not asserted empty."
+          },
+          {
+            "dimensionId": "stop-cases-cover-source-and-environment",
+            "score": 8,
+            "pass": true,
+            "evidence": "Refused then approved on mysql, mssql, mongodb in dev and a Branch; stale case on all three; stage cases untouched; 115/115 connector tests. The MariaDB CI job has not run (nothing pushed); MariaDB 11.4 passed locally 12/12."
+          },
+          {
+            "dimensionId": "accept-schema-refusal-on-real-sources",
+            "score": 9,
+            "pass": true,
+            "evidence": "All three Sources, two-row limit kept, exact refusal text, rows, columns and records unchanged; accepted once approved. Not a 10: the snapshot store is not checked after the refusal."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The MariaDB CI job has not run on this code: nothing is pushed. Only test_heavy_reads.py was run locally on MariaDB 11.4 (12 passed). Confirm the job is green on the PR.",
+        "answers": {
+          "rightProblem": "Yes. Unit tests use stand-ins; these read real Warehouse tables after a refusal, and 6 cases fail when the refusal comes after the drop.",
+          "simplest": "One test file, no conftest change. Small duplication: passes() nearly repeats run(), and the accept-schema case repeats some of check_refused_reload.",
+          "reliable": "Nothing accumulates: each test uses a fresh database, dropped in a finally block. 115 connector tests took 211 s against a 15-minute limit per CI job.",
+          "fitsRepo": "Reuses ProjectOnDisk.run, accept_in_dev, record, has_records and BRANCH_RAW_SCHEMA, and the stage pii cases' source_kind split."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "git diff b96699e -- tests/connectors/test_heavy_reads.py",
+          "tests/connectors/conftest.py",
+          "run_pipeline.py and accept_schema.py diffs",
+          "connector gate log: 115 passed in 211.33s",
+          "MariaDB log: 12 passed",
+          "mutation log: 6 failed, 9 passed"
+        ]
+      }
+    },
+    {
+      "phaseId": "send-heavy-read-alert-before-the-read",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-12T14:16:08Z",
+      "baseRef": "b96699e4282b5340d4b0632628bcf438156295ae",
+      "baseDirty": true,
+      "notes": "Dirty at start (phases 1-4, uncommitted): docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/state.md, src/adops/application/accept_schema.py, src/adops/application/heavy_reads.py, src/adops/application/pii_cleanup.py, src/adops/application/run_pipeline.py, src/adops/domain/heavy_read.py, src/adops/interface/accept_schema_command.py, tests/connectors/test_heavy_reads.py, tests/unit/application/fakes.py, tests/unit/application/test_accept_schema.py, tests/unit/application/test_free_space_check.py, tests/unit/application/test_heavy_reads.py, tests/unit/application/test_pii_cleanup.py, tests/unit/application/test_run_lifecycle_branch.py, tests/unit/application/test_run_pipeline.py, tests/unit/domain/test_heavy_read.py, tests/unit/infrastructure/test_disk_space.py, tests/unit/infrastructure/test_environment_warehouse.py, tests/unit/infrastructure/test_mongo_batches.py, tests/unit/interface/test_accept_schema_command.py, tests/unit/interface/test_mcp_server.py, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.status.last_good.json, src/adops/domain/heavy_policy.py, tests/unit/domain/test_heavy_policy.py || Phase 5 change: an optional on_unapproved_reads callback goes RunContext -> run_in_environment -> run_pipeline -> PlannedStep, which calls it after the first stop decision and again for newly unapproved reloads before the drop; the Server sets it and sends one HeavyReadAlert per Step and table per run. Files: alerts.py, heavy_reads.py (callback type), run_lifecycle.py, run_pipeline.py, domain/heavy_policy.py (unapproved_text shares the refusal's size text), webhook_alerts.py, server.py and their unit tests. Full unit gate run once by the implementer: 5372 passed, 100% coverage. || Gate fix: the e2e Server fixture sets ADOPS_DISK_ALERT_PERCENT=99, because the host disk at 87% added a Disk Alert to the alerts two tests count; no assertion changed and no e2e test covers the Disk Alert. || Unit, wheel and connector results come from the first verify pass (src, tests/unit and tests/connectors unchanged since); ruff, identifier-guard and both e2e halves were rerun after the fixture fix.",
+      "unplannedFiles": [
+        "src/adops/domain/heavy_policy.py",
+        "src/adops/application/heavy_reads.py",
+        "tests/unit/domain/test_heavy_policy.py",
+        "tests/unit/application/run_lifecycle_fakes.py",
+        "tests/e2e/test_server.py"
+      ],
+      "gateRun": "unit: pass, ruff: pass, identifier-guard: pass, wheel: pass, connector-mysql-8.4: pass, connector-mariadb-11.4: pass, connector-mssql-2022: pass, connector-mongo-8: pass, e2e-sync-and-duckdb-server: pass, e2e-postgres-server: pass",
+      "failures": [
+        {
+          "at": "2026-12-12T15:19:48Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "gate",
+          "gate": "uv run pytest tests/e2e -m e2e -k \"test_demo_sync or (test_server and duckdb)\"",
+          "detail": "tests/e2e/test_server.py:383 and :521 (DuckDB): alert_receiver.bodies holds an extra Disk Alert, host disk 87% full, level 85%",
+          "resolvedBy": "gate-fix",
+          "resolution": "The e2e Server fixture sets ADOPS_DISK_ALERT_PERCENT=99, so the host disk level no longer adds an alert; both halves rerun green."
+        },
+        {
+          "at": "2026-12-12T15:19:48Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "gate",
+          "gate": "uv run pytest tests/e2e -m e2e -k \"test_server and postgres\"",
+          "detail": "tests/e2e/test_server.py:383 and :521 (Postgres): alert_receiver.bodies holds an extra Disk Alert, host disk 87% full, level 85%",
+          "resolvedBy": "gate-fix",
+          "resolution": "The e2e Server fixture sets ADOPS_DISK_ALERT_PERCENT=99, so the host disk level no longer adds an alert; both halves rerun green."
+        }
+      ],
+      "completedAt": "2026-12-12T15:50:12Z",
+      "gradeResult": {
+        "phaseId": "send-heavy-read-alert-before-the-read",
+        "dimensionScores": [
+          {
+            "dimensionId": "alert-leaves-before-the-read",
+            "score": 9,
+            "pass": true,
+            "evidence": "Shared event list pins report before free_space, slot, preflight and sync; a reload-only table is reported once, after re-judging and before the drop; three receiver tests still find the alert after a failure. Not a 10: no test fails inside sync.sync itself."
+          },
+          {
+            "dimensionId": "repeat-and-retry-rules",
+            "score": 9,
+            "pass": true,
+            "evidence": "Memory lives outside the per-try function, keyed by file name, and a pair is added only after a successful send; a real Dagster job with all retries sends one alert; wrong-key and never-clear faults were caught. Not a 10: no retry test mixes an alerted table with a new one."
+          },
+          {
+            "dimensionId": "alert-never-changes-the-run",
+            "score": 9,
+            "pass": true,
+            "evidence": "No setting, empty variable, HTTP 500 and unreadable setting give the same Step reports, stderr compared exactly; the stale approval's reason is absent. Not a 10: stdout is not checked for the URL and the slow webhook has no run-level test."
+          },
+          {
+            "dimensionId": "only-server-runs-alert",
+            "score": 9,
+            "pass": true,
+            "evidence": "The callback defaults to None and run_command.py is unchanged by this phase; CLI stage run sends nothing; Branch runs never get it, tested. Not a 10: deploy and Assistant silence follows from the shared run_context without its own test."
+          },
+          {
+            "dimensionId": "alert-is-useful-to-its-reader",
+            "score": 8,
+            "pass": true,
+            "evidence": "Exact JSON body asserted; names Pipeline, Environment, Step, every table with size, limit and approval state, and says the run goes on. Not a 9: chained colons are hard to read, no line to paste, and it names the Pipeline's name: value, not the file."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The alert repeats on every fresh run until someone approves the table, so an hourly Full Refresh sends 24 a day and readers may mute the webhook that also carries failures. The plan chose this.",
+        "answers": {
+          "rightProblem": "Yes: the alert leaves before the disk check, slot, preflight and any reload drop, so it survives a crash in the read.",
+          "simplest": "Close to it: one callback, one dataclass, one notify function, one closure; no new port or file.",
+          "reliable": "Setting and send errors print only their type and the run goes on; a failed send is retried. A dead webhook can add about 10 s per heavy Step while the Warehouse lock is held.",
+          "fitsRepo": "Yes: reuses _alert_sender, _notify, the Alert union and payload(); passed the way free_space is."
+        },
+        "sizeChecks": [
+          {
+            "what": "alerted (Step, table) pairs per Pipeline, in process memory",
+            "math": "about 200 bytes (estimate) x 500 tables (estimate) = about 100 KB; replaced on each fresh run",
+            "limit": "process memory, hundreds of MB",
+            "ok": true
+          },
+          {
+            "what": "tables text in one webhook message (sent, not stored)",
+            "math": "up to 163 characters per table (measured) x 100 tables (estimate) = about 16,300 characters",
+            "limit": "about 40,000 characters for a Slack message (general knowledge, not checked)",
+            "ok": true
+          }
+        ],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "src/adops/application/run_pipeline.py PlannedStep",
+          "src/adops/interface/server.py _runner, _heavy_read_notifier",
+          "src/adops/infrastructure/dagster_server.py:380",
+          "src/adops/domain/heavy_policy.py unapproved_text",
+          "src/adops/infrastructure/webhook_alerts.py:18"
+        ]
+      }
+    },
+    {
+      "phaseId": "document-heavy-read-stop-and-alert",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-12T15:55:09Z",
+      "baseRef": "b96699e4282b5340d4b0632628bcf438156295ae",
+      "baseDirty": true,
+      "notes": "Dirty at start (phases 1-5, uncommitted): docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/state.md, src/adops/application/accept_schema.py, src/adops/application/alerts.py, src/adops/application/heavy_reads.py, src/adops/application/pii_cleanup.py, src/adops/application/run_lifecycle.py, src/adops/application/run_pipeline.py, src/adops/domain/heavy_read.py, src/adops/infrastructure/webhook_alerts.py, src/adops/interface/accept_schema_command.py, src/adops/interface/server.py, tests/connectors/test_heavy_reads.py, tests/e2e/test_server.py, tests/unit/application/fakes.py, tests/unit/application/run_lifecycle_fakes.py, tests/unit/application/test_accept_schema.py, tests/unit/application/test_alerts.py, tests/unit/application/test_free_space_check.py, tests/unit/application/test_heavy_reads.py, tests/unit/application/test_pii_cleanup.py, tests/unit/application/test_run_lifecycle_branch.py, tests/unit/application/test_run_pipeline.py, tests/unit/domain/test_heavy_read.py, tests/unit/infrastructure/test_disk_space.py, tests/unit/infrastructure/test_environment_warehouse.py, tests/unit/infrastructure/test_mongo_batches.py, tests/unit/infrastructure/test_webhook_alerts.py, tests/unit/interface/test_accept_schema_command.py, tests/unit/interface/test_mcp_server.py, tests/unit/interface/test_server.py, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-46-stop-unapproved-heavy-reads-roadmap.status.last_good.json, src/adops/domain/heavy_policy.py, tests/unit/domain/test_heavy_policy.py || Changed in this phase (docs only): GLOSSARY.md, README.md, docs/adr/0015-breaking-changes-accepted-through-git.md, docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md, docs/playbooks/run-production-on-one-vm.md, site/index.html, site/llms-summary.md. ADR-0018 gains a third-round section (Heavy Read Stop, its two moments, accept-schema, Heavy Read Alert) and its warn-only text is marked as first-round history; README gains 'Approve a Heavy Read'; the playbook gains 'When a Heavy Read Alert comes'; GLOSSARY gains Heavy Read Stop and Heavy Read Alert. Every page says it starts in the next release after 0.10.0. Checked by hand: the README heavy: example passes adops validate in a fresh demo Project; the refusal text shown is the code's real output. No src or test file was touched in this phase. || After the grade, small doc fixes for the gaps the reviewer named: README pii and Upgrade sections now point to the approval steps; GLOSSARY Heavy Read and Heavy Read Stop entries completed. Site build and identifier guard re-run green; these lines were not re-graded. || Connector and e2e gates were carried over from phase 5 (no src or test change since), not run in this pass.",
+      "completedAt": "2026-12-12T16:07:25Z",
+      "gateRun": "ruff: pass, identifier-guard: pass, site-build: pass, wheel: pass, unit: pass (connector and e2e carried over from phase 5, not re-run)",
+      "gradeResult": {
+        "phaseId": "document-heavy-read-stop-and-alert",
+        "dimensionScores": [
+          {
+            "dimensionId": "no-warn-only-claim-left",
+            "score": 9,
+            "pass": true,
+            "evidence": "Rubric grep: every remaining heavy-read hit is tied to 0.10.0 or first-round history; both README passages, first Heavy read entry, Stale Approval, Heavy Verdict with its _Avoid_ line and Free-Space Check updated; ADR-0018 deferred list and paragraphs corrected. Not a 10: the second GLOSSARY entry (Heavy Read) mentions neither the stop nor the alert; it makes no false claim."
+          },
+          {
+            "dimensionId": "claims-match-the-shipped-code",
+            "score": 9,
+            "pass": true,
+            "evidence": "Checked against heavy_policy, run_pipeline, dlt_sync.py:454 and server.py; refusal and alert texts generated from code match README and playbook exactly; README heavy: example passes adops validate. Not a 10: GLOSSARY Heavy Read Stop gives the reload promise without the MongoDB interrupted-load limit."
+          },
+          {
+            "dimensionId": "upgrade-reader-knows-what-to-do",
+            "score": 8,
+            "pass": true,
+            "evidence": "README, site, llms-summary and ADR-0018 all say next release after 0.10.0; __version__ is 0.10.0; README shows error, file, table entry, reason, size and that a person agrees; ADR-0015 and glossary separate dev/Branch from other --env. Not a 9: the README Upgrade section and pii/redaction passages do not mention the refusal."
+          },
+          {
+            "dimensionId": "alert-documented-where-operators-look",
+            "score": 9,
+            "pass": true,
+            "evidence": "Playbook lists the alert and has a section with the exact message, that the run did not fail, the repeats and two ways to end it; GLOSSARY has both terms with _Avoid_ lines. Not a 10: the playbook does not mention raising heavy_limit."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "README.md:349-380 still says a pii or redaction change reloads a table on the next run by itself. In dev or a Branch an unapproved heavy table is now refused there, and nothing in that passage or the Upgrade section links to the approval steps.",
+        "answers": {
+          "rightProblem": "Yes. The docs said heavy reads only warn, which the working-tree code makes false. The change corrects those claims and adds the fix a refused user needs.",
+          "simplest": "Docs only: 7 files, no new file. Rules repeat across README, site, glossary and ADR because each has its own readers; detail stays in ADR-0018.",
+          "reliable": "Nothing accumulates: static text only. Quoted messages match the code today, but no test ties README or the playbook to refusal_text or the webhook text, so a later wording change could leave them outdated.",
+          "fitsRepo": "Yes. Dated Clarification in ADR-0015, per-round sections in ADR-0018, _Avoid_ lines in GLOSSARY, a playbook section shaped like Set up the Disk Alert."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "git diff b96699e for the 7 phase files",
+          "src/adops/domain/heavy_policy.py",
+          "src/adops/application/run_pipeline.py PlannedStep.__call__ and _sync",
+          "src/adops/application/accept_schema.py",
+          "src/adops/interface/server.py _heavy_read_notifier",
+          "src/adops/infrastructure/dlt_sync.py:451-454"
+        ]
+      }
+    }
+  ]
+}

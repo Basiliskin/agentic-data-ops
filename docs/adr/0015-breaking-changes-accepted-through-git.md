@@ -13,3 +13,7 @@ A Breaking Change halts scheduled runs, often when nobody is watching, and today
 - **The Assistant's MCP `accept_schema` tool** works only in dev and returns the written record's path as `record_path` (`null` when none was written). For a Branch it tells the user to run `adops accept-schema --branch <name>` by hand.
 - **Record id:** `<UTC %Y%m%dT%H%M%SZ>-<pipeline>-<table>`, stored as `pipelines/accepted/<id>.yaml`. A table name that is not plain (a-z, 0-9, `_`) is refused.
 - **Duplicates and clashes:** when existing records already cover every change found, no record is written and their paths are printed. Otherwise a new record lists every change found. It is created exclusively, so a file with the same name is never overwritten and the command stops with nothing accepted.
+
+**Clarification (2026-12-12), from the next release after 0.10.0:** accepting a change can make adops reload the whole table (a `pii` or redaction change, ADR-0022 and ADR-0023). When that reload is a Heavy Read with no Heavy Approval, or only a Stale Approval (ADR-0018), then:
+- **dev and `--branch <name>`** refuse it: nothing is changed, and in dev no record is written. Add the `heavy:` line the message shows to the table in its Pipeline, then run the command again. The size rule is the one a run in dev or a Branch applies.
+- **Any other `--env`** is unchanged: it only reads that Environment and writes the record, whatever the table's size.

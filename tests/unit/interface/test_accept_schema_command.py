@@ -17,6 +17,7 @@ from adops.application.ports import (
     WarehouseUnreachable,
 )
 from adops.domain.checks import SourceFacts
+from adops.domain.heavy_read import HeavyFacts
 from adops.domain.pii import PiiTreatment
 from adops.domain.schema_snapshot import TableShape
 from adops.infrastructure import environment_warehouse
@@ -831,3 +832,87 @@ def test_a_stage_accept_of_a_newly_hashed_text_column_writes_nothing(project, sy
     assert sync.reloaded == []
     assert record_files(project) == []
     assert (project / "stage.duckdb").read_bytes() == stage_bytes
+
+
+HASHED_AMOUNT_PIPELINE = PIPELINE.replace(
+    "cursor: updated_at}", "cursor: updated_at, pii: {amount: hash}}"
+)
+BIG = HeavyFacts(rows=2_000_000, bytes=3_400_000_000, cursor_indexed=True)
+REFUSED = (
+    "Step sync_shop: Heavy Read refused. Once a person agrees to the read, put the heavy: line "
+    "shown on the table in its Pipeline:\n"
+    "  orders: 2,000,000 rows and 3.4 GB, limit 1,000,000 rows or 1.0 GB "
+    "(reloaded whole because a pii change was accepted); it has no Heavy Approval; "
+    "add: heavy: {reason: <why it may be read whole>, approved_at_size: 2000000 rows}\n"
+    "Nothing was accepted and no table was changed. "
+    "Run accept-schema again once the heavy: line is in place.\n"
+)
+
+
+def test_dev_refuses_an_unapproved_heavy_reload_before_writing_the_record(project, sync, store):
+    (project / "pipelines" / "shop_sync.yaml").write_text(HASHED_AMOUNT_PIPELINE)
+    store.shapes[KEY] = WITH_CUSTOMER_ID
+    sync.heavy["orders"] = BIG
+
+    result = invoke(project)
+
+    assert_clean_failure(result)
+    assert result.output == REFUSED
+    assert not (project / "pipelines" / "accepted").exists()
+    assert sync.nullable == []
+    assert sync.reloaded == []
+    assert store.warehouses == []
+    assert store.shapes == {KEY: WITH_CUSTOMER_ID}
+    assert store.treatments == {}
+
+
+def test_dev_writes_the_record_and_reloads_once_the_heavy_read_is_approved(project, sync, store):
+    approved = HASHED_AMOUNT_PIPELINE.replace(
+        "pii: {amount: hash}}",
+        "pii: {amount: hash},\n         heavy: {reason: small shop, approved_at_size: 2M rows}}",
+    )
+    (project / "pipelines" / "shop_sync.yaml").write_text(approved)
+    store.shapes[KEY] = WITH_CUSTOMER_ID
+    sync.heavy["orders"] = BIG
+
+    result = invoke(project)
+
+    assert result.exit_code == 0, result.output
+    assert record_files(project) == [RECORD_PATH]
+    assert sync.nullable == [("sync_shop", "orders", ("customer_id",))]
+    assert sync.reloaded == [("sync_shop", ("orders",))]
+
+
+def test_a_branch_refuses_an_unapproved_heavy_reload_and_gives_back_stages_lock(
+    project, branch, locks
+):
+    (project / "pipelines" / "shop_sync.yaml").write_text(HASHED_AMOUNT_PIPELINE)
+    branch.sync.heavy["orders"] = BIG
+
+    result = invoke(project, "--branch", "feat")
+
+    assert_clean_failure(result)
+    assert result.output == REFUSED
+    assert locks.events == [("enter", "stage"), ("exit", "stage")]
+    assert not (project / "pipelines" / "accepted").exists()
+    assert branch.sync.nullable == []
+    assert branch.sync.reloaded == []
+    assert branch.store.shapes == {KEY: WITH_CUSTOMER_ID}
+    assert branch.store.treatments == {}
+
+
+@pytest.mark.parametrize("environment", ["stage", "staging"])
+def test_a_read_only_environment_records_an_unapproved_reload_without_measuring_it(
+    project, sync, store, environment
+):
+    (project / "adops.yaml").write_text(BRANCH_SETTINGS)
+    (project / "pipelines" / "shop_sync.yaml").write_text(HASHED_AMOUNT_PIPELINE)
+    store.shapes[KEY] = WITH_CUSTOMER_ID
+    sync.heavy["orders"] = BIG
+
+    result = invoke(project, "--env", environment)
+
+    assert result.exit_code == 0, result.output
+    assert record_files(project) == [RECORD_PATH]
+    assert sync.events == [("preflight", "sync_shop")]
+    assert store.warehouses == []

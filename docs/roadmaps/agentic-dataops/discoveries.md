@@ -128,40 +128,71 @@
 - 2026-12-11 | horizon 44 | empty Full Refresh | dlt creates no table in the Staging Copy for a read of zero rows, and the light path empties the visible table [src/adops/infrastructure/staging_load.py — see horizon-44 roadmap.md
 - 2026-12-11 | horizon 44 | missed-prereq: Sync.preflight never got the staged set, so Mongo preflight held heavy collections whole — the check read sync() only [ports.py] → phase 5 amendment adds batched
 - 2026-12-11 | horizon 44 | flaky unit test | tests/unit/interface/test_rollback_command.py::test_a_busy_warehouse_is_refused_at_once took 6.6 s against its < 5 s bound on a slow CI runner (PR #9 run — see horizon-44 roadmap.md
-- 2026-12-11 | horizon 45 | version strings: Only literal version: src/adops/__init__.py:1 __version__ = "0.9.0"; pyproject dynamic version; uv.lock has no adops version; templates use VERSION_MARKER.
-- 2026-12-11 | horizon 45 | tests read __version__ dynamically: All version/Pin tests read adops.__version__; only literal is test_upgrade_command.py:197 is_newer('0.10.0','0.9.0') which still passes.
-- 2026-12-11 | horizon 45 | other 0.9 mentions (wording): README.md:21 'Status: 0.9.x.'; site/index.html:109 scorecard caption 'as of 2026-12-04 ... re-checked on 2026-12-07 for 0.9'; site/llms-summary.md:19-20 — see horizon-45 roadmap.md
-- 2026-12-11 | horizon 45 | current heavy-reads wording: No heavy-read wording anywhere in README.md, site/index.html, site/llms-summary.md, docs/playbooks. Natural places: README 'Why adops' bullets (~44-60), — see horizon-45 roadmap.md
-- 2026-12-11 | horizon 45 | what ADR-0018 / GLOSSARY allow heavy-read wording to claim: (a) table above heavy_limit (default >1M rows/docs or >1 GB) needs heavy: {reason, approved_at_size} in Git; (b) size — see horizon-45 roadmap.md
-- 2026-12-11 | horizon 45 | GLOSSARY avoid-terms for heavy reads: Avoid: big sync, large load, expensive query, big table, large sync, full scan, heavy check, staging table, shadow table, _staging schema, — see horizon-45 roadmap.md
-- 2026-12-11 | horizon 45 | current PII wording correctness: PII wording (8618c4a) in README.md:50-54, 312-373, 419-421; site/index.html:54-57,117,145; llms-summary.md:14-17 is consistent with ADR-0022/0023.
-- 2026-12-11 | horizon 45 | scorecard 'as of' note: Caption dated 2026-12-04, Connectors+Observability re-checked 2026-12-07 for 0.9. Reliability (3/5) is the row heavy reads may affect; Data privacy (5/5) already mentions PII.
-- 2026-12-11 | horizon 45 | rollback timing test: tests/unit/interface/test_rollback_command.py:196-208; line 204 'assert time.monotonic() - started < 5' inside warehouse_lock(timeout=0). Refusal: — see horizon-45 roadmap.md
-- 2026-12-11 | horizon 45 | other wall-clock asserts (record only): test_pii_redact.py:102,159 (<1 s), test_otel_export.py:379 (<3), 428 (<2), 438, test_connection_probe.py:78 (<5), test_run_command.py:2940-2945.
-- 2026-12-11 | horizon 45 | CI jobs and durations: ci.yml has 7 jobs: unit, e2e DuckDB, e2e Postgres, connector mysql 8.4, mariadb 11.4, mssql, mongo. Run 48788716532 on 19c579d all green: unit 8m58s, e2e DuckDB — see horizon-45 roadmap.md
-- 2026-12-11 | horizon 45 | release.yml mechanics: Tag push v* -> job pypi (environment pypi) -> 'Tag matches package version' check -> uv build -> uv publish --trusted-publishing always. No tests.
-- 2026-12-11 | horizon 45 | horizon 39 precedent and problems hit: h39: fix, then bump+wording (one local commit on main), then push, wait 7 CI jobs + pages green on exact SHA, tag, watch release.yml, clean-venv — see horizon-45 roadmap.md
-- 2026-12-11 | horizon 45 | pypi-release memory note: ~/.claude/projects/.../memory/pypi-release.md has one line per release; decisions.md and state.md have h39 lines in 'adops 0.9.0 on PyPI from tag v0.9.0 — see horizon-45 roadmap.md
-- 2026-12-11 | horizon 45 | three aged blockers to resolve: blockers.md line 48 (h8 Promotion feedback), 63 (h13 extended E2E enough proof), 96 (h37 Mongo Incremental shape check). Resolved entries use suffix ' — see horizon-45 roadmap.md
-- 2026-12-11 | horizon 45 | guard g1: unit coverage gate: fail_under=100 branch; ADOPS_TEST_POSTGRES_DSN unset in shell; container adops-test-pg on 55432.
-- 2026-12-11 | horizon 45 | guard g2: ruff: Changes are one test literal and one version string.
-- 2026-12-11 | horizon 45 | guard g3/g4: Identifier Guard: Pre-commit active; scans *.md, docs/**, site/**; '0.10.0' and 'v0.10.0' are safe.
-- 2026-12-11 | horizon 45 | guard g5: templates in wheel: No template touched.
-- 2026-12-11 | horizon 45 | guard g6: tag == __version__: release.yml compares v+__version__ with tag.
-- 2026-12-11 | horizon 45 | guard g7: Site Build + link check: build_site.py self-test, renders playbooks/ADRs/GLOSSARY, check_links on relative links; JSON-LD softwareVersion from __version__; pages.yml ~35 s.
-- 2026-12-11 | horizon 45 | guard g8: e2e matrix: Two jobs, timeout 20; Postgres 17m06s last.
-- 2026-12-11 | horizon 45 | guard g9: connector jobs: 4 jobs, timeout 15, ~1-2 min.
-- 2026-12-11 | horizon 45 | guard g10: __version__ equals installed metadata: test_package.py:7.
-- 2026-12-11 | horizon 45 | guard g11: purity: No application/domain code touched.
-- 2026-12-11 | horizon 45 | guard missing: GLOSSARY _Avoid_ terms: Written convention: GLOSSARY _Avoid_ synonyms; h39 enforced one by grep.
-- 2026-12-11 | horizon 45 | guard missing: pages.yml deploy on push to main: Live site updates on every push to main, before the tag.
-- 2026-12-11 | horizon 45 | needs: h40-h44 code on main: present: HEAD = origin/main = 19c579d; PRs #5-#9 merged.
-- 2026-12-11 | horizon 45 | needs: CI green on main head 19c579d: present: ci run 48788716532 all 7 green; pages 48788718223 green.
-- 2026-12-11 | horizon 45 | needs: PyPI Trusted Publishing configured: present: environment pypi, no protection rules; 0.9.0 release run 47852762355 succeeded; PyPI latest is 0.9.0.
-- 2026-12-11 | horizon 45 | needs: site deploy works: present: last 3 pages.yml runs green.
-- 2026-12-11 | horizon 45 | needs: local tooling: present: uv 0.13.5, Docker running, adops-test-pg on 55432, Python 3.13.14 via uv, 85 GiB free.
-- 2026-12-11 | horizon 45 | needs: main not branch-protected: present: main not protected; h39 committed straight to main.
-- 2026-12-11 | horizon 45 | needs: uncommitted roadmap docs: present: MAP.md, discoveries.md modified; archive/discoveries-through-horizon-40.md untracked; docs/roadmaps/.tmp untracked.
-- 2026-12-11 | horizon 45 | needs: new runtime dependency since 0.9.0: present: git diff v0.9.0..19c579d -- pyproject.toml adds 'regex>=2024.11' (h41 regex engine); uv.lock +106 lines.
-- 2026-12-11 | horizon 45 | conflict: number of CI jobs: Success definition says 'unit, connector, both e2e'; ci.yml has 7 jobs.
-- 2026-12-11 | horizon 45 | conflict: 'no stopping' vs Free-Space Check: Free-Space Check FAILS the Step on DuckDB when disk is short; only approval/size outcomes are warn-only; Batches also cover Mongo Incremental first runs.
+- [landed] 2026-12-11 | horizon 45 | version strings: Only literal version: src/adops/__init__.py:1 __version__ = "0.9.0"; pyproject dynamic version; uv.lock has no adops version; templates use VERSION_MARKER.
+- [landed] 2026-12-11 | horizon 45 | tests read __version__ dynamically: All version/Pin tests read adops.__version__; only literal is test_upgrade_command.py:197 is_newer('0.10.0','0.9.0') which still passes.
+- [landed] 2026-12-11 | horizon 45 | other 0.9 mentions (wording): README.md:21 'Status: 0.9.x.'; site/index.html:109 scorecard caption 'as of 2026-12-04 ... re-checked on 2026-12-07 for 0.9'; site/llms-summary.md:19-20 — see horizon-45 roadmap.md
+- [landed] 2026-12-11 | horizon 45 | current heavy-reads wording: No heavy-read wording anywhere in README.md, site/index.html, site/llms-summary.md, docs/playbooks. Natural places: README 'Why adops' bullets (~44-60), — see horizon-45 roadmap.md
+- [landed] 2026-12-11 | horizon 45 | what ADR-0018 / GLOSSARY allow heavy-read wording to claim: (a) table above heavy_limit (default >1M rows/docs or >1 GB) needs heavy: {reason, approved_at_size} in Git; (b) size — see horizon-45 roadmap.md
+- [landed] 2026-12-11 | horizon 45 | GLOSSARY avoid-terms for heavy reads: Avoid: big sync, large load, expensive query, big table, large sync, full scan, heavy check, staging table, shadow table, _staging schema, — see horizon-45 roadmap.md
+- [landed] 2026-12-11 | horizon 45 | current PII wording correctness: PII wording (8618c4a) in README.md:50-54, 312-373, 419-421; site/index.html:54-57,117,145; llms-summary.md:14-17 is consistent with ADR-0022/0023.
+- [landed] 2026-12-11 | horizon 45 | scorecard 'as of' note: Caption dated 2026-12-04, Connectors+Observability re-checked 2026-12-07 for 0.9. Reliability (3/5) is the row heavy reads may affect; Data privacy (5/5) already mentions PII.
+- [landed] 2026-12-11 | horizon 45 | rollback timing test: tests/unit/interface/test_rollback_command.py:196-208; line 204 'assert time.monotonic() - started < 5' inside warehouse_lock(timeout=0). Refusal: — see horizon-45 roadmap.md
+- [landed] 2026-12-11 | horizon 45 | other wall-clock asserts (record only): test_pii_redact.py:102,159 (<1 s), test_otel_export.py:379 (<3), 428 (<2), 438, test_connection_probe.py:78 (<5), test_run_command.py:2940-2945.
+- [landed] 2026-12-11 | horizon 45 | CI jobs and durations: ci.yml has 7 jobs: unit, e2e DuckDB, e2e Postgres, connector mysql 8.4, mariadb 11.4, mssql, mongo. Run 48788716532 on 19c579d all green: unit 8m58s, e2e DuckDB — see horizon-45 roadmap.md
+- [landed] 2026-12-11 | horizon 45 | release.yml mechanics: Tag push v* -> job pypi (environment pypi) -> 'Tag matches package version' check -> uv build -> uv publish --trusted-publishing always. No tests.
+- [landed] 2026-12-11 | horizon 45 | horizon 39 precedent and problems hit: h39: fix, then bump+wording (one local commit on main), then push, wait 7 CI jobs + pages green on exact SHA, tag, watch release.yml, clean-venv — see horizon-45 roadmap.md
+- [landed] 2026-12-11 | horizon 45 | pypi-release memory note: ~/.claude/projects/.../memory/pypi-release.md has one line per release; decisions.md and state.md have h39 lines in 'adops 0.9.0 on PyPI from tag v0.9.0 — see horizon-45 roadmap.md
+- [landed] 2026-12-11 | horizon 45 | three aged blockers to resolve: blockers.md line 48 (h8 Promotion feedback), 63 (h13 extended E2E enough proof), 96 (h37 Mongo Incremental shape check). Resolved entries use suffix ' — see horizon-45 roadmap.md
+- [landed] 2026-12-11 | horizon 45 | guard g1: unit coverage gate: fail_under=100 branch; ADOPS_TEST_POSTGRES_DSN unset in shell; container adops-test-pg on 55432.
+- [landed] 2026-12-11 | horizon 45 | guard g2: ruff: Changes are one test literal and one version string.
+- [landed] 2026-12-11 | horizon 45 | guard g3/g4: Identifier Guard: Pre-commit active; scans *.md, docs/**, site/**; '0.10.0' and 'v0.10.0' are safe.
+- [landed] 2026-12-11 | horizon 45 | guard g5: templates in wheel: No template touched.
+- [landed] 2026-12-11 | horizon 45 | guard g6: tag == __version__: release.yml compares v+__version__ with tag.
+- [landed] 2026-12-11 | horizon 45 | guard g7: Site Build + link check: build_site.py self-test, renders playbooks/ADRs/GLOSSARY, check_links on relative links; JSON-LD softwareVersion from __version__; pages.yml ~35 s.
+- [landed] 2026-12-11 | horizon 45 | guard g8: e2e matrix: Two jobs, timeout 20; Postgres 17m06s last.
+- [landed] 2026-12-11 | horizon 45 | guard g9: connector jobs: 4 jobs, timeout 15, ~1-2 min.
+- [landed] 2026-12-11 | horizon 45 | guard g10: __version__ equals installed metadata: test_package.py:7.
+- [landed] 2026-12-11 | horizon 45 | guard g11: purity: No application/domain code touched.
+- [landed] 2026-12-11 | horizon 45 | guard missing: GLOSSARY _Avoid_ terms: Written convention: GLOSSARY _Avoid_ synonyms; h39 enforced one by grep.
+- [landed] 2026-12-11 | horizon 45 | guard missing: pages.yml deploy on push to main: Live site updates on every push to main, before the tag.
+- [landed] 2026-12-11 | horizon 45 | needs: h40-h44 code on main: present: HEAD = origin/main = 19c579d; PRs #5-#9 merged.
+- [landed] 2026-12-11 | horizon 45 | needs: CI green on main head 19c579d: present: ci run 48788716532 all 7 green; pages 48788718223 green.
+- [landed] 2026-12-11 | horizon 45 | needs: PyPI Trusted Publishing configured: present: environment pypi, no protection rules; 0.9.0 release run 47852762355 succeeded; PyPI latest is 0.9.0.
+- [landed] 2026-12-11 | horizon 45 | needs: site deploy works: present: last 3 pages.yml runs green.
+- [landed] 2026-12-11 | horizon 45 | needs: local tooling: present: uv 0.13.5, Docker running, adops-test-pg on 55432, Python 3.13.14 via uv, 85 GiB free.
+- [landed] 2026-12-11 | horizon 45 | needs: main not branch-protected: present: main not protected; h39 committed straight to main.
+- [landed] 2026-12-11 | horizon 45 | needs: uncommitted roadmap docs: present: MAP.md, discoveries.md modified; archive/discoveries-through-horizon-40.md untracked; docs/roadmaps/.tmp untracked.
+- [landed] 2026-12-11 | horizon 45 | needs: new runtime dependency since 0.9.0: present: git diff v0.9.0..19c579d -- pyproject.toml adds 'regex>=2024.11' (h41 regex engine); uv.lock +106 lines.
+- [landed] 2026-12-11 | horizon 45 | conflict: number of CI jobs: Success definition says 'unit, connector, both e2e'; ci.yml has 7 jobs.
+- [landed] 2026-12-11 | horizon 45 | conflict: 'no stopping' vs Free-Space Check: Free-Space Check FAILS the Step on DuckDB when disk is short; only approval/size outcomes are warn-only; Batches also cover Mongo Incremental first runs.
+- 2026-12-12 | horizon 46 | Step order (Q1) | PlannedStep.__call__ (437-459) measures and judges all tables (438-443), checks free space (445), takes the slot (448), then runs preflight (449-451) and _sync — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | conflict: reload stop comes after the drop (Q1) | _sync runs _accept_breaking (512/519), _relax_dropped (513, SQL only), _reload_for_pii (521, which drops tables at 613-615), then — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | Reload causes before preflight (Q1) | Causes can be known before the drop but not all before preflight. Cleanup needs accepted Breaking Changes, tightening subtracts changed columns — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | conflict: Mongo preflight can write to the Warehouse | For Mongo Incremental tables, preflight calls _finish_pending_load before reading the cursor, so an unfinished earlier load may — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | conflict: accept-schema drops before the stop can act | apply_schema_acceptance drops pii-changed or redaction-changed tables itself (203-209) with no heavy judging, in dev and — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | Errors to Step results (Q2) | run_step keeps notes, checks and rows only for CheckFailedError (954-962). Any other StepError becomes FAILED with str(error) only, retryable by exact — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | Closest precedent: NotEnoughDiskSpaceError (Q2) | It is a plain StepError holding `tables` and a domain-built message (226-232), raised before any read. Tests pin that only — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | Policy seam | HEAVY_POLICY/heavy_action take only a verdict, not an Environment (310-324), and _verdict_notes emits text only for WARN (heavy_reads.py:101). Nothing raises on STOP. — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | Environment kind (Q6) | environment_kind(name, is_branch) returns BRANCH first, then STAGE/PROD, DEV or OTHER (110-118). PlannedStep exposes it as a property (run_pipeline.py:434). — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | One judging path (Q6) | CLI runs, Server runs, Branch runs (run_lifecycle.py:339, is_branch set from `branch`), backfill (rewind.table, 437) and MCP runs all reach run_pipeline — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | Server op flow (Q3) | The op calls run(), returns on success with only Step statuses as metadata (371-373), raises RetryRequested for a retryable failure (374-376), else calls — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | Retry and double alerts (Q3) | A retry resumes at the Failed Step, and earlier Steps come back as PASSED_EARLIER with no notes or data (run_pipeline.py:1288). A heavy Step that itself — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | Heavy verdict lost on failure (Q3) | A Step that fails with a non-Check StepError (Source lost mid-load, Breaking Change, slot timeout) carries no notes or verdict into its — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | What reaches the Server | The Server's runner returns RunResult from run_and_record; StepReports pass through `replace` and tuple rebuilds intact. Errors outside a Step become a — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | Structured carrier (Q4) | StepReport and StepOutcome are frozen dataclasses with defaulted fields, and all src and test builders use keywords or leading positionals. Only three src — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | Serializers of StepReport (Q4) | Output is field by field: CLI, Run Log and telemetry lines via result_output (run_command.py:559), MCP via _step_reply (mcp_server.py:901), Load — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | Alert union (Q5) | Alert is a closed union of six dataclasses (67-74). The only exhaustive match is payload() with assert_never, which returns {text, **asdict(alert)} — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | Alert sanitizing (Q5) | Alerts hold only names, fixed text and already-redacted Step errors. _notify swallows every send error and returns only its type name; the webhook URL is read — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | CLI runs never alert | Alerts are wired only in interface/server.py, plus recover_command for stale runs. CLI and deploy runs use DagsterOrchestrator and never touch — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | Unit tests that will fail: heavy reads and free space (Q7) | test_heavy_reads.py runs unapproved BIG tables in dev (run() at 100, planned() default dev), as do most — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | Unit tests that will fail: reload, backfill, Branch (Q7) | test_run_pipeline.py:5050-5092 pins drop before judge; 5151 expects a dev backfill to pass; 5095 and 5111 use mongo_step's — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | Connector tests (Q7) | Only test_heavy_reads.py:57 and test_staged_loads.py:65 set a heavy_limit, and both always run in stage, so they keep passing. ProjectOnDisk.run already accepts — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | Demo, scaffold and e2e (Q7) | No template, scaffold or Skill mentions heavy reads or sets heavy_limit. The e2e asserts that demo runs print no heavy-read notes — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | Docs that say warn-only (Q8) | ADR-0018 lines 5, 17, 96 and 97; GLOSSARY.md 369 (Stale Approval), 373 ('every outcome ... is a Step note only') and 374 ('never fails'); README.md — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | guard g10: docs go live on merge | A push to main publishes the site, ADRs and GLOSSARY, while PyPI still serves the warn-only 0.10.0. [.github/workflows/pages.yml] → Word the change — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | guard g1: unit coverage gate | The gate needs ADOPS_TEST_POSTGRES_DSN, which is not set in this shell. Container adops-test-pg is up, with Postgres on host port 55432. — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | needs: local connector tests | present: horizon 44 logs a local MySQL and SQL Server pass of both heavy-read files (status.json:520-523). h37-mysql (53306) and h37-mssql (51433) are — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | needs: local e2e | present: horizon 43 logs both e2e halves passing locally with exit 0 (DuckDB sync and Server, then Server on Postgres). Docker is running now. — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | needs: Server alert test harness | present: test_server.py has a local webhook receiver and job-run helpers (452-545), and test_dagster_server.py has a fake Server that replays — see horizon-46 roadmap.md
+- 2026-12-12 | horizon 46 | Refusal text (phase 1) | The shown heavy: line parses unedited, so its placeholder reason passes as an approval [src/adops/domain/heavy_policy.py] → decide in phase 2 whether to reject it
+- 2026-12-12 | horizon 46 | accept-schema judges one table (phase 3) | A heavy unapproved sibling in the same Step still refuses the next run, so the dropped table stays missing [src/adops/application/accept_schema.py] → document in phase 6

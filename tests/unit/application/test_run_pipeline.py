@@ -45,6 +45,7 @@ from fakes import (
     facts_with_types,
     healthy_load,
     tick,
+    with_approval,
 )
 
 from adops.application import heavy_reads as heavy_reads_module
@@ -4428,10 +4429,12 @@ DROP_EMAIL = with_pii("customers", "{email: drop}")
 EMAIL_DROPPED = record("r1", "customers", "email dropped")
 
 
-def run_pii_with(sync, pipeline, store, records=(), environment=STAGE, **options):
+def run_pii_with(
+    sync, pipeline, store, records=(), environment=STAGE, settings=PII_SETTINGS, **options
+):
     return run_pipeline(
         pipeline,
-        PII_SETTINGS,
+        settings,
         environment,
         ENV,
         sync,
@@ -5083,8 +5086,8 @@ def test_a_reloaded_table_is_judged_as_a_reload_before_it_is_read_again(
         ("heavy_facts", "customers"),
         ("judge", ReadKind.FULL_REFRESH),
         ("preflight", "customers"),
-        ("drop_tables_for_reload", "customers"),
         ("judge", kind),
+        ("drop_tables_for_reload", "customers"),
         ("preflight", "customers"),
         ("sync", "customers"),
         ("swap", "customers"),
@@ -5096,7 +5099,7 @@ def test_a_collection_is_measured_before_its_documents_are_read(monkeypatch):
     sync = mongo_sync(heavy={"orders": BIG})
     judging_into(monkeypatch, sync)
 
-    outcome = mongo_step()(sync)
+    outcome = mongo_step(environment="stage")(sync)
 
     assert sync.events == [
         ("heavy_facts", "orders"),
@@ -5114,7 +5117,7 @@ def test_a_failed_child_check_discards_the_heavy_collections_staging_copy():
     sync = mongo_sync(heavy={"orders": BIG}, child_load_facts=loads)
 
     with pytest.raises(CheckFailedError, match="orders__items: key_unique failed"):
-        mongo_step(store)(sync)
+        mongo_step(store, environment="stage")(sync)
 
     assert sync.events[-2:] == [("sync", "orders"), ("discard", "orders")]
     assert ("swap", "orders") not in sync.events
@@ -5136,8 +5139,8 @@ def test_a_reloaded_collection_is_judged_again_before_its_second_read(monkeypatc
         ("heavy_facts", "orders"),
         ("judge", ReadKind.FULL_REFRESH),
         ("preflight", "orders"),
-        ("drop_tables_for_reload", "orders"),
         ("judge", ReadKind.RELOAD_PII_CLEANUP),
+        ("drop_tables_for_reload", "orders"),
         ("preflight", "orders"),
         ("sync", "orders"),
         ("swap", "orders"),
@@ -5147,21 +5150,28 @@ def test_a_reloaded_collection_is_judged_again_before_its_second_read(monkeypatc
     )
 
 
-@pytest.mark.parametrize(("environment", "settings"), [("dev", SETTINGS), (STAGE, PII_SETTINGS)])
-def test_a_backfill_is_judged_as_a_backfill_in_every_environment(environment, settings):
-    rewound = HeavyFacts(rows=2_000_000, bytes=1, cursor_indexed=True, saved_cursor=True)
-    sync = RecordingSync(heavy={"orders": rewound})
+REWOUND = HeavyFacts(rows=2_000_000, bytes=1, cursor_indexed=True, saved_cursor=True)
 
-    result = run_pipeline(
-        PIPELINE,
-        settings,
-        environment,
-        ENV,
-        sync,
-        baseline_store(),
-        FixedClock(),
-        backfill_table="orders",
+
+def run_backfill(sync: RecordingSync, environment: str):
+    return run_pii_with(
+        sync, PIPELINE, baseline_store(), environment=environment, backfill_table="orders"
     )
+
+
+def test_an_unapproved_backfill_is_refused_as_a_backfill_in_dev():
+    sync = RecordingSync(heavy={"orders": REWOUND})
+
+    orders = run_backfill(sync, "dev").steps[1]
+
+    assert orders.status is StepStatus.FAILED
+    assert "orders: 2,000,000 rows and 1 bytes" in (orders.error or "")
+    assert "(a backfill reads it again from the backfill start)" in (orders.error or "")
+    assert orders_events(sync) == [("heavy_facts", "orders"), ("heavy_facts", "order_items")]
+
+
+def test_an_unapproved_backfill_is_noted_as_a_backfill_in_stage():
+    result = run_backfill(RecordingSync(heavy={"orders": REWOUND}), STAGE)
 
     assert result.succeeded
     orders = next(step for step in result.steps if step.name == "orders")
@@ -5251,3 +5261,93 @@ def test_a_reloaded_collection_takes_the_slot_before_its_second_read():
         ("swap", "orders"),
         ("slot", "exit"),
     ]
+
+
+# A read that is heavy only as a reload is refused before the Warehouse changes
+
+FEW_CHANGED = replace(REWOUND, cursor_match_rows=5)
+NOTED_ORDERS = {**TABLE_TYPES["orders"], "note": "text"}
+OLD_DROPPED = record("r-old", "orders", "old dropped")
+
+
+RELOAD_CAUSES = {
+    "{note: drop}": "reloaded whole because a pii change was accepted",
+    "{note: hash}": "reloaded whole because a pii setting got stricter",
+    "{note: {redact: [email]}}": "reloaded whole because its redaction changed",
+}
+NOTE_DROPPED = record("r-note", "orders", "note dropped")
+
+
+# A dev run never applies accepted-change records, so it can only reload without one.
+@pytest.mark.parametrize(
+    ("environment", "options", "pii", "with_dropped_column"),
+    [
+        *(("dev", {}, pii, False) for pii in list(RELOAD_CAUSES)[1:]),
+        *(
+            (environment, options, pii, with_dropped_column)
+            for environment, options in (
+                ("qa", {}),
+                (BRANCH, {"branch": BranchRun(BRANCH, {}, 0)}),
+            )
+            for pii in RELOAD_CAUSES
+            for with_dropped_column in (False, True)
+        ),
+    ],
+)
+def test_a_refused_reload_leaves_the_warehouse_as_it_was(
+    environment, options, pii, with_dropped_column
+):
+    store = baseline_store()
+    saved = {**NOTED_ORDERS, "old": "text"} if with_dropped_column else NOTED_ORDERS
+    store.shapes[("shop", "shop", "orders")] = TableShape(saved)
+    store.treatments[("shop", "shop", "orders")] = {}
+    sync = RecordingSync(
+        source_facts={"orders": facts_with_types(NOTED_ORDERS)}, heavy={"orders": FEW_CHANGED}
+    )
+    slot = RecordingHeavyReadSlot(events=sync.events)
+
+    result = run_pii_with(
+        sync,
+        add_pii(PIPELINE, "orders", pii),
+        store,
+        [NOTE_DROPPED, OLD_DROPPED],
+        environment,
+        QA_SETTINGS,
+        heavy_slot=holding(slot),
+        **options,
+    )
+
+    orders = result.steps[1]
+    assert orders.status is StepStatus.FAILED and not orders.retryable
+    assert f"({RELOAD_CAUSES[pii]})" in (orders.error or "")
+    assert orders_events(sync) == [
+        ("heavy_facts", "orders"),
+        ("heavy_facts", "order_items"),
+        ("preflight", "orders"),
+    ]
+    assert sync.nullable == [] and sync.reloaded == []
+    assert store.saves == [("shop", "shop", "customers")]
+    assert store.shapes[("shop", "shop", "orders")] == TableShape(saved)
+    assert result.steps[2].status is StepStatus.SKIPPED
+
+
+def test_an_approved_reload_relaxes_dropped_columns_and_then_drops_the_table():
+    store = baseline_store()
+    store.shapes[("shop", "shop", "orders")] = TableShape({**NOTED_ORDERS, "old": "text"})
+    store.treatments[("shop", "shop", "orders")] = {}
+    sync = RecordingSync(
+        source_facts={"orders": facts_with_types(NOTED_ORDERS)}, heavy={"orders": FEW_CHANGED}
+    )
+    pipeline = with_approval(add_pii(PIPELINE, "orders", "{note: hash}"), "orders")
+
+    result = run_pii_with(sync, pipeline, store, [OLD_DROPPED], "qa", QA_SETTINGS)
+
+    assert result.succeeded
+    assert calls_of(sync, "orders") == [
+        "preflight",
+        "make_columns_nullable",
+        "drop_tables_for_reload",
+        "preflight",
+        "sync",
+    ]
+    assert sync.nullable == [("orders", "orders", ("old",))]

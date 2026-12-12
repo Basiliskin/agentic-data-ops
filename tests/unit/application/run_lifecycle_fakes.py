@@ -15,7 +15,7 @@ from fakes import (
 )
 
 from adops.application.environment_warehouse import Opener
-from adops.application.heavy_reads import HEAVY_SLOT_WAIT
+from adops.application.heavy_reads import HEAVY_SLOT_WAIT, OnUnapprovedReads
 from adops.application.ports import ProjectReadError, RunResult, RunTelemetry
 from adops.application.run_lifecycle import RunContext
 from adops.application.run_pipeline import InOrderOrchestrator
@@ -169,6 +169,7 @@ def run_context(
     heavy_slot: RecordingHeavyReadSlot | None = None,
     heavy_slot_timeout: float = HEAVY_SLOT_WAIT,
     free_space: FakeFreeSpace | None = None,
+    on_unapproved_reads: OnUnapprovedReads | None = None,
 ) -> RunContext:
     return RunContext(
         source=source or FakeProjectSource(),
@@ -187,4 +188,5 @@ def run_context(
         heavy_slot=heavy_slot,
         heavy_slot_timeout=heavy_slot_timeout,
         free_space=free_space,
+        on_unapproved_reads=on_unapproved_reads,
     )
