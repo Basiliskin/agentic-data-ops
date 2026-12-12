@@ -17,6 +17,7 @@ from adops.application.heavy_reads import (
     HeavyReads,
     HeavySlotAccess,
     HeavySlotHold,
+    OnUnapprovedReads,
     measure,
     reload_causes,
     slot_busy_message,
@@ -110,6 +111,7 @@ from adops.domain.free_space import (
     short_message,
     unknown_note,
 )
+from adops.domain.heavy_policy import UnapprovedRead, refusal_text
 from adops.domain.heavy_read import HeavyLimit, ReadKind
 from adops.domain.loader import (
     ensure_sources_defined,
@@ -230,6 +232,15 @@ class NotEnoughDiskSpaceError(StepError):
     def __init__(self, step: str, tables: Sequence[str], source_bytes: int, free: int) -> None:
         self.tables = tuple(tables)
         super().__init__(short_message(step, tables, source_bytes, free))
+
+
+class HeavyReadStopError(StepError):
+    """A Heavy Read with no Heavy Approval or a Stale Approval, refused outside stage and prod;
+    never retried, the Pipeline must change."""
+
+    def __init__(self, step: str, reads: Sequence[UnapprovedRead]) -> None:
+        self.tables = tuple(read.table for read in reads)
+        super().__init__(f"Step {step}: {refusal_text(reads)}")
 
 
 class HeavyReadSlotUnavailable(StepError):
@@ -425,6 +436,7 @@ class PlannedStep:
     heavy_backfill_table: str | None = None
     heavy_slot: HeavySlotAccess | None = None
     free_space: FreeSpace | None = None
+    on_unapproved_reads: OnUnapprovedReads | None = None
 
     @property
     def name(self) -> str:
@@ -438,9 +450,12 @@ class PlannedStep:
         heavy = HeavyReads(
             self.step,
             measure(sync, self.step, self.source, self.warehouse),
+            self.environment_kind,
             self.heavy_limit,
             self.heavy_backfill_table,
         )
+        self._refuse_unapproved(heavy)
+        self._report_unapproved(heavy.unapproved)
         space_notes: list[str] = []
         self._check_free_space(heavy, space_notes)
         with ExitStack() as stack:
@@ -457,6 +472,15 @@ class PlannedStep:
                 error.notes = (*heavy.notes, *space_notes, *pii_notes, *error.notes)
                 raise
         return replace(outcome, notes=(*heavy.notes, *space_notes, *pii_notes, *outcome.notes))
+
+    def _refuse_unapproved(self, heavy: HeavyReads) -> None:
+        refused = heavy.refused
+        if refused:
+            raise HeavyReadStopError(self.name, refused)
+
+    def _report_unapproved(self, reads: Sequence[UnapprovedRead]) -> None:
+        if reads and self.on_unapproved_reads is not None:
+            self.on_unapproved_reads(self.pipeline, self.environment, self.name, reads)
 
     def _check_free_space(self, heavy: HeavyReads, notes: list[str]) -> None:
         """Refuse the Step before any read when the disk cannot hold its staged tables; the
@@ -510,7 +534,6 @@ class PlannedStep:
             }
             found = self._sql_changes(shapes)
             accepted = self._accept_breaking(found)
-            self._relax_dropped(sync, accepted)
             snapshots: Collection[str] = found
         else:
             verdict = documents.verdict()
@@ -518,8 +541,17 @@ class PlannedStep:
                 raise DocumentShapeError(self.name, verdict.problems)
             accepted = self._accept_breaking(verdict.changes)
             snapshots = [name for document in documents.tables for name in document.previous]
-        reloaded, reload_notes = self._reload_for_pii(sync, accepted, snapshots)
+        reloaded = self._reloads_for_pii(accepted, snapshots)
+        reported = {read.table for read in heavy.unapproved}
         heavy.rejudge_reloads(reloaded)
+        # Before the first Warehouse change, so a refused reload leaves every table as it was.
+        self._refuse_unapproved(heavy)
+        self._report_unapproved(
+            tuple(read for read in heavy.unapproved if read.table not in reported)
+        )
+        if documents is None:
+            self._relax_dropped(sync, accepted)
+        reload_notes = self._drop_for_reload(sync, reloaded)
         if reloaded:
             self._check_free_space(heavy, space_notes)
             self._take_heavy_slot(slot, heavy)
@@ -587,9 +619,9 @@ class PlannedStep:
         with suppress(Exception):
             sync.discard(self.step, self.warehouse, staged)
 
-    def _reload_for_pii(
-        self, sync: Sync, accepted: Mapping[str, AcceptedChanges], snapshots: Collection[str]
-    ) -> tuple[Mapping[str, ReadKind], tuple[str, ...]]:
+    def _reloads_for_pii(
+        self, accepted: Mapping[str, AcceptedChanges], snapshots: Collection[str]
+    ) -> Mapping[str, ReadKind]:
         found = {table: changes.changes for table, changes in accepted.items()}
         recorded = {
             table: self._guard(
@@ -601,19 +633,21 @@ class PlannedStep:
             for table in snapshots
         }
         kind = self.environment_kind
-        causes = reload_causes(
+        return reload_causes(
             self.step,
             tables_to_reload(self.step, found, kind),
             tables_to_reload_for_tightening(self.step, recorded, found, kind),
             tables_to_reload_for_redaction(self.step, recorded, kind, self.pii_rules),
         )
-        if not causes:
-            return {}, ()
-        tables = tuple(causes)
+
+    def _drop_for_reload(self, sync: Sync, reloaded: Collection[str]) -> tuple[str, ...]:
+        if not reloaded:
+            return ()
+        tables = tuple(reloaded)
         aborted = self._guard(
             lambda: sync.drop_tables_for_reload(self.step, tables, self.warehouse)
         )
-        return causes, (*(RELOADED_NOTE.format(table=table) for table in tables), *aborted)
+        return (*(RELOADED_NOTE.format(table=table) for table in tables), *aborted)
 
     def _volume_checks(
         self, rows_loaded: Mapping[str, int], reloaded: Collection[str]
@@ -1001,6 +1035,7 @@ def run_pipeline(
     backfill_table: str | None = None,
     heavy_slot: HeavySlotAccess | None = None,
     free_space: FreeSpace | None = None,
+    on_unapproved_reads: OnUnapprovedReads | None = None,
 ) -> RunResult:
     """Run a Pipeline; a Branch run uses stage's settings under the Branch Environment's name.
 
@@ -1016,6 +1051,7 @@ def run_pipeline(
     its past loads, except `backfill_table`, whose Load Record is marked as a backfill.
     A Sync Step with a table that needs it holds `heavy_slot` once, before its first read.
     A Sync Step that stages a heavy table into DuckDB first asks `free_space` for free disk.
+    A Sync Step tells `on_unapproved_reads` of the unapproved Heavy Reads it is about to start.
     """
     if branch is not None and deploy is not None:
         raise ValueError("a run is either a Branch run or a deploy run, not both")
@@ -1074,6 +1110,7 @@ def run_pipeline(
         heavy_limit=settings.heavy_limit,
         heavy_slot=heavy_slot,
         free_space=free_space,
+        on_unapproved_reads=on_unapproved_reads,
     )
     if fingerprinting is not None and saves_stage_fingerprint(environment_name):
         plan = _saving_fingerprints(plan, pipeline, fingerprinting, rules)
@@ -1351,6 +1388,7 @@ def _build_plan(
     heavy_limit: HeavyLimit | None = None,
     heavy_slot: HeavySlotAccess | None = None,
     free_space: FreeSpace | None = None,
+    on_unapproved_reads: OnUnapprovedReads | None = None,
 ) -> RunPlan:
     running = pipeline.steps[first : _segment_end(pipeline, segment)]
     sources = [environment.sources[step.source] for step in running if isinstance(step, SyncStep)]
@@ -1392,6 +1430,7 @@ def _build_plan(
                     backfill_table,
                     heavy_slot,
                     free_space,
+                    on_unapproved_reads,
                 )
             )
         elif isinstance(step, TransformStep):

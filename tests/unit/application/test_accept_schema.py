@@ -21,6 +21,7 @@ from fakes import (
     StrictEnv,
     document_facts,
     facts_with_types,
+    with_approval,
 )
 
 from adops.application.accept_schema import (
@@ -33,14 +34,16 @@ from adops.application.accept_schema import (
     apply_schema_acceptance,
     find_schema_changes,
     plan_accepted_record,
+    refuse_heavy_reloads,
 )
 from adops.application.ports import ResolvedDuckDb
-from adops.application.run_pipeline import StepError, run_pipeline
+from adops.application.run_pipeline import HeavyReadStopError, StepError, run_pipeline
 from adops.application.secrets import MissingSecretError
 from adops.domain.accepted_change_record import AcceptedChangeRecord
 from adops.domain.checks import SourceFacts
 from adops.domain.document_shape import ChildLoadFacts
 from adops.domain.errors import PipelineValidationError
+from adops.domain.heavy_read import HeavyFacts
 from adops.domain.pii import EnvironmentKind, PiiTreatment
 from adops.domain.redaction import BUILTIN_RULES, resolve
 from adops.domain.schema_snapshot import BreakingChange, BreakingChangeKind, TableShape
@@ -912,3 +915,206 @@ def test_a_redact_child_table_column_keeps_its_document_type_and_reloads_its_col
     assert accepted.shape.columns["qty"] == "bigint"
     assert accepted.reloaded_tables == ("orders",)
     assert store.treatments[ITEMS_SNAPSHOT] == {"qty": resolve(["email"], BUILTIN_RULES)}
+
+
+# A reload that the next run would refuse is refused before anything changes
+
+BIG = HeavyFacts(rows=2_000_000, bytes=3_400_000_000, cursor_indexed=True)
+RELOAD_CAUSES = {
+    KEEP_EMAIL: "reloaded whole because a pii change was accepted",
+    HASH_EMAIL: "reloaded whole because a pii setting got stricter",
+    REDACT_EMAIL: "reloaded whole because its redaction changed",
+}
+CHANGES_DIRECTLY = [("dev", None), ("stage", "br_feat")]
+OTHER_SETTINGS = STAGE_SETTINGS.replace("  stage:\n", "  qa:\n")
+
+
+def reloading(pipeline: str, **sync_options) -> tuple[FakeSnapshotStore, RecordingSync]:
+    """The saved state from which accepting `customers` under `pipeline` reloads it."""
+    types = TEXT_CUSTOMERS if pipeline == HASH_EMAIL else CUSTOMERS_BEFORE
+    store = FakeSnapshotStore({CUSTOMERS_KEY: TableShape(types)})
+    store.treatments[CUSTOMERS_KEY] = {}
+    facts = {"customers": facts_with_types(types)}
+    return store, RecordingSync(source_facts=facts, **sync_options)
+
+
+def accept_customers(pipeline, sync, store, environment="dev", branch=None, settings=None):
+    return accept_schema(
+        pipeline,
+        settings or STAGE_SETTINGS,
+        environment,
+        "customers",
+        ENV,
+        sync,
+        store,
+        environment_name=branch,
+    )
+
+
+def assert_unchanged(sync: RecordingSync, store: FakeSnapshotStore) -> None:
+    assert sync.nullable == []
+    assert sync.reloaded == []
+    assert store.saves == []
+
+
+@pytest.mark.parametrize(("environment", "branch"), CHANGES_DIRECTLY)
+@pytest.mark.parametrize("pipeline", RELOAD_CAUSES)
+def test_an_unapproved_heavy_reload_is_refused_with_nothing_changed(pipeline, environment, branch):
+    store, sync = reloading(pipeline, heavy={"customers": BIG})
+
+    with pytest.raises(HeavyReadStopError) as raised:
+        accept_customers(pipeline, sync, store, environment, branch)
+
+    assert str(raised.value) == (
+        "Step customers: Heavy Read refused. Once a person agrees to the read, put the heavy: "
+        "line shown on the table in its Pipeline:\n"
+        "  customers: 2,000,000 rows and 3.4 GB, limit 1,000,000 rows or 1.0 GB "
+        f"({RELOAD_CAUSES[pipeline]}); it has no Heavy Approval; "
+        "add: heavy: {reason: <why it may be read whole>, approved_at_size: 2000000 rows}\n"
+        "Nothing was accepted and no table was changed. "
+        "Run accept-schema again once the heavy: line is in place."
+    )
+    assert raised.value.tables == ("customers",)
+    assert_unchanged(sync, store)
+
+
+@pytest.mark.parametrize(("environment", "branch"), CHANGES_DIRECTLY)
+@pytest.mark.parametrize("pipeline", RELOAD_CAUSES)
+def test_a_stale_approval_refuses_the_reload(pipeline, environment, branch):
+    store, sync = reloading(pipeline, heavy={"customers": BIG})
+    stale = with_approval(pipeline, "customers", size="10000 rows")
+
+    with pytest.raises(HeavyReadStopError, match="it has a Stale Approval"):
+        accept_customers(stale, sync, store, environment, branch)
+
+    assert_unchanged(sync, store)
+
+
+@pytest.mark.parametrize(("environment", "branch"), CHANGES_DIRECTLY)
+@pytest.mark.parametrize("pipeline", RELOAD_CAUSES)
+def test_an_approved_heavy_reload_goes_ahead(pipeline, environment, branch):
+    store, sync = reloading(pipeline, heavy={"customers": BIG})
+
+    accepted = accept_customers(
+        with_approval(pipeline, "customers"), sync, store, environment, branch
+    )
+
+    assert accepted.reloaded_tables == ("customers",)
+    assert sync.reloaded == [("customers", ("customers",))]
+    assert store.saves == [CUSTOMERS_KEY]
+
+
+def test_the_next_run_refuses_the_same_table_the_accept_refused():
+    store, sync = reloading(HASH_EMAIL, heavy={"customers": BIG})
+    with pytest.raises(HeavyReadStopError) as raised:
+        accept_customers(HASH_EMAIL, sync, store)
+
+    run = run_pipeline(HASH_EMAIL, SETTINGS, "dev", ENV, sync, store, FixedClock())
+
+    assert raised.value.tables == ("customers",)
+    assert "customers: 2,000,000 rows and 3.4 GB" in (run.steps[0].error or "")
+
+
+def test_the_projects_own_heavy_limit_refuses_a_small_table():
+    store, sync = reloading(HASH_EMAIL)
+
+    with pytest.raises(HeavyReadStopError, match="customers: 3 rows .* limit 2 rows"):
+        accept_customers(
+            HASH_EMAIL, sync, store, settings="heavy_limit: {rows: 2}\n" + STAGE_SETTINGS
+        )
+
+    assert_unchanged(sync, store)
+
+
+@pytest.mark.parametrize(
+    "unmeasured",
+    [{"heavy": {"customers": HeavyFacts()}}, {"fail_heavy_facts": RuntimeError("no rights")}],
+    ids=["no-statistics", "unreadable"],
+)
+def test_a_reload_of_unknown_size_goes_ahead(unmeasured):
+    store, sync = reloading(HASH_EMAIL, **unmeasured)
+
+    accepted = accept_customers(HASH_EMAIL, sync, store)
+
+    assert accepted.reloaded_tables == ("customers",)
+    assert store.saves == [CUSTOMERS_KEY]
+
+
+def test_an_incremental_table_is_judged_as_a_reload_not_by_its_few_changed_rows():
+    pipeline = PIPELINE.replace(
+        "        cursor: updated_at\n", "        cursor: updated_at\n        pii: {note: hash}\n"
+    )
+    types = {**CHANGED_ORDERS, "customer_id": "integer"}
+    store = FakeSnapshotStore({("shop", "shop", "orders"): TableShape(types)})
+    store.treatments[("shop", "shop", "orders")] = {}
+    few_changed = replace(BIG, saved_cursor=True, cursor_match_rows=5)
+    sync = RecordingSync(
+        source_facts={"orders": facts_with_types(CHANGED_ORDERS)}, heavy={"orders": few_changed}
+    )
+
+    with pytest.raises(HeavyReadStopError, match="orders: 2,000,000 rows"):
+        accept(pipeline=pipeline, sync=sync, store=store)
+
+    assert_unchanged(sync, store)
+
+
+def test_a_refused_child_table_names_its_main_table_as_the_one_to_approve():
+    pipeline = MONGO_PIPELINE.replace(
+        "        columns: {price: decimal}\n",
+        "        columns: {price: decimal}\n        pii: {orders__items.qty: hash}\n",
+    )
+    store = FakeSnapshotStore({ITEMS_SNAPSHOT: TableShape({**ITEM_KEYS, "qty": "bigint"})})
+    sync = orders_sync()
+    sync.heavy["orders"] = BIG
+
+    with pytest.raises(HeavyReadStopError) as raised:
+        accept(
+            "orders__items",
+            pipeline,
+            env=MONGO_ENV,
+            sync=sync,
+            store=store,
+            settings=MONGO_SETTINGS,
+        )
+
+    assert raised.value.tables == ("orders",)
+    assert "\n  orders: 2,000,000 rows" in str(raised.value)
+    assert "orders__items" not in str(raised.value)
+    assert_unchanged(sync, store)
+
+
+def test_applying_found_changes_directly_also_refuses():
+    store, sync = reloading(KEEP_EMAIL, heavy={"customers": BIG})
+    found = find_schema_changes(KEEP_EMAIL, SETTINGS, "dev", "customers", ENV, sync, store)
+
+    with pytest.raises(HeavyReadStopError):
+        refuse_heavy_reloads(found)
+    with pytest.raises(HeavyReadStopError):
+        apply_schema_acceptance(found, sync, store)
+
+    assert_unchanged(sync, store)
+
+
+def test_a_change_without_a_reload_measures_nothing_even_on_a_heavy_table():
+    store = FakeSnapshotStore({("shop", "shop", "orders"): TableShape(ORDERS_BEFORE)})
+    sync = RecordingSync(
+        source_facts={"orders": facts_with_types(CHANGED_ORDERS)}, heavy={"orders": BIG}
+    )
+
+    accepted = accept(sync=sync, store=store)
+
+    assert accepted.changes == (CUSTOMER_ID_DROPPED,)
+    assert sync.events == [("preflight", "orders")]
+
+
+@pytest.mark.parametrize(
+    ("environment", "settings"), [("stage", STAGE_SETTINGS), ("qa", OTHER_SETTINGS)]
+)
+def test_an_environment_that_is_only_read_measures_and_refuses_nothing(environment, settings):
+    store, sync = reloading(HASH_EMAIL, heavy={"customers": BIG})
+
+    found = find_schema_changes(HASH_EMAIL, settings, environment, "customers", ENV, sync, store)
+
+    assert list(found.reload_causes) == ["customers"]
+    assert found.refused_reloads == ()
+    assert sync.events == [("preflight", "customers")]

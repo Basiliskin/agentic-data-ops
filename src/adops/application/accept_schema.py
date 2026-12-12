@@ -1,10 +1,10 @@
-from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
 from adops.application.document_step import SnapshotScope, load_one_table, owning_table
+from adops.application.heavy_reads import HeavyReads, measure, reload_causes
 from adops.application.pii_cleanup import (
-    in_step_order,
     snapshot_treatments,
     tables_to_reload,
     tables_to_reload_for_redaction,
@@ -12,11 +12,17 @@ from adops.application.pii_cleanup import (
 )
 from adops.application.ports import (
     ResolvedMongo,
+    ResolvedSource,
     ResolvedWarehouse,
     SchemaSnapshotStore,
     Sync,
 )
-from adops.application.run_pipeline import StepError, pick_environment, relax_dropped_columns
+from adops.application.run_pipeline import (
+    HeavyReadStopError,
+    StepError,
+    pick_environment,
+    relax_dropped_columns,
+)
 from adops.application.secrets import (
     resolve_secret_references,
     resolve_source,
@@ -27,6 +33,8 @@ from adops.domain.accepted_change_record import AcceptedChangeRecord, cover
 from adops.domain.checks import SourceFacts
 from adops.domain.environment import MongoDbConnection
 from adops.domain.errors import PipelineValidationError
+from adops.domain.heavy_policy import UnapprovedRead
+from adops.domain.heavy_read import HeavyLimit, ReadKind
 from adops.domain.loader import ensure_sources_defined, load_pipeline, load_project_settings
 from adops.domain.pii import (
     ColumnTreatment,
@@ -39,6 +47,21 @@ from adops.domain.pipeline import Pipeline, SyncStep
 from adops.domain.redaction import merge_rules
 from adops.domain.run_log import TIMESTAMP_FORMAT, is_plain_name
 from adops.domain.schema_snapshot import BreakingChange, TableShape, find_breaking_changes
+
+# Every other Environment is only read: its next run applies the accepted-change record itself.
+ACCEPTED_DIRECTLY = frozenset({EnvironmentKind.DEV, EnvironmentKind.BRANCH})
+NOTHING_ACCEPTED = (
+    "Nothing was accepted and no table was changed. "
+    "Run accept-schema again once the heavy: line is in place."
+)
+
+
+class HeavyReloadRefusedError(HeavyReadStopError):
+    """Accepting the change would drop a table whose reload the next run would refuse."""
+
+    def __init__(self, step: str, reads: Sequence[UnapprovedRead]) -> None:
+        super().__init__(step, reads)
+        self.args = (f"{self}\n{NOTHING_ACCEPTED}",)
 
 
 @dataclass(frozen=True)
@@ -70,6 +93,17 @@ class FoundSchemaChanges:
     treatments: Mapping[str, ColumnTreatment] = field(default_factory=dict)
     tightened_tables: tuple[str, ...] = ()
     redaction_changed_tables: tuple[str, ...] = ()
+    refused_reloads: tuple[UnapprovedRead, ...] = ()
+
+    @property
+    def reload_causes(self) -> Mapping[str, ReadKind]:
+        """The tables that accepting this reloads, in Step order, each with its cause."""
+        return reload_causes(
+            self.step,
+            tables_to_reload(self.step, {self.table: self.changes}, self.environment_kind),
+            self.tightened_tables,
+            self.redaction_changed_tables,
+        )
 
 
 @dataclass(frozen=True)
@@ -145,7 +179,7 @@ def find_schema_changes(
         if previous is None
         else {table: snapshot_store.load_treatments(warehouse, pipeline.name, step.source, table)}
     )
-    return FoundSchemaChanges(
+    found = FoundSchemaChanges(
         pipeline.name,
         environment_name or settings_environment_name,
         step,
@@ -161,6 +195,29 @@ def find_schema_changes(
         tightened_tables=tables_to_reload_for_tightening(step, recorded, {table: changes}, kind),
         redaction_changed_tables=tables_to_reload_for_redaction(step, recorded, kind, rules),
     )
+    return replace(
+        found, refused_reloads=_refused_reloads(found, sync, source, settings.heavy_limit)
+    )
+
+
+def _refused_reloads(
+    found: FoundSchemaChanges, sync: Sync, source: ResolvedSource, limit: HeavyLimit | None
+) -> tuple[UnapprovedRead, ...]:
+    """The reloads a run in this Environment would refuse; measured only when accepting here
+    would really drop a table."""
+    causes = found.reload_causes
+    if not causes or found.environment_kind not in ACCEPTED_DIRECTLY:
+        return ()
+    facts = measure(sync, found.step, source, found.warehouse)
+    heavy = HeavyReads(found.step, facts, found.environment_kind, limit)
+    heavy.rejudge_reloads(causes)
+    return heavy.refused
+
+
+def refuse_heavy_reloads(found: FoundSchemaChanges) -> None:
+    """Raise when accepting would drop a table that the next run may not read again."""
+    if found.refused_reloads:
+        raise HeavyReloadRefusedError(found.step.name, found.refused_reloads)
 
 
 def _document_table_changes(
@@ -191,8 +248,9 @@ def apply_schema_acceptance(
 
     Document tables skip the relaxing: their columns are never loaded NOT NULL. The reload
     comes before the save, so a failed reload leaves the change, the tightened pii treatment
-    or the changed redaction to be found again.
+    or the changed redaction to be found again. A refused heavy reload changes nothing.
     """
+    refuse_heavy_reloads(found)
     dropped = (
         relax_dropped_columns(
             sync, found.step, found.step.tables[0], found.warehouse, found.changes
@@ -200,12 +258,7 @@ def apply_schema_acceptance(
         if found.relaxes_dropped
         else ()
     )
-    reloaded = in_step_order(
-        found.step,
-        tables_to_reload(found.step, {found.table: found.changes}, found.environment_kind),
-        found.tightened_tables,
-        found.redaction_changed_tables,
-    )
+    reloaded = tuple(found.reload_causes)
     notes = sync.drop_tables_for_reload(found.step, reloaded, found.warehouse) if reloaded else ()
     snapshot_store.save(
         found.warehouse,

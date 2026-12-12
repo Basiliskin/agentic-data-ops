@@ -9,7 +9,7 @@ from adops.application.environment_warehouse import (
     RunWarehouse,
     SyncRewind,
 )
-from adops.application.heavy_reads import HEAVY_SLOT_WAIT, HeavySlotAccess
+from adops.application.heavy_reads import HEAVY_SLOT_WAIT, HeavySlotAccess, OnUnapprovedReads
 from adops.application.pii_plan import build_pii_plan
 from adops.application.ports import (
     Clock,
@@ -77,7 +77,8 @@ class RunContext:
     `heavy_slot` is the Heavy Read Slot a Sync Step holds while it reads a heavy table, waiting
     up to `heavy_slot_timeout` for it and telling `notice` it waits; None lets heavy reads run
     without it. `free_space` measures free disk before a heavy read into DuckDB; None skips the
-    Free-Space Check.
+    Free-Space Check. `on_unapproved_reads` hears of a Step's unapproved or stale Heavy Reads
+    before they start, where they do not stop the Step; a Branch run never calls it.
     """
 
     source: ProjectSource
@@ -96,6 +97,7 @@ class RunContext:
     heavy_slot: HeavyReadSlot | None = None
     heavy_slot_timeout: float = HEAVY_SLOT_WAIT
     free_space: FreeSpace | None = None
+    on_unapproved_reads: OnUnapprovedReads | None = None
 
 
 def heavy_slot_access(context: RunContext, opened: RunWarehouse) -> HeavySlotAccess | None:
@@ -437,6 +439,7 @@ def run_in_environment(
             backfill_table=None if rewind is None else rewind.table,
             heavy_slot=heavy_slot_access(context, opened),
             free_space=context.free_space,
+            on_unapproved_reads=context.on_unapproved_reads,
         )
 
     return holding_lock(

@@ -8,7 +8,6 @@ from adops.domain.errors import RuleViolation
 from adops.domain.heavy_read import (
     APPROVED_AT_SIZE_REQUIRED,
     APPROVED_AT_SIZE_SHAPE,
-    HEAVY_POLICY,
     HEAVY_SHAPE,
     HEAVY_UNKNOWN_KEY,
     LIMIT_ROWS_SHAPE,
@@ -17,7 +16,6 @@ from adops.domain.heavy_read import (
     LIMIT_UNKNOWN_KEY,
     NOT_POSITIVE,
     REASON_REQUIRED,
-    HeavyAction,
     HeavyApproval,
     HeavyFacts,
     HeavyLimit,
@@ -29,7 +27,6 @@ from adops.domain.heavy_read import (
     cursor_index_warning,
     format_bytes,
     format_size,
-    heavy_action,
     heavy_note,
     judge_heavy_read,
     needs_batched_read,
@@ -464,7 +461,6 @@ VERDICTS = {
         cursor_run(5_000_000), ReadKind.INCREMENTAL_CURSOR
     ),
 }
-NOT_LIGHT = [o for o in HeavyOutcome if o not in (HeavyOutcome.LIGHT, HeavyOutcome.APPROVED)]
 
 
 def test_the_verdict_table_covers_every_outcome():
@@ -472,33 +468,9 @@ def test_the_verdict_table_covers_every_outcome():
     assert all(verdict.outcome is key for key, verdict in VERDICTS.items())
 
 
-@pytest.mark.parametrize("outcome_", NOT_LIGHT)
-def test_every_outcome_that_needs_attention_only_warns(outcome_):
-    assert heavy_action(VERDICTS[outcome_]) is HeavyAction.WARN
-
-
 @pytest.mark.parametrize("outcome_", [HeavyOutcome.LIGHT, HeavyOutcome.APPROVED])
-def test_light_and_approved_reads_need_no_action_and_no_note(outcome_):
-    assert heavy_action(VERDICTS[outcome_]) is None
+def test_light_and_approved_reads_need_no_note(outcome_):
     assert heavy_note("orders", VERDICTS[outcome_]) is None
-
-
-def test_switching_the_policy_to_stop_stops_every_outcome_that_needs_attention(monkeypatch):
-    monkeypatch.setattr(heavy_read, "HEAVY_POLICY", dict.fromkeys(HEAVY_POLICY, HeavyAction.STOP))
-
-    assert {heavy_action(VERDICTS[o]) for o in NOT_LIGHT} == {HeavyAction.STOP}
-    assert heavy_action(VERDICTS[HeavyOutcome.APPROVED]) is None
-
-
-def test_a_policy_can_be_passed_in():
-    policy = {HeavyOutcome.STALE: HeavyAction.STOP}
-
-    assert heavy_action(VERDICTS[HeavyOutcome.STALE], policy) is HeavyAction.STOP
-    assert heavy_action(VERDICTS[HeavyOutcome.UNAPPROVED], policy) is None
-
-
-def test_the_policy_names_every_outcome_that_needs_attention():
-    assert set(HEAVY_POLICY) == set(NOT_LIGHT)
 
 
 def test_an_unapproved_note_names_the_table_size_and_limit():

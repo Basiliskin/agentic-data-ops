@@ -79,7 +79,7 @@ A Sync that reads the Source database's own change log, so it also captures dele
 _Avoid_: replication, streaming sync
 
 **Heavy read**:
-A Sync table read larger than the Project's limit (by default more than 1 million rows or documents, or 1 GB), from any Source (ADR-0018); see **Heavy Read** under Heavy reads for the full rules. A Full Refresh or a first run should carry a written approval committed through Git, recording the size it was approved for; without one the run gets a warning. Only one runs per Server at a time. A heavy Full Refresh loads into a **Staging Copy** that replaces the visible table through one **Swap** only after every Check has passed; an Incremental run, however big, loads straight into the visible table.
+A Sync table read larger than the Project's limit (by default more than 1 million rows or documents, or 1 GB), from any Source (ADR-0018); see **Heavy Read** under Heavy reads for the full rules. A Full Refresh or a first run should carry a written approval committed through Git, recording the size it was approved for; without one a **Heavy Read Stop** refuses it, except in stage and prod, where the run goes on and the Server sends a **Heavy Read Alert**. Only one runs per Server at a time. A heavy Full Refresh loads into a **Staging Copy** that replaces the visible table through one **Swap** only after every Check has passed; an Incremental run, however big, loads straight into the visible table.
 _Avoid_: big sync, large load, expensive query
 
 **Child table**:
@@ -95,7 +95,7 @@ A YAML file in `pipelines/accepted/`, committed through Git, that names one Pipe
 _Avoid_: schema approval, migration, waiver
 
 **accept-schema**:
-The command (`adops accept-schema <pipeline> <table>`) that accepts an intended Breaking Change. In dev it writes an Accepted-change record and saves the table's current shape as dev's baseline. With any other `--env` it only reads that Environment and writes the record. With `--branch <name>` it saves the Branch Environment's baseline under stage's Warehouse lock and writes no record. The Assistant's `accept_schema` tool runs it in dev only.
+The command (`adops accept-schema <pipeline> <table>`) that accepts an intended Breaking Change. In dev it writes an Accepted-change record and saves the table's current shape as dev's baseline. With any other `--env` it only reads that Environment and writes the record. With `--branch <name>` it saves the Branch Environment's baseline under stage's Warehouse lock and writes no record. In dev and with `--branch` it refuses a change whose reload is a Heavy Read without a valid Heavy Approval, with nothing changed and no record written (from the next release after 0.10.0); any other `--env` still only reads and writes the record. The Assistant's `accept_schema` tool runs it in dev only.
 _Avoid_: approve schema, schema migrate
 
 **Transform**:
@@ -354,7 +354,7 @@ _Avoid_: re-hash, scrub, backfill (a backfill rewinds one cursor and keeps the t
 ### Heavy reads
 
 **Heavy Read**:
-A Sync table read bigger than the Heavy Limit (ADR-0018): a Full Refresh, an Incremental first run, or a reload that reads the whole table (after a stricter `pii` setting, a changed Redaction Rule, an accepted `pii` change, a Warehouse switch, or a backfill window over the limit). Its size is measured from the Source's own statistics at Sync start, before any row is read. A heavy Full Refresh loads through a Staging Copy and a Swap; a heavy MongoDB read loads in Batches.
+A Sync table read bigger than the Heavy Limit (ADR-0018): a Full Refresh, an Incremental first run, or a reload that reads the whole table (after a stricter `pii` setting, a changed Redaction Rule, an accepted `pii` change, a Warehouse switch, or a backfill window over the limit). Its size is measured from the Source's own statistics at Sync start, before any row is read. It needs a Heavy Approval: without a valid one it meets a Heavy Read Stop or, in stage and prod, a Heavy Read Alert from the Server. A heavy Full Refresh loads through a Staging Copy and a Swap; a heavy MongoDB read loads in Batches.
 _Avoid_: big table, large sync, full scan
 
 **Heavy Limit**:
@@ -366,12 +366,20 @@ A table's `heavy: {reason: …, approved_at_size: …}` line in its Pipeline, co
 _Avoid_: heavy flag, override
 
 **Stale Approval**:
-A Heavy Approval whose table has grown to more than 3x its `approved_at_size`. It gives a warning asking for the line to be renewed.
+A Heavy Approval whose table has grown to more than 3x its `approved_at_size`. It counts as no approval until the line is renewed: a Heavy Read Stop outside stage and prod, a Heavy Read Alert from the stage and prod Server.
 _Avoid_: expired approval
 
 **Heavy Verdict**:
-What adops decides about one table's read before reading it: light, approved, unapproved, stale, size unknown, or an Unplanned Big Incremental Run. In this release every outcome other than light and approved is a Step note only; the Step, the run and the exit code are unchanged.
-_Avoid_: heavy check (it is not a Check and never fails)
+What adops decides about one table's read before reading it: light, approved, unapproved, stale, size unknown, or an Unplanned Big Incremental Run. Unapproved and stale cause a Heavy Read Stop outside stage and prod; in stage and prod they are a Step note, and a Heavy Read Alert on the Server. Size unknown and an Unplanned Big Incremental Run are a Step note everywhere. Up to 0.10.0 every outcome was a note only.
+_Avoid_: heavy check (it is not a Check: it is decided before the read, and `skip_checks` does not apply to it)
+
+**Heavy Read Stop**:
+The refusal that fails a Sync Step with an unapproved or stale Heavy Read in every Environment except stage and prod, so also in dev, a Branch Environment and any other name (from the next release after 0.10.0). A Full Refresh, a first run or a backfill is refused before the Source is read; a `pii` or redaction reload, found later, before the Step drops or loads anything (a MongoDB Step may first finish an interrupted earlier load). It is never retried and cannot be switched off: the message shows the `heavy:` line to add once a person agrees to the read.
+_Avoid_: heavy block, heavy read error, size check failure
+
+**Heavy Read Alert**:
+The webhook message the stage and prod Server sends before a Step starts an unapproved or stale Heavy Read, naming the tables, their sizes and what their approval lacks (from the next release after 0.10.0). The run goes on. It repeats on every Server run until the table is approved, but a retry does not repeat one that was sent. CLI, deploy and Assistant runs never send it.
+_Avoid_: heavy warning, size alert, Stale Alert (that is about a table not being loaded)
 
 **Unplanned Big Incremental Run**:
 An Incremental run whose cursor filter matches more rows than the Heavy Limit, counted only when the cursor leads an index on the Source. It needs no approval, holds the Heavy Read Slot and gives a note naming the changed-row count.
@@ -398,7 +406,7 @@ One group of documents a heavy MongoDB read hands to the load, all read through 
 _Avoid_: page, chunk (and not the `skip`/`limit` paging it replaces)
 
 **Free-Space Check**:
-The check, before a Step reads any heavy Full Refresh table into a DuckDB Warehouse, that the disk has at least 1.5x the staged tables' Source-statistics size free. When it is short, the Step fails without reading the Source and keeps Yesterday's Table. When a size cannot be measured, the read goes ahead with a note; on a Postgres Warehouse it is skipped with a note. It is its own rule, not a heavy-read warning turned into a stop.
+The check, before a Step reads any heavy Full Refresh table into a DuckDB Warehouse, that the disk has at least 1.5x the staged tables' Source-statistics size free. When it is short, the Step fails without reading the Source and keeps Yesterday's Table. When a size cannot be measured, the read goes ahead with a note; on a Postgres Warehouse it is skipped with a note. It is its own rule, not a Heavy Read Stop: it applies in stage and prod too, and a Heavy Approval does not lift it.
 _Avoid_: disk alert (that watches the Server's disk all the time), quota
 
 **Yesterday's Table**:

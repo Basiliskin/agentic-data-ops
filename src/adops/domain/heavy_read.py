@@ -302,28 +302,6 @@ def _is_cursor_run(verdict: HeavyVerdict) -> bool:
     return verdict.kind is ReadKind.INCREMENTAL_CURSOR and verdict.facts.saved_cursor
 
 
-class HeavyAction(StrEnum):
-    WARN = "warn"
-    STOP = "stop"
-
-
-HEAVY_POLICY: Mapping[HeavyOutcome, HeavyAction] = MappingProxyType(
-    {
-        HeavyOutcome.UNAPPROVED: HeavyAction.WARN,
-        HeavyOutcome.STALE: HeavyAction.WARN,
-        HeavyOutcome.SIZE_UNKNOWN: HeavyAction.WARN,
-        HeavyOutcome.UNPLANNED_BIG_INCREMENTAL: HeavyAction.WARN,
-    }
-)
-
-
-def heavy_action(
-    verdict: HeavyVerdict, policy: Mapping[HeavyOutcome, HeavyAction] | None = None
-) -> HeavyAction | None:
-    """What a run does about a verdict; None when there is nothing to say."""
-    return (HEAVY_POLICY if policy is None else policy).get(verdict.outcome)
-
-
 def format_rows(rows: int | None) -> str:
     return "unknown" if rows is None else f"{rows:,} rows"
 

@@ -9,6 +9,7 @@ from adops.application.alerts import (
     DiskAlert,
     DiskRecoveredNotice,
     FailureAlert,
+    HeavyReadAlert,
     StaleRunAlert,
     TableRecoveredNotice,
     TableStaleAlert,
@@ -247,3 +248,25 @@ def test_an_unreachable_webhook_for_a_disk_alert_is_reported_without_the_url():
     line = notify_disk_alert(91, 85, WebhookAlertSender(url))
 
     assert line == "alert could not be sent (URLError)"
+
+
+def test_a_heavy_read_alert_posts_its_names_and_tables_and_says_the_run_goes_on(webhook):
+    tables = (
+        "orders: 5,000,000 rows, limit 1,000,000 rows or 1.0 GB, no Heavy Approval; "
+        "items: 3.0 GB, limit 1,000,000 rows or 1.0 GB, Stale Approval for 10.0 MB"
+    )
+
+    WebhookAlertSender(webhook.url()).send(HeavyReadAlert("shop_sync", "prod", "sync_shop", tables))
+
+    [(_, _, body)] = webhook.requests
+    assert json.loads(body) == {
+        "text": (
+            "Pipeline shop_sync in Environment prod starts a Heavy Read without a valid "
+            "Heavy Approval at Step sync_shop; the run goes on. "
+            f"Add or renew heavy: on each table: {tables}"
+        ),
+        "pipeline": "shop_sync",
+        "environment": "prod",
+        "step": "sync_shop",
+        "tables": tables,
+    }

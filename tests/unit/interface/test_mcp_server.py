@@ -57,6 +57,7 @@ from adops.domain.assistant_access import (
 )
 from adops.domain.checks import CheckResult, CheckStatus, SourceFacts
 from adops.domain.errors import PipelineValidationError
+from adops.domain.heavy_read import HeavyFacts
 from adops.domain.loader import load_project_settings
 from adops.domain.schema_snapshot import TableShape
 from adops.infrastructure import environment_warehouse
@@ -182,6 +183,11 @@ class AcceptSync:
     error: Exception | None = None
     table_exists: bool = True
     nullable: list[str] = field(default_factory=list)
+    heavy: HeavyFacts = HeavyFacts()
+    reloaded: list[str] = field(default_factory=list)
+
+    def heavy_facts(self, step, table, source, warehouse) -> HeavyFacts:
+        return self.heavy
 
     def preflight(
         self, step, source: ResolvedConnection, warehouse, batched=frozenset()
@@ -196,6 +202,7 @@ class AcceptSync:
         self.nullable.extend(columns)
 
     def drop_tables_for_reload(self, step, tables, warehouse) -> tuple[str, ...]:
+        self.reloaded.extend(tables)
         return ()
 
 
@@ -1630,6 +1637,35 @@ async def test_accept_schema_refuses_to_overwrite_a_record_with_the_same_name(
         "a record with this name already exists; nothing accepted"
     )
     assert seams.sync.nullable == []
+
+
+async def test_accept_schema_passes_on_the_whole_heavy_reload_refusal(
+    project, seams, locks, accepted
+):
+    (project / "pipelines" / "shop_sync.yaml").write_text(
+        PIPELINE_WITH_UNMARKED_EMAIL.replace(
+            "        primary_key: id\n", "        primary_key: id\n        pii: {email: hash}\n"
+        )
+    )
+    before = TableShape({**CUSTOMERS, "email": "varchar"})
+    seams.snapshots.shapes[("shop_sync", "shop", "customers")] = before
+    seams.sync.heavy = HeavyFacts(rows=2_000_000, bytes=3_400_000_000)
+
+    result = await accept_schema_tool(project, table="customers", environment="dev")
+
+    assert result.isError
+    assert error_text(result) == (
+        "Error executing tool accept_schema: Step sync_shop: Heavy Read refused. Once a person "
+        "agrees to the read, put the heavy: line shown on the table in its Pipeline:\n"
+        "  customers: 2,000,000 rows and 3.4 GB, limit 1,000,000 rows or 1.0 GB "
+        "(reloaded whole because a pii change was accepted); it has no Heavy Approval; "
+        "add: heavy: {reason: <why it may be read whole>, approved_at_size: 2000000 rows}\n"
+        "Nothing was accepted and no table was changed. "
+        "Run accept-schema again once the heavy: line is in place."
+    )
+    assert not (project / "pipelines" / "accepted").exists()
+    assert seams.sync.reloaded == []
+    assert seams.snapshots.shapes == {("shop_sync", "shop", "customers"): before}
 
 
 @pytest.mark.parametrize(

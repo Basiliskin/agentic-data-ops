@@ -339,3 +339,10 @@
 - 2026-12-11 | horizon 45 | The extended E2E is enough proof that a PR's record is exercised in its Branch before merge — user choice
 - 2026-12-11 | horizon 45 | The Mongo Incremental shape-check question is answered by the shipped 0.9.0 / h38 Incremental Mongo work — user choice
 - 2026-12-11 | horizon 45 | adops 0.10.0 on PyPI from tag v0.10.0 (da51fd4), ci 48809018617 all 7 green, pages 48809018598, release run 48812218149 (first attempt)
+- 2026-12-12 | horizon 46 | Unapproved and stale Heavy Reads stop the Sync Step everywhere except stage and prod; supersedes h43's warn-only rule for these two outcomes only — user choice
+- 2026-12-12 | horizon 46 | In stage and prod the run goes on and the Server sends a Heavy Read Alert before the read starts, on every such run; a retry does not repeat a sent alert — user choice
+- 2026-12-12 | horizon 46 | Only Server runs send the Heavy Read Alert; CLI runs, deploys included, send nothing — user choice
+- 2026-12-12 | horizon 46 | adops accept-schema in dev or a Branch refuses an unapproved or stale reload before it deletes or records anything — user choice
+- 2026-12-12 | horizon 46 | Unknown size, unplanned big Incremental and missing cursor index stay notes in every Environment — confirmed by user
+- 2026-12-12 | horizon 46 | One refused table fails the whole Step, backfills included; no retry and no bypass switch — confirmed by user
+- 2026-12-12 | horizon 46 | Horizon 46 ends with a tested pull request; no PyPI release — user choice

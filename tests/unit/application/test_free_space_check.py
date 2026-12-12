@@ -10,6 +10,7 @@ from fakes import (
     FixedClock,
     RecordingSync,
     facts_with_types,
+    with_approval,
 )
 from run_lifecycle_fakes import FakeProjectSource, run_context
 
@@ -22,7 +23,7 @@ from adops.application.run_pipeline import (
     StepError,
     run_step,
 )
-from adops.domain.heavy_read import HEAVY_POLICY, HeavyAction, HeavyFacts
+from adops.domain.heavy_read import HeavyFacts
 from adops.domain.loader import load_pipeline
 from adops.domain.schema_snapshot import TableShape
 
@@ -57,6 +58,7 @@ def planned(
         "shop",
         options.pop("store", FakeSnapshotStore()),  # type: ignore[arg-type]
         FixedClock(),
+        options.pop("environment", "stage"),  # type: ignore[arg-type]
         free_space=free_space,
         **options,  # type: ignore[arg-type]
     )
@@ -77,7 +79,7 @@ def test_a_short_disk_refuses_the_step_before_preflight_reads_any_row():
         planned(0, free_space)(sync)
 
     assert sync.events == [("heavy_facts", "customers")]
-    assert free_space.asked == [(DUCKDB, "dev")]
+    assert free_space.asked == [(DUCKDB, "stage")]
     assert str(raised.value) == (
         "Step customers: not enough free disk to read customers: needs 6.0 GB "
         "(1.5 x 4.0 GB Source size), 6.0 GB free; yesterday's table is kept"
@@ -176,10 +178,6 @@ def test_without_a_gauge_a_heavy_step_runs_as_before():
     assert space_notes(outcome.notes) == []
 
 
-def test_the_heavy_policy_still_only_warns():
-    assert set(HEAVY_POLICY.values()) == {HeavyAction.WARN}
-
-
 # Checked again after a pii reload
 
 TEXT_CUSTOMERS = {"id": "integer", "email": "text"}
@@ -207,7 +205,6 @@ def reloading(
         free_space,
         pipeline=HASH_EMAIL,
         store=store,
-        environment="stage",
         heavy_backfill_table=backfill,
     )
 
@@ -262,7 +259,11 @@ def test_a_note_found_twice_is_shown_once():
 def test_a_run_context_hands_its_gauge_to_every_sync_step():
     free_space = FakeFreeSpace([GB])
     warehouse = FakeEnvironmentWarehouse(sync=RecordingSync(heavy={"customers": BIG}))
-    source = FakeProjectSource(settings=DUCKDB_SETTINGS, variables=dict(ENV))
+    source = FakeProjectSource(
+        settings=DUCKDB_SETTINGS,
+        pipelines={"shop": with_approval(PIPELINE, "customers")},
+        variables=dict(ENV),
+    )
 
     result = run_and_record(
         run_context(warehouse, source=source, free_space=free_space), "shop", "dev"

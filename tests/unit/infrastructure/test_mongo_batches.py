@@ -39,6 +39,7 @@ INCREMENTAL = {
 }
 STAGED = frozenset({"orders"})
 BIG_STATS = [{"count": 5_000_000, "size": 10 * 10**9}]
+HEAVY_APPROVAL = {"reason": "nightly full copy", "approved_at_size": "5M rows"}
 SALT = "pepper-for-batch-tests"
 UPDATED = datetime(2026, 5, 1, tzinfo=UTC)
 
@@ -338,7 +339,8 @@ def data_of(shop: Shop, table: str) -> tuple[list[str], list[tuple]]:
 def heavy_run(shop: Shop, table: dict[str, object], documents: list[dict[str, object]]):
     collection = shop.mongo.add("orders", documents)
     collection.storage_stats = BIG_STATS
-    return run_step(shop.planned(step(table)), shop.adapter()), collection
+    approved = {**table, "heavy": HEAVY_APPROVAL}
+    return run_step(shop.planned(step(approved)), shop.adapter()), collection
 
 
 def test_a_heavy_step_checks_main_and_child_copies_then_swaps(duckdb_shop):

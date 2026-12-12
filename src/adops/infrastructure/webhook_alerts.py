@@ -9,6 +9,7 @@ from adops.application.alerts import (
     DiskAlert,
     DiskRecoveredNotice,
     FailureAlert,
+    HeavyReadAlert,
     StaleRunAlert,
     TableRecoveredNotice,
     TableStaleAlert,
@@ -73,6 +74,12 @@ def payload(alert: Alert) -> dict[str, str | int | None]:
             text = (
                 f"The Server's disk is back to {alert.used_percent}% full, "
                 f"below its Disk Alert level of {alert.threshold}%"
+            )
+        case HeavyReadAlert():
+            text = (
+                f"Pipeline {alert.pipeline} in Environment {alert.environment} starts a Heavy Read "
+                f"without a valid Heavy Approval at Step {alert.step}; the run goes on. "
+                f"Add or renew heavy: on each table: {alert.tables}"
             )
         case _:
             assert_never(alert)

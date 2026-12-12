@@ -14,8 +14,8 @@ One machine runs one Server. Everything below runs on that machine, in the Serve
   [Promotion: Before you start](promotion.md#before-you-start) for why, and for the DuckDB rules.
 - **A private GitHub repository holding your Project**, made with `adops init`, and admin rights on
   it.
-- **An alert webhook** (for example a Slack incoming webhook) for failed runs, Stale Alerts and the
-  Disk Alert.
+- **An alert webhook** (for example a Slack incoming webhook) for failed runs, Stale Alerts, the
+  Disk Alert and the Heavy Read Alert.
 - **An account with a dead-man's-switch service** that alerts you when a URL stops being called,
   such as healthchecks.io, Cronitor or Better Stack. adops does not pick one for you.
 
@@ -94,6 +94,37 @@ the `adops_disk_alert` sensor's tick still shows the reading.
 When the alert comes, see what grew: `du -sh <your-server-folder>/.adops <your-server-folder>/releases`
 and `docker system df`. Old release folders are deleted by each deploy; the Warehouse and Dagster's
 run history are what usually grow.
+
+## When a Heavy Read Alert comes
+
+From the next release after 0.10.0, the Server sends a Heavy Read Alert through your alert webhook
+before a Step reads a table that is bigger than the Project's `heavy_limit` and has no Heavy
+Approval, or a Stale Approval (the table grew past 3x the approved size). 0.10.0 only adds a note to
+the Step. The message names the Pipeline, the Step, each table, its size and what is missing:
+
+```text
+Pipeline shop_sync in Environment prod starts a Heavy Read without a valid Heavy Approval at Step sync_shop; the run goes on. Add or renew heavy: on each table: orders: 3,100,000 rows and 1.4 GB, limit 1,000,000 rows or 1.0 GB, no Heavy Approval
+```
+
+**It does not mean the run failed.** The read goes ahead; if the run fails later, for any reason,
+you get the usual failure alert as well. Nothing needs fixing at night unless the Source is
+struggling under the read.
+
+**It repeats on every Server run until the table is approved**, so a Pipeline that runs every hour can
+send 24 a day. They are all the same problem. A retry of the same run does not send it again. Runs
+you start by hand with `adops run` or `adops backfill` and deploys never send it.
+
+To end it, decide with whoever looks after the Source whether the table may be read whole, then:
+
+- **If it may**, add or renew the `heavy:` line on the table in its Pipeline file and take it to prod
+  like any other change. See
+  [Approve a Heavy Read](https://github.com/Basiliskin/agentic-data-ops#approve-a-heavy-read). The
+  alerts stop with the first run after the deploy.
+- **If it may not**, change how the table is read: a `cursor` with `mode: incremental` reads only
+  the changed rows after its first run, which itself needs the approval.
+
+Without `ALERT_WEBHOOK_URL` nothing is sent, and the only sign is the Step's note in the run's
+output.
 
 ## Roll back a bad release
 

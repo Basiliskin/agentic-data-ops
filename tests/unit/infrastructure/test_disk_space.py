@@ -1,4 +1,3 @@
-import shutil
 from collections import namedtuple
 from pathlib import Path
 
@@ -43,10 +42,13 @@ def test_the_smaller_free_space_of_the_two_folders_wins(monkeypatch, project, by
     assert asked == [project / "data", project / ".adops" / "dlt" / "dev"]
 
 
-def test_a_first_run_measures_the_nearest_folder_that_exists(tmp_path):
+def test_a_first_run_measures_the_nearest_folder_that_exists(monkeypatch, tmp_path):
+    asked = faking_disk(monkeypatch, {tmp_path: 7})
+
     free = DiskSpace(tmp_path).free_bytes(ResolvedDuckDb("warehouse.duckdb"), "stage")
 
-    assert free == shutil.disk_usage(tmp_path).free
+    assert free == 7
+    assert asked == [tmp_path, tmp_path]
     assert not (tmp_path / ".adops").exists()
 
 

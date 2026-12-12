@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
@@ -8,6 +9,7 @@ from fakes import (
     SETTINGS,
     TABLE_TYPES,
     FakeEnvironmentWarehouse,
+    FakeFreeSpace,
     FakeLoadBaselineReader,
     FakeLoadHistory,
     FakeSnapshotStore,
@@ -15,7 +17,9 @@ from fakes import (
     FixedClock,
     RecordingHeavyReadSlot,
     RecordingSync,
+    facts_with_types,
     healthy_load,
+    with_approval,
 )
 from run_lifecycle_fakes import FakeProjectSource, FakeRunLogWriter, NoticeRecorder, run_context
 
@@ -33,6 +37,7 @@ from adops.application.heavy_reads import (
 )
 from adops.application.ports import (
     ResolvedConnection,
+    ResolvedDuckDb,
     SourceUnreachable,
     StepStatus,
 )
@@ -42,20 +47,24 @@ from adops.application.run_pipeline import (
     BreakingChangeError,
     CheckFailedError,
     HeavyReadSlotUnavailable,
+    HeavyReadStopError,
     PlannedStep,
     StepError,
     SyncFailedError,
     run_pipeline,
     run_step,
 )
-from adops.domain.heavy_read import HeavyFacts, HeavyLimit, ReadKind, judge_heavy_read
+from adops.domain.heavy_read import HeavyFacts, HeavyLimit, HeavyOutcome, ReadKind, judge_heavy_read
 from adops.domain.loader import load_pipeline
-from adops.domain.pii import SampledPiiCount
+from adops.domain.pii import EnvironmentKind, SampledPiiCount
 from adops.domain.pipeline import SyncStep
 from adops.domain.schema_snapshot import TableShape
 from adops.interface.mcp_server import run_reply
 from adops.interface.run_command import result_lines
 
+STAGE_KIND = EnvironmentKind.STAGE
+STAGE_BLOCK = SETTINGS.split("  dev:\n")[1].split("  prod:\n")[0]
+STAGE_SETTINGS = SETTINGS.replace("  prod:\n", "  stage:\n" + STAGE_BLOCK + "  prod:\n")
 LIMIT_TEXT = "limit 1,000,000 rows or 1.0 GB"
 BIG = HeavyFacts(rows=2_000_000, bytes=3_400_000_000, cursor_indexed=True)
 BIG_CUSTOMERS = (
@@ -109,20 +118,34 @@ def table(name: str):
     return next(t for step in steps() for t in step.tables if t.name == name)
 
 
-def run(sync: RecordingSync, pipeline: str = PIPELINE, settings: str = SETTINGS, **options):
+def run(
+    sync: RecordingSync,
+    pipeline: str = PIPELINE,
+    settings: str = STAGE_SETTINGS,
+    environment: str = "stage",
+    env: Mapping[str, str] = ENV,
+    **options,
+):
     return run_pipeline(
-        pipeline, settings, "dev", ENV, sync, FakeSnapshotStore(), FixedClock(), **options
+        pipeline, settings, environment, env, sync, FakeSnapshotStore(), FixedClock(), **options
     )
 
 
-def planned(step_index: int = 1, **options: object) -> PlannedStep:
+def judged(step_index: int, facts: Mapping[str, HeavyFacts], **options) -> HeavyReads:
+    return HeavyReads(steps()[step_index], facts, STAGE_KIND, **options)
+
+
+def planned(
+    step_index: int = 1, step: SyncStep | None = None, environment: str = "stage", **options: object
+) -> PlannedStep:
     return PlannedStep(
-        steps()[step_index],
+        step or steps()[step_index],
         ResolvedConnection("h", 1, "d", "u", "p"),
         ResolvedConnection("h", 1, "d", "u", "w"),
         "shop",
         FakeSnapshotStore(),
         FixedClock(),
+        environment,
         **options,  # type: ignore[arg-type]
     )
 
@@ -188,31 +211,41 @@ def test_reload_causes_keep_step_order_and_the_first_cause():
 def test_light_and_approved_tables_have_no_note():
     approved = load_pipeline(APPROVED_ITEMS).steps[1].tables[1]  # type: ignore[union-attr]
 
-    assert heavy_notes(table("customers"), HeavyFacts(rows=3, bytes=3), ReadKind.FULL_REFRESH) == ()
-    assert heavy_notes(approved, HeavyFacts(rows=2_000_000, bytes=1), ReadKind.FULL_REFRESH) == ()
+    assert (
+        heavy_notes(
+            table("customers"), HeavyFacts(rows=3, bytes=3), ReadKind.FULL_REFRESH, STAGE_KIND
+        )
+        == ()
+    )
+    assert (
+        heavy_notes(
+            approved, HeavyFacts(rows=2_000_000, bytes=1), ReadKind.FULL_REFRESH, STAGE_KIND
+        )
+        == ()
+    )
 
 
 def test_an_unindexed_cursor_is_noted_only_for_incremental_reads():
     unindexed = HeavyFacts(rows=3, bytes=3, cursor_indexed=False)
 
-    assert heavy_notes(table("orders"), unindexed, ReadKind.INCREMENTAL_FIRST_RUN) == (
+    assert heavy_notes(table("orders"), unindexed, ReadKind.INCREMENTAL_FIRST_RUN, STAGE_KIND) == (
         UNINDEXED_ORDERS,
     )
-    assert heavy_notes(table("orders"), unindexed, ReadKind.RELOAD_PII_CLEANUP) == ()
+    assert heavy_notes(table("orders"), unindexed, ReadKind.RELOAD_PII_CLEANUP, STAGE_KIND) == ()
 
 
 def test_the_project_limit_decides_what_is_heavy():
     small = HeavyLimit(rows=2)
 
     [note] = heavy_notes(
-        table("customers"), HeavyFacts(rows=3, bytes=3), ReadKind.FULL_REFRESH, small
+        table("customers"), HeavyFacts(rows=3, bytes=3), ReadKind.FULL_REFRESH, STAGE_KIND, small
     )
 
     assert note.startswith("customers: heavy read of 3 rows, 3 bytes (limit 2 rows or 1.0 GB)")
 
 
 def test_a_reloaded_table_is_judged_again_with_its_cause():
-    heavy = HeavyReads(steps()[0], {"customers": BIG})
+    heavy = judged(0, {"customers": BIG})
     assert heavy.notes == (BIG_CUSTOMERS,)
 
     heavy.rejudge_reloads({"customers": ReadKind.RELOAD_PII_TIGHTENING, "other": ReadKind.BACKFILL})
@@ -221,7 +254,7 @@ def test_a_reloaded_table_is_judged_again_with_its_cause():
 
 
 def test_a_table_the_adapter_did_not_report_counts_as_unmeasured():
-    assert HeavyReads(steps()[2], {}).notes == (UNKNOWN_PRODUCTS,)
+    assert judged(2, {}).notes == (UNKNOWN_PRODUCTS,)
 
 
 # Facts come first and never fail the Step
@@ -264,12 +297,17 @@ def test_measure_returns_unmeasured_facts_for_a_failing_table():
     assert measure(sync, customers, source, source) == {"customers": UNMEASURED}
 
 
-# Warnings only
+# Stage and prod keep running with their notes
 
 
-def test_every_heavy_outcome_warns_and_the_run_still_passes_like_a_light_one():
-    light = run(RecordingSync(), APPROVED_ITEMS)
-    heavy = run(RecordingSync(heavy=EVERY_OUTCOME), APPROVED_ITEMS)
+@pytest.mark.parametrize("environment", ["stage", "prod"])
+def test_every_heavy_outcome_warns_and_the_run_still_passes_like_a_light_one(environment):
+    options = {"settings": STAGE_SETTINGS}
+    if environment == "prod":
+        options = {"settings": PROD_SETTINGS, "env": {**ENV, "PROD_WAREHOUSE_PASSWORD": "w"}}
+    light = run(RecordingSync(), APPROVED_ITEMS, environment=environment, **options)
+    heavy_sync = RecordingSync(heavy=EVERY_OUTCOME)
+    heavy = run(heavy_sync, APPROVED_ITEMS, environment=environment, **options)
 
     assert heavy.succeeded and heavy.retryable == light.retryable
     for plain, warned in zip(light.steps, heavy.steps, strict=True):
@@ -277,6 +315,9 @@ def test_every_heavy_outcome_warns_and_the_run_still_passes_like_a_light_one():
         assert warned.checks == plain.checks
         assert warned.rows_loaded == plain.rows_loaded
     assert {s.name: s.notes for s in heavy.steps if s.notes} == EVERY_OUTCOME_NOTES
+    assert load_events(heavy_sync) == [
+        (event, step) for step in ("customers", "orders", "products") for event in ("sync", "swap")
+    ]
 
 
 def test_a_failed_check_still_carries_the_heavy_notes():
@@ -294,7 +335,7 @@ def test_a_failed_check_still_carries_the_heavy_notes():
 
 
 def test_the_limit_comes_from_adops_yaml():
-    result = run(RecordingSync(), settings="heavy_limit: {rows: 2}\n" + SETTINGS)
+    result = run(RecordingSync(), settings="heavy_limit: {rows: 2}\n" + STAGE_SETTINGS)
 
     assert result.succeeded
     assert result.steps[0].notes == (
@@ -453,11 +494,11 @@ def test_needs_slot_is_true_when_any_verdict_needs_it():
 
 
 def test_the_slot_tables_are_the_heavy_ones_in_step_order():
-    heavy = HeavyReads(steps()[1], {"order_items": BIG, "orders": BIG})
+    heavy = judged(1, {"order_items": BIG, "orders": BIG})
     assert heavy.slot_tables == ("orders", "order_items")
 
     light_orders = {"orders": HeavyFacts(rows=3, bytes=3, cursor_indexed=True), "order_items": BIG}
-    assert HeavyReads(steps()[1], light_orders).slot_tables == ("order_items",)
+    assert judged(1, light_orders).slot_tables == ("order_items",)
 
 
 # The wait stands aside from the Warehouse-wide lock
@@ -542,10 +583,16 @@ def test_the_wait_is_written_in_the_largest_whole_unit(seconds, text):
 # Threaded from the run context
 
 
+def approving(table: str) -> FakeProjectSource:
+    return FakeProjectSource(pipelines={"shop": with_approval(PIPELINE, table)})
+
+
 def test_a_run_hands_the_slot_the_opened_warehouses_step_aside():
     warehouse = FakeEnvironmentWarehouse(sync=RecordingSync(heavy={"customers": BIG}))
     slot = RecordingHeavyReadSlot(events=warehouse.locks.events)
-    context = run_context(warehouse, heavy_slot=slot, heavy_slot_timeout=600)
+    context = run_context(
+        warehouse, source=approving("customers"), heavy_slot=slot, heavy_slot_timeout=600
+    )
 
     assert run_and_record(context, "shop", "dev").succeeded
     [step_aside] = slot.step_asides
@@ -568,7 +615,8 @@ def test_a_waiting_run_stands_aside_from_its_warehouse_once_per_busy_poll():
     slot = RecordingHeavyReadSlot(busy_polls=3, events=warehouse.locks.events)
     notice = NoticeRecorder()
 
-    result = run_and_record(run_context(warehouse, heavy_slot=slot, notice=notice), "shop", "dev")
+    context = run_context(warehouse, source=approving("customers"), heavy_slot=slot, notice=notice)
+    result = run_and_record(context, "shop", "dev")
 
     assert result.succeeded
     poll = [("step aside",), ("slot", "poll"), ("step back",)]
@@ -595,7 +643,8 @@ def test_a_timed_out_slot_fails_only_its_step_through_run_and_record():
     warehouse = FakeEnvironmentWarehouse(sync=RecordingSync(heavy={"orders": BIG}))
     slot = RecordingHeavyReadSlot(gives_up=True)
 
-    result = run_and_record(run_context(warehouse, heavy_slot=slot), "shop", "dev")
+    context = run_context(warehouse, source=approving("orders"), heavy_slot=slot)
+    result = run_and_record(context, "shop", "dev")
 
     assert [step.status for step in result.steps] == [
         StepStatus.PASSED,
@@ -634,17 +683,15 @@ FIRST_CUSTOMERS = {("shop", "shop", "customers"): TableShape(TABLE_TYPES["custom
 
 
 def test_the_staged_tables_are_the_heavy_full_refresh_ones():
-    assert HeavyReads(steps()[1], BOTH_ORDERS_TABLES_BIG).staged_tables == {"order_items"}
-    assert HeavyReads(steps()[1], {"orders": BIG, "order_items": SMALL}).staged_tables == (
-        frozenset()
-    )
-    assert HeavyReads(steps()[0], {"customers": SMALL}).staged_tables == frozenset()
-    assert HeavyReads(steps()[2], {}).staged_tables == {"products"}
+    assert judged(1, BOTH_ORDERS_TABLES_BIG).staged_tables == {"order_items"}
+    assert judged(1, {"orders": BIG, "order_items": SMALL}).staged_tables == (frozenset())
+    assert judged(0, {"customers": SMALL}).staged_tables == frozenset()
+    assert judged(2, {}).staged_tables == {"products"}
 
 
 def test_the_staged_tables_are_judged_again_after_a_pii_reload():
     backfilled = HeavyFacts(rows=2_000_000, bytes=1, cursor_indexed=True, cursor_match_rows=5)
-    heavy = HeavyReads(steps()[0], {"customers": backfilled}, backfill_table="customers")
+    heavy = judged(0, {"customers": backfilled}, backfill_table="customers")
     assert heavy.staged_tables == frozenset()
 
     heavy.rejudge_reloads({"customers": ReadKind.RELOAD_PII_TIGHTENING})
@@ -653,21 +700,17 @@ def test_the_staged_tables_are_judged_again_after_a_pii_reload():
 
 
 def test_heavy_incremental_first_runs_are_read_in_batches_but_not_staged():
-    heavy = HeavyReads(steps()[1], BOTH_ORDERS_TABLES_BIG)
+    heavy = judged(1, BOTH_ORDERS_TABLES_BIG)
 
     assert heavy.batched_tables == {"orders", "order_items"}
     assert heavy.staged_tables == {"order_items"}
-    assert HeavyReads(steps()[1], {"orders": SMALL, "order_items": SMALL}).batched_tables == (
-        frozenset()
-    )
+    assert judged(1, {"orders": SMALL, "order_items": SMALL}).batched_tables == (frozenset())
 
 
 def test_a_cursor_run_is_never_read_in_batches():
     cursor_run = replace(BIG, saved_cursor=True)
 
-    assert HeavyReads(steps()[1], {"orders": cursor_run, "order_items": SMALL}).batched_tables == (
-        frozenset()
-    )
+    assert judged(1, {"orders": cursor_run, "order_items": SMALL}).batched_tables == (frozenset())
 
 
 def test_preflight_is_told_the_batched_tables():
@@ -679,7 +722,7 @@ def test_preflight_is_told_the_batched_tables():
 
 
 def test_a_reloaded_incremental_table_never_loads_through_a_staging_copy():
-    heavy = HeavyReads(steps()[1], {"orders": BIG, "order_items": SMALL})
+    heavy = judged(1, {"orders": BIG, "order_items": SMALL})
 
     heavy.rejudge_reloads({"orders": ReadKind.RELOAD_PII_CLEANUP})
 
@@ -825,3 +868,299 @@ def test_only_the_heavy_full_refresh_table_of_a_mixed_step_is_swapped():
         ("save_snapshot", "order_items"),
     ]
     assert sync.staged == [("sync", {"order_items"}), ("swap", {"order_items"})]
+
+
+# Outside stage and prod an unapproved or stale Heavy Read stops the Step
+
+
+OUTSIDE_STAGE_AND_PROD = pytest.mark.parametrize(
+    ("environment", "is_branch"),
+    [("dev", False), ("stage", True), ("br_feat", True), ("qa", False), ("staging", False)],
+    ids=["dev", "branch-on-stage-settings", "branch", "qa", "staging"],
+)
+REFUSED_START = (
+    "Step {step}: Heavy Read refused. Once a person agrees to the read, put the heavy: line shown "
+    "on the table in its Pipeline:\n"
+)
+REFUSED_BIG = (
+    "  {table}: 2,000,000 rows and 3.4 GB, " + LIMIT_TEXT + "; it has no Heavy Approval; "
+    "add: heavy: {{reason: <why it may be read whole>, approved_at_size: 2000000 rows}}"
+)
+
+
+def refused(sync: RecordingSync, **options: object):
+    """Runs a refused Step with every collaborator a heavy read would otherwise touch."""
+    slot = RecordingHeavyReadSlot(events=sync.events)
+    free_space = FakeFreeSpace([10**15])
+    step = planned(heavy_slot=slot_access(slot), free_space=free_space, **options)  # type: ignore[arg-type]
+    step = replace(step, warehouse=ResolvedDuckDb("warehouse.duckdb"))
+
+    report = run_step(step, sync)
+
+    assert slot.events is sync.events and slot.waits == [] and free_space.asked == []
+    assert step.snapshot_store.saves == []
+    return report
+
+
+@OUTSIDE_STAGE_AND_PROD
+@pytest.mark.parametrize(
+    "pipeline", [PIPELINE, with_approval(PIPELINE, "customers", size="5 rows")]
+)
+def test_an_unapproved_or_stale_read_stops_before_anything_is_touched(
+    environment, is_branch, pipeline
+):
+    sync = RecordingSync(heavy={"customers": BIG})
+    customers = load_pipeline(pipeline).steps[0]
+
+    report = refused(sync, step=customers, environment=environment, is_branch=is_branch)
+
+    assert report.status is StepStatus.FAILED
+    assert (report.error or "").startswith(REFUSED_START.format(step="customers"))
+    assert sync.events == [("heavy_facts", "customers")]
+    assert sync.calls == []
+
+
+def test_the_stop_is_a_plain_step_failure_with_the_full_text_and_no_retry():
+    sync = RecordingSync(heavy={"customers": BIG})
+
+    with pytest.raises(HeavyReadStopError) as raised:
+        planned(0, environment="dev")(sync)
+    report = run_step(planned(0, environment="dev"), sync)
+
+    assert raised.value.tables == ("customers",)
+    assert not isinstance(raised.value, CheckFailedError)
+    assert HeavyReadStopError not in RETRYABLE_ERRORS
+    assert report.status is StepStatus.FAILED and report.retryable is False
+    assert report.error == (
+        REFUSED_START.format(step="customers") + REFUSED_BIG.format(table="customers")
+    )
+
+
+def test_one_message_names_every_refused_table_in_step_order_and_no_other():
+    approval = {"reason": "nightly full copy", "approved_at_size": "2M rows"}
+    outgrown = {**approval, "approved_at_size": "10k rows"}
+    full_refresh = {"mode": "full_refresh", "primary_key": "id"}
+    mixed = SyncStep.model_validate(
+        {
+            "name": "mixed",
+            "source": "shop",
+            "tables": [
+                {"name": "light", **full_refresh},
+                {"name": "stale", **full_refresh, "heavy": outgrown},
+                {"name": "approved", **full_refresh, "heavy": approval},
+                {**full_refresh, "name": "rewound", "mode": "incremental", "cursor": "updated_at"},
+            ],
+        }
+    )
+    sync = RecordingSync(
+        heavy={"light": SMALL, "stale": BIG, "approved": BIG, "rewound": BIG},
+    )
+
+    report = refused(sync, step=mixed, environment="dev", heavy_backfill_table="rewound")
+
+    start, stale, rewound = (report.error or "").split("\n")
+    assert start + "\n" == REFUSED_START.format(step="mixed")
+    assert stale.startswith("  stale: 2,000,000 rows") and "Stale Approval" in stale
+    assert rewound.startswith("  rewound: 2,000,000 rows") and "no Heavy Approval" in rewound
+    assert "(a backfill reads it again from the backfill start)" in rewound
+    assert sync.events == [("heavy_facts", table.name) for table in mixed.tables]
+
+
+def test_one_refused_table_stops_its_approved_neighbour_and_every_later_step():
+    sync = RecordingSync(heavy=BOTH_ORDERS_TABLES_BIG)
+
+    result = run(sync, with_approval(PIPELINE, "orders"), SETTINGS, "dev")
+
+    assert [step.status for step in result.steps] == [
+        StepStatus.PASSED,
+        StepStatus.FAILED,
+        StepStatus.SKIPPED,
+    ]
+    assert result.steps[1].error == (
+        REFUSED_START.format(step="orders") + REFUSED_BIG.format(table="order_items")
+    )
+    assert load_events(sync) == [("sync", "customers")]
+    assert not result.succeeded and not result.retryable
+
+
+@OUTSIDE_STAGE_AND_PROD
+def test_approved_heavy_reads_run_everywhere(environment, is_branch):
+    sync = RecordingSync(heavy=BOTH_ORDERS_TABLES_BIG)
+    orders = load_pipeline(with_approval(PIPELINE, "orders", "order_items")).steps[1]
+
+    outcome = planned(step=orders, environment=environment, is_branch=is_branch)(sync)  # type: ignore[arg-type]
+
+    assert load_events(sync) == [("sync", "orders"), ("swap", "orders")]
+    assert outcome.notes == ()
+
+
+@OUTSIDE_STAGE_AND_PROD
+def test_the_other_heavy_outcomes_and_a_missing_cursor_index_stay_notes(environment, is_branch):
+    orders, products = EVERY_OUTCOME["orders"], EVERY_OUTCOME["products"]
+    sync = RecordingSync(heavy={"orders": orders, "products": products})
+    options = {"environment": environment, "is_branch": is_branch}
+
+    assert planned(1, **options)(sync).notes == EVERY_OUTCOME_NOTES["orders"][:2]
+    assert planned(2, **options)(sync).notes == (UNKNOWN_PRODUCTS,)
+
+
+def test_the_unapproved_reads_can_be_read_where_nothing_is_refused():
+    stale_items = load_pipeline(APPROVED_ITEMS).steps[1]
+    facts = {"orders": BIG, "order_items": EVERY_OUTCOME["order_items"]}
+    in_stage = HeavyReads(stale_items, facts, STAGE_KIND)  # type: ignore[arg-type]
+    in_dev = HeavyReads(stale_items, facts, EnvironmentKind.DEV)  # type: ignore[arg-type]
+
+    assert [(read.table, read.verdict.outcome) for read in in_stage.unapproved] == [
+        ("orders", HeavyOutcome.UNAPPROVED),
+        ("order_items", HeavyOutcome.STALE),
+    ]
+    assert in_stage.refused == ()
+    assert in_dev.refused == in_dev.unapproved == in_stage.unapproved
+    assert judged(1, {"orders": SMALL, "order_items": UNMEASURED}).unapproved == ()
+
+
+# Stage and prod tell the caller before the read
+
+
+@dataclass
+class OrderedFreeSpace(FakeFreeSpace):
+    """Writes each measurement into the Sync's events."""
+
+    events: list = field(default_factory=list)
+
+    def free_bytes(self, warehouse, environment):
+        self.events.append(("free_space", environment))
+        return super().free_bytes(warehouse, environment)
+
+
+@dataclass
+class ReadReports:
+    """An on_unapproved_reads that marks each report in `events`."""
+
+    events: list = field(default_factory=list)
+    reports: list[tuple[str, str, str, list[str]]] = field(default_factory=list)
+
+    def __call__(self, pipeline, environment, step, reads) -> None:
+        self.events.append(("report", step))
+        self.reports.append((pipeline, environment, step, [read.table for read in reads]))
+
+
+def test_unapproved_reads_are_reported_before_the_disk_the_slot_and_the_source():
+    sync = RecordingSync(heavy={"customers": BIG})
+    reports = ReadReports(sync.events)
+    step = planned(
+        0,
+        heavy_slot=slot_access(RecordingHeavyReadSlot(events=sync.events)),
+        free_space=OrderedFreeSpace([10**15], events=sync.events),
+        on_unapproved_reads=reports,
+    )
+
+    replace(step, warehouse=ResolvedDuckDb("warehouse.duckdb"))(sync)
+
+    assert sync.events == [
+        ("heavy_facts", "customers"),
+        ("report", "customers"),
+        ("free_space", "stage"),
+        ("slot", "enter"),
+        ("preflight", "customers"),
+        ("sync", "customers"),
+        ("swap", "customers"),
+        ("slot", "exit"),
+    ]
+    assert reports.reports == [("shop", "stage", "customers", ["customers"])]
+
+
+def test_unapproved_and_stale_tables_of_a_step_are_reported_together_and_no_others():
+    reports = ReadReports()
+    facts = {**EVERY_OUTCOME, "orders": BIG}
+
+    run(RecordingSync(heavy=facts), APPROVED_ITEMS, on_unapproved_reads=reports)
+    quiet = ReadReports()
+    run(
+        RecordingSync(heavy={**EVERY_OUTCOME, "customers": BIG, "order_items": BIG}),
+        with_approval(PIPELINE, "customers", "order_items"),
+        on_unapproved_reads=quiet,
+    )
+
+    assert reports.reports == [
+        ("shop", "stage", "customers", ["customers"]),
+        ("shop", "stage", "orders", ["orders", "order_items"]),
+    ]
+    assert quiet.reports == []
+
+
+def test_a_refused_step_is_not_reported():
+    reports = ReadReports()
+
+    refused(
+        RecordingSync(heavy={"customers": BIG}),
+        step_index=0,
+        environment="dev",
+        on_unapproved_reads=reports,
+    )
+
+    assert reports.reports == []
+
+
+def test_without_the_callback_a_stage_run_keeps_only_its_note():
+    result = run(RecordingSync(heavy={"customers": BIG}))
+
+    assert result.succeeded
+    assert result.steps[0].notes == (BIG_CUSTOMERS, LIKELY_PII)
+
+
+def test_a_table_heavy_only_as_a_reload_is_reported_once_before_its_drop():
+    few_changed = replace(BIG, saved_cursor=True, cursor_match_rows=5)
+    sync = reloading_sync({"orders": few_changed, "order_items": BIG})
+    reports = ReadReports(sync.events)
+
+    assert reloading_run(sync, reports).succeeded
+
+    assert [event for event in sync.events if event[0] != "heavy_facts"] == [
+        ("report", "orders"),
+        ("preflight", "orders"),
+        ("report", "orders"),
+        ("drop_tables_for_reload", "orders"),
+        ("preflight", "orders"),
+        ("sync", "orders"),
+        ("swap", "orders"),
+    ]
+    assert [tables for *_, tables in reports.reports] == [["order_items"], ["orders"]]
+
+
+def test_a_reloaded_table_reported_at_the_start_is_not_reported_again():
+    sync = reloading_sync({"orders": BIG})
+    reports = ReadReports(sync.events)
+
+    assert reloading_run(sync, reports).succeeded
+
+    assert [tables for *_, tables in reports.reports] == [["orders"]]
+    assert sync.reloaded == [("orders", ("orders",))]
+
+
+NOTED_ORDERS = {**TABLE_TYPES["orders"], "note": "text"}
+HASHED_NOTE = PIPELINE[: PIPELINE.index("  - name: products")].replace(
+    "      - name: orders\n", "      - name: orders\n        pii: {note: hash}\n"
+)
+
+
+def reloading_sync(heavy: dict[str, HeavyFacts]) -> RecordingSync:
+    return RecordingSync(source_facts={"orders": facts_with_types(NOTED_ORDERS)}, heavy=heavy)
+
+
+def reloading_run(sync: RecordingSync, reports: ReadReports):
+    """Runs only the orders Step, whose note column was loaded raw and is hashed from now on."""
+    key = ("shop", "shop", "orders")
+    store = FakeSnapshotStore({key: TableShape(NOTED_ORDERS)})
+    store.treatments[key] = {}
+    return run_pipeline(
+        HASHED_NOTE,
+        STAGE_SETTINGS,
+        "stage",
+        ENV,
+        sync,
+        store,
+        FixedClock(),
+        resume_from="orders",
+        on_unapproved_reads=reports,
+    )

@@ -93,11 +93,6 @@ def snapshot_treatments(
     return {}
 
 
-def in_step_order(step: SyncStep, *tables: Iterable[str]) -> tuple[str, ...]:
-    picked = {name for names in tables for name in names}
-    return tuple(table.name for table in step.tables if table.name in picked)
-
-
 def _tightened(
     table: SyncTable,
     loaded_table: str,

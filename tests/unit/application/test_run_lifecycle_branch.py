@@ -564,11 +564,64 @@ def test_a_branch_editing_a_used_rule_re_syncs_from_the_step_using_it(locks):
     assert StepStatus.DEFERRED not in {status for _, status in statuses(result)}
 
 
+HEAVY_APPROVAL = "heavy: {reason: nightly full copy, approved_at_size: 2M rows}"
+
+
+def test_a_branch_refuses_an_unapproved_heavy_read_although_it_uses_stages_settings(locks):
+    warehouse = branch_warehouse(locks)
+    warehouse.sync.heavy = {"customers": HeavyFacts(rows=2_000_000, bytes=1)}
+    slot = RecordingHeavyReadSlot()
+
+    reported: list[tuple[object, ...]] = []
+    context = run_context(
+        warehouse,
+        source=branch_source(locks),
+        heavy_slot=slot,
+        on_unapproved_reads=lambda *report: reported.append(report),
+    )
+
+    result = run_on_branch(context, "shop", "feat")
+
+    assert statuses(result) == [
+        ("customers", StepStatus.FAILED),
+        ("build", StepStatus.SKIPPED),
+        ("push_stats", StepStatus.SKIPPED),
+    ]
+    assert "Heavy Read refused" in (result.steps[0].error or "")
+    assert warehouse.sync.events == [("heavy_facts", "customers")]
+    assert slot.events == []
+    assert reported == []
+
+
+def test_a_branch_run_is_built_without_the_contexts_unapproved_reads_callback(locks, monkeypatch):
+    given: list[dict[str, object]] = []
+
+    def run_pipeline(*_, **options):
+        given.append(options)
+        return RunResult("shop", BRANCH, ())
+
+    monkeypatch.setattr(run_lifecycle, "run_pipeline", run_pipeline)
+    context = run_context(
+        branch_warehouse(locks),
+        source=branch_source(locks),
+        on_unapproved_reads=lambda *_: None,
+    )
+
+    run_on_branch(context, "shop", "feat")
+
+    [options] = given
+    assert options.get("on_unapproved_reads") is None
+
+
 def test_a_branch_run_hands_the_slot_its_opened_warehouses_step_aside(locks):
     warehouse = branch_warehouse(locks)
     warehouse.sync.heavy = {"customers": HeavyFacts(rows=2_000_000, bytes=1)}
     slot = RecordingHeavyReadSlot(busy_polls=1, events=locks.events)
-    context = run_context(warehouse, source=branch_source(locks), heavy_slot=slot)
+    source = branch_source(locks)
+    source.pipelines["shop"] = BRANCH_PIPELINE.replace(
+        "primary_key: id}", f"primary_key: id, {HEAVY_APPROVAL}}}"
+    )
+    context = run_context(warehouse, source=source, heavy_slot=slot)
 
     assert run_on_branch(context, "shop", "feat").succeeded
 

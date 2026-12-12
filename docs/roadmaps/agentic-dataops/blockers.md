@@ -123,5 +123,5 @@
 - 2026-12-10 | horizon 44 | Can the DuckDB Warehouse flock be released while a heavy table loads, given dlt state restore and readers (dbt, WarehouseBusy checks, Assistant) that expect the whole-run lock?
 - 2026-12-10 | horizon 44 | Can the SQL preflight exact COUNT(*) be replaced by a statistics estimate now that the Staging Copy row count is measured before the Swap, without weakening source_rows?
 - 2026-12-10 | horizon 44 | With drop-first kept, a failed heavy pii reload leaves the table missing until the next run; is that acceptable, or should pii reloads also use the Swap?
-- 2026-12-10 | horizon 44 | Does the alerts path (application/alerts.py, webhook_alerts.py) need a warning carrier before a stage/prod heavy-read alert can exist? Today it sends only failures.
+- 2026-12-10 | horizon 44 | Does the alerts path (application/alerts.py, webhook_alerts.py) need a warning carrier before a stage/prod heavy-read alert can exist? Today it sends only failures. — resolved by decision 2026-12-12
 - 2026-12-11 | horizon 45 | Loosen or rework these wall-clock asserts if they flake on CI? test_pii_redact.py:102,159; test_otel_export.py:379,428,438; test_connection_probe.py:78; test_run_command.py:2940-2945

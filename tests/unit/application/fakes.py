@@ -148,6 +148,17 @@ steps:
         primary_key: sku
 """
 
+
+def with_approval(pipeline: str, *tables: str, size: str = "2M rows") -> str:
+    """`pipeline` with a Heavy Approval on each named table."""
+    for table in tables:
+        marker = f"      - name: {table}\n"
+        assert pipeline.count(marker) == 1
+        approval = f"        heavy: {{reason: nightly full copy, approved_at_size: {size}}}\n"
+        pipeline = pipeline.replace(marker, marker + approval)
+    return pipeline
+
+
 TABLE_TYPES = {
     "customers": {"id": "integer", "email": "character varying"},
     "orders": {"id": "integer", "updated_at": "timestamp with time zone"},

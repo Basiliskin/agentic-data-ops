@@ -894,7 +894,8 @@ def test_a_runs_step_aside_is_its_run_locks_step_aside(duckdb_opening, monkeypat
 
 def test_a_postgres_run_standing_aside_lets_a_repair_in(postgres_opening):
     opening = postgres_opening("stage")
-    with opening.for_run(sync_only(), 0) as run:
+    # Postgres frees a closed session's lock a moment later, so the run needs time to retake it.
+    with opening.for_run(sync_only(), 10) as run:
         with pytest.raises(WarehouseLocked), opening.for_repair(0):
             pass
         with run.step_aside(), opening.for_repair(2) as repair:
