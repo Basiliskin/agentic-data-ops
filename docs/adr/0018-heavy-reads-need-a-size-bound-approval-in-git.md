@@ -2,7 +2,7 @@
 
 A large Sync read slows the live Source, can fill the Server's disk, and can lock the Warehouse, whatever the Source is. So a Sync table read larger than a per-Project limit is a Heavy Read, and it should run only with a written approval committed through Git: `heavy: {reason: …, approved_at_size: 4 GB}` on the table's Pipeline entry. The limit is `heavy_limit: {rows: …, size: …}` in `adops.yaml`, and defaults to more than 1 million rows/documents or 1 GB. The Assistant must ask the user before writing that line, and merging the PR is the approval for stage and prod. It is a line in Git rather than a terminal prompt because scheduled runs have nobody at a terminal, and it matches how Breaking Changes and skipped Checks are already accepted (ADR-0013, ADR-0015).
 
-This is being built in rounds. The first round shipped the approval, the size check and one heavy read per Server, and only warned. The second round shipped the staged load path for heavy Full Refresh tables, MongoDB Batches and the Free-Space Check. Both are in 0.10.0. The third round stops a read without a valid approval everywhere except stage and prod, and makes the stage and prod Server send an alert before such a read. It starts in the next release after 0.10.0; 0.10.0 itself only warns.
+This is being built in rounds. The first round shipped the approval, the size check and one heavy read per Server, and only warned. The second round shipped the staged load path for heavy Full Refresh tables, MongoDB Batches and the Free-Space Check. Both shipped in 0.10.0. The third round stops a read without a valid approval everywhere except stage and prod, and makes the stage and prod Server send an alert before such a read. It shipped in 0.11.0; up to 0.10.0 these reads only warned.
 
 ## What the first round ships
 
@@ -88,7 +88,7 @@ DuckDB does not give back the blocks of deleted rows and the dropped schema, and
 
 ## What the third round ships
 
-It starts in the next release after 0.10.0. A dev run or an `accept-schema` that passed on 0.10.0 with a warning can be refused after the upgrade; approving the read is the fix.
+It starts in 0.11.0. A dev run or an `accept-schema` that passed on 0.10.0 with a warning can be refused after the upgrade; approving the read is the fix.
 
 **The Heavy Read Stop.** A Sync Step with an unapproved or stale Heavy Read fails in every Environment except the ones named `stage` and `prod`: dev, a Branch Environment (although it uses stage's settings) and any other name in `adops.yaml`, such as `ci`. The person who adds a big table or lets one grow is there to approve it, while a scheduled prod run never fails at 02:00 over growth. One refused table fails the whole Step, so its other tables are not loaded and later Steps are skipped. The error names every refused table with its size and the limit, and shows the `heavy:` line to add. Its reason is sample text that adops refuses as it stands, in every Environment including stage and prod, so the person who agrees to the read must replace it with the real one before the line counts as an approval. A refused Step is never retried, because only a changed Pipeline can fix it. There is no setting or flag that turns the stop off: the two ways on are approving the read, or raising `heavy_limit` in `adops.yaml`, and both are reviewed in Git.
 

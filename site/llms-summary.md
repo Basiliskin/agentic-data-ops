@@ -19,11 +19,11 @@
   approval on the table in its Pipeline file, such as
   `heavy: {reason: finance needs the full history, approved_at_size: 3M rows}`, agreed by a person
   and committed to Git. Its size is checked at Sync start from Source statistics. From
-  the next release after 0.10.0, an unapproved or stale read is a Heavy Read Stop (the Step fails,
+  0.11.0, an unapproved or stale read is a Heavy Read Stop (the Step fails,
   no switch to turn it off) in every Environment except stage and prod; there the run goes on and
   the Server sends a Heavy Read Alert before the read, on every run until the table is approved.
-  `adops accept-schema` in dev or with `--branch` refuses such a reload too. In 0.10.0 these reads
-  only add a warning Step note, as an unmeasured size still does. One Heavy Read runs per Server
+  `adops accept-schema` in dev or with `--branch` refuses such a reload too. Up to 0.10.0 these
+  reads only added a warning Step note, as an unmeasured size still does. One Heavy Read runs per Server
   at a time. A heavy Full Refresh loads into a hidden Staging Copy and one Swap after every Check
   passes, so a failure keeps Yesterday's Table. On DuckDB a Free-Space Check needs 1.5x the staged
   size free or fails the Step before reading (skipped with a note on Postgres). MongoDB reads
@@ -32,7 +32,9 @@
   scorecard (maintainer's own scores, as of 2026-12-04; connectors and observability re-checked 2026-12-07
   for 0.9, scores kept; re-checked 2026-12-11 for 0.10, scores kept: reliability for Heavy Reads,
   which keep Yesterday's Table on a failed heavy Full Refresh but still run on one VM, and data
-  privacy for PII protection before load) against mature SaaS taken together, then
+  privacy for PII protection before load; re-checked 2026-12-13 for 0.11, scores kept: reliability
+  for the Heavy Read Stop and the Heavy Read Alert, but still one VM and no failover) against
+  mature SaaS taken together, then
   a feature table against Fivetran, dbt Cloud, Dagster+, Hightouch, Monte Carlo and DIY Airbyte +
   Airflow.
 - Scorecard, adops vs mature SaaS (out of 5): cost 5/2, self-hosting 5/1, data privacy 5/3,

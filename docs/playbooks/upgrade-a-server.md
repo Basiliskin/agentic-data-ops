@@ -19,6 +19,12 @@ rebuild.
   [One-time move to release folders](promotion.md#one-time-move-to-release-folders), then come back.
 - Find `<commit>`: the commit the stopped deploy was deploying. It is the merge commit of the pull
   request, shown at the top of the deploy's run page under **Actions**.
+- When the upgrade goes to a stricter adops release, check that the version the Server runs now
+  passes it. For 0.10.0 to 0.11.0, look for `heavy:` lines whose reason is still `...` in the
+  Pipelines the Server has now: `grep -rn 'reason: *\.\.\.' <your-server-folder>/current/pipelines/`.
+  If there are any, do not rebuild yet: follow the order in
+  [Upgrading from 0.10.0](https://github.com/Basiliskin/agentic-data-ops#upgrading-from-0100-fix-sample-reasons-first)
+  first, or use the way out below.
 
 ## Rebuild the Server at the merged commit
 
@@ -58,3 +64,35 @@ Run these on the Server machine, not on your own checkout.
 Open the deploy that stopped (under **Actions** in the Project repository) and click
 **Re-run jobs**. The files now match, so `adops server-release` goes on; its log ends with
 `current: releases/<commit>`.
+
+## If the upgrade is merged and the Server's version breaks the new rules
+
+Use this when the upgrade is already merged and the version on the Server breaks a rule of the new
+release, such as a `heavy:` reason left as `...` for 0.11.0, whether or not you have rebuilt yet.
+
+After a rebuild, the Server first loads `current`, the last version you deployed. If that version
+breaks a rule of the new release, every Pipeline on the Server stops loading. Running containers and
+the right `adops --version` from step 4 do not prove the Pipelines loaded: on the Dagster page, the
+code location shows an error. From the rebuild until the fixed version is deployed, nothing is
+scheduled on that Server, so do steps 2 and 3 one right after the other. Re-running the deploy that
+first stopped does not help: it checks out the old commit again, and the new adops refuses it at
+**Validate the new version**. Deploying the fix before the rebuild does not work either: the deploy
+stops with `This commit changes the Server config`, because the fix commit holds the new
+`Dockerfile`.
+
+1. Put the fix on main: write the real reasons in place of `...` and merge it. Call that merge
+   commit `<fix-commit>`. It already contains the upgrade, so its `Dockerfile` is the new one.
+2. If you have not rebuilt yet, rebuild at `<fix-commit>`, not at the upgrade commit: follow
+   [Rebuild the Server at the merged commit](#rebuild-the-server-at-the-merged-commit) with
+   `<fix-commit>` as `<commit>`. If you already rebuilt at the upgrade commit, skip this; the
+   Server config files are the same.
+3. Deploy `<fix-commit>`:
+   - **stage**: the merge in step 1 started a deploy of `<fix-commit>`. If it stopped with
+     `This commit changes the Server config`, because it ran before the rebuild, open that run and
+     click **Re-run jobs**. Do not re-run the deploy of the upgrade commit.
+   - **prod**: a prod deploy starts only when a GitHub release is published. Publish a new release
+     at `<fix-commit>` (a release of the upgrade commit still has the sample reason), rebuild prod at
+     `<fix-commit>` as in step 2, and re-run that release's deploy if it stopped before the
+     rebuild.
+4. The deploy's **Reload the Server's Pipelines and Schedules** step passes only when the Server
+   loaded them. From then on the Server is scheduling again.

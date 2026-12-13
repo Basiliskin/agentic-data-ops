@@ -95,7 +95,7 @@ A YAML file in `pipelines/accepted/`, committed through Git, that names one Pipe
 _Avoid_: schema approval, migration, waiver
 
 **accept-schema**:
-The command (`adops accept-schema <pipeline> <table>`) that accepts an intended Breaking Change. In dev it writes an Accepted-change record and saves the table's current shape as dev's baseline. With any other `--env` it only reads that Environment and writes the record. With `--branch <name>` it saves the Branch Environment's baseline under stage's Warehouse lock and writes no record. In dev and with `--branch` it refuses a change whose reload is a Heavy Read without a valid Heavy Approval, with nothing changed and no record written (from the next release after 0.10.0); any other `--env` still only reads and writes the record. The Assistant's `accept_schema` tool runs it in dev only.
+The command (`adops accept-schema <pipeline> <table>`) that accepts an intended Breaking Change. In dev it writes an Accepted-change record and saves the table's current shape as dev's baseline. With any other `--env` it only reads that Environment and writes the record. With `--branch <name>` it saves the Branch Environment's baseline under stage's Warehouse lock and writes no record. In dev and with `--branch` it refuses a change whose reload is a Heavy Read without a valid Heavy Approval, with nothing changed and no record written (from 0.11.0); any other `--env` still only reads and writes the record. The Assistant's `accept_schema` tool runs it in dev only.
 _Avoid_: approve schema, schema migrate
 
 **Transform**:
@@ -374,11 +374,11 @@ What adops decides about one table's read before reading it: light, approved, un
 _Avoid_: heavy check (it is not a Check: it is decided before the read, and `skip_checks` does not apply to it)
 
 **Heavy Read Stop**:
-The refusal that fails a Sync Step with an unapproved or stale Heavy Read in every Environment except stage and prod, so also in dev, a Branch Environment and any other name (from the next release after 0.10.0). A Full Refresh, a first run or a backfill is refused before the Source is read; a `pii` or redaction reload, found later, before the Step drops or loads anything (a MongoDB Step may first finish an interrupted earlier load). It is never retried and cannot be switched off: the message shows the `heavy:` line to add once a person agrees to the read.
+The refusal that fails a Sync Step with an unapproved or stale Heavy Read in every Environment except stage and prod, so also in dev, a Branch Environment and any other name (from 0.11.0). A Full Refresh, a first run or a backfill is refused before the Source is read; a `pii` or redaction reload, found later, before the Step drops or loads anything (a MongoDB Step may first finish an interrupted earlier load). It is never retried and cannot be switched off: the message shows the `heavy:` line to add once a person agrees to the read.
 _Avoid_: heavy block, heavy read error, size check failure
 
 **Heavy Read Alert**:
-The webhook message the stage and prod Server sends before a Step starts an unapproved or stale Heavy Read, naming the tables, their sizes and what their approval lacks (from the next release after 0.10.0). The run goes on. It repeats on every Server run until the table is approved, but a retry does not repeat one that was sent. CLI, deploy and Assistant runs never send it.
+The webhook message the stage and prod Server sends before a Step starts an unapproved or stale Heavy Read, naming the tables, their sizes and what their approval lacks (from 0.11.0). The run goes on. It repeats on every Server run until the table is approved, but a retry does not repeat one that was sent. CLI, deploy and Assistant runs never send it.
 _Avoid_: heavy warning, size alert, Stale Alert (that is about a table not being loaded)
 
 **Unplanned Big Incremental Run**:

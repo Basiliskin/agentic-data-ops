@@ -97,10 +97,9 @@ run history are what usually grow.
 
 ## When a Heavy Read Alert comes
 
-From the next release after 0.10.0, the Server sends a Heavy Read Alert through your alert webhook
-before a Step reads a table that is bigger than the Project's `heavy_limit` and has no Heavy
-Approval, or a Stale Approval (the table grew past 3x the approved size). 0.10.0 only adds a note to
-the Step. The message names the Pipeline, the Step, each table, its size and what is missing:
+From 0.11.0, the Server sends a Heavy Read Alert through your alert webhook before a Step reads a
+table that is bigger than the Project's `heavy_limit` and has no Heavy Approval, or a Stale Approval
+(the table grew past 3x the approved size). Up to 0.10.0 there was only a note on the Step. The message names the Pipeline, the Step, each table, its size and what is missing:
 
 ```text
 Pipeline shop_sync in Environment prod starts a Heavy Read without a valid Heavy Approval at Step sync_shop; the run goes on. Add or renew heavy: on each table: orders: 3,100,000 rows and 1.4 GB, limit 1,000,000 rows or 1.0 GB, no Heavy Approval
@@ -116,8 +115,10 @@ you start by hand with `adops run` or `adops backfill` and deploys never send it
 
 To end it, decide with whoever looks after the Source whether the table may be read whole, then:
 
-- **If it may**, add or renew the `heavy:` line on the table in its Pipeline file and take it to prod
-  like any other change. See
+- **If it may**, add or renew the `heavy:` line on the table in its Pipeline file, with a real
+  reason in place of the sample text, and take it to prod like any other change. A line that keeps
+  the sample reason (`<why it may be read whole>` or `...`) does not approve the read: it makes the
+  whole Pipeline file invalid, so the deploy stops at its validate step. See
   [Approve a Heavy Read](https://github.com/Basiliskin/agentic-data-ops#approve-a-heavy-read). The
   alerts stop with the first run after the deploy.
 - **If it may not**, change how the table is read: a `cursor` with `mode: incremental` reads only

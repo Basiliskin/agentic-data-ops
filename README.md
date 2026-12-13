@@ -18,7 +18,7 @@ One `uv tool install adops` gives you the whole data pipeline: extract and load,
 schedule, deploy and reverse sync, already wired together. You don't have to connect a loader (such
 as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yourself.
 
-> **Status: 0.10.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
+> **Status: 0.11.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
 > through GitHub (pull request → stage → release → prod) is proven on real self-hosted runners.
 > `adops init` starts your own Project with a working Starter Pipeline, and `adops upgrade` keeps
 > it current. Docs and a comparison with SaaS tools: https://basiliskin.github.io/agentic-data-ops/
@@ -54,10 +54,10 @@ as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yo
   See [personal data](#keep-personal-data-out-of-the-warehouse).
 - **Heavy Reads are approved in Git.** A table read bigger than `heavy_limit` (by default 1
   million rows or 1 GB) is a Heavy Read and needs a `heavy:` approval committed through Git. Its
-  size is checked at Sync start from the Source's own statistics, without reading rows. From the
-  next release after 0.10.0, a read whose approval is missing or stale is refused in every
-  Environment except stage and prod (a Heavy Read Stop); there the run goes on and the Server
-  sends a Heavy Read Alert before the read. In 0.10.0 both only get a warning Step note. See
+  size is checked at Sync start from the Source's own statistics, without reading rows. From
+  0.11.0, a read whose approval is missing or stale is refused in every Environment except stage
+  and prod (a Heavy Read Stop); there the run goes on and the Server sends a Heavy Read Alert
+  before the read. Up to 0.10.0 both only got a warning Step note. See
   [approve a Heavy Read](#approve-a-heavy-read). Only one Heavy Read runs per Server at a time. A
   heavy Full Refresh loads into a hidden Staging Copy, and one Swap makes it visible only after
   every Check passes, so a failed Check, a Breaking Change, an error or a killed run keeps
@@ -394,9 +394,9 @@ changes nothing and never fails the run. Mark the column, or leave it if the mat
 ### Approve a Heavy Read
 
 A table read whole that is bigger than `heavy_limit` (by default 1 million rows or 1 GB) needs an
-approval. **From the next release after 0.10.0**, a Sync Step without one is refused in dev, in a
-pull request's Branch Environment and in every other Environment except stage and prod, so a run
-that only gave a warning on 0.10.0 can fail after you upgrade:
+approval. **From 0.11.0**, a Sync Step without one is refused in dev, in a pull request's Branch
+Environment and in every other Environment except stage and prod, so a run that only gave a
+warning on 0.10.0 can fail after you upgrade:
 
 ```text
 Step sync_shop: Heavy Read refused. Once a person agrees to the read, put the heavy: line shown on the table in its Pipeline:
@@ -404,7 +404,11 @@ Step sync_shop: Heavy Read refused. Once a person agrees to the read, put the he
 ```
 
 First let a person agree that the live Source can take the read. Then add the line to that table's
-entry in its Pipeline file, with the real reason in place of the `<...>` text, and commit it:
+entry in its Pipeline file, with the real reason in place of the `<...>` text, and commit it.
+A `heavy:` line whose reason is still the sample text (`<why it may be read whole>`, or `...` as
+0.10.0 showed it) is not an approval: `adops validate` and every run refuse the whole Pipeline file,
+in every Environment, stage and prod included. That is a different rule from the refusal above,
+which stops only the read and never in stage or prod.
 
 ```yaml
 # pipelines/shop_sync.yaml, on the table's entry in its Sync Step
@@ -430,8 +434,30 @@ before each such read, on every run until the table is approved. The exact rules
 
 ## Upgrade a Project to a new adops release
 
-From the next release after 0.10.0, a dev or Branch run that only warned about a Heavy Read can be
-refused: [approve the read](#approve-a-heavy-read) to let it run again.
+### Upgrading from 0.10.0: fix sample reasons first
+
+0.10.0 suggested `heavy: {reason: ..., approved_at_size: ...}`. If someone filled in the size and
+left the reason as `...`, 0.10.0 accepted the line, but 0.11.0 refuses the whole Pipeline file.
+Only such lines are affected. Before you upgrade, while stage and prod still run 0.10.0:
+
+1. Search the Pipeline files for the sample reason, for example
+   `grep -rn 'reason: *\.\.\.' pipelines/`.
+2. Write the real reason on each line you find, in place of `...`.
+3. Merge that change and deploy it to stage, and publish a release so it reaches prod.
+4. Only then run `pip install --upgrade adops` and the steps below.
+
+The order matters because of how a Server is upgraded. When you rebuild it for the new release, it
+first loads the release folder it already has, which is the last version you deployed. One `heavy:`
+line with a sample reason there makes the whole folder invalid for 0.11.0, so every Pipeline on that
+Server stops loading, and nothing is scheduled, until a fixed version is deployed. The upgrade pull
+request's checks do not catch it: they run on the stage Server's current image, which is still
+0.10.0. If you are already past this point, see
+[Upgrade a Server](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/playbooks/upgrade-a-server.md#if-the-upgrade-is-merged-and-the-servers-version-breaks-the-new-rules).
+
+From 0.11.0, a dev or Branch run that only warned about a Heavy Read can be refused:
+[approve the read](#approve-a-heavy-read) to let it run again.
+
+### Upgrade steps
 
 After `pip install --upgrade adops`, run `adops upgrade` in the Project folder. It replaces the
 files adops owns with the installed release's versions: the six `adops-*` Skills, the
@@ -476,9 +502,9 @@ update the Server with [Upgrade a Server](https://github.com/Basiliskin/agentic-
   is loaded, or redacts emails, cards and your own patterns inside free text; `keep` is raw only in
   stage and prod. Unmarked columns are sampled and get a counts-only warning.
 - **Heavy Reads**: a table over `heavy_limit` is sized at Sync start from Source statistics and
-  needs a `heavy:` approval in Git. From the next release after 0.10.0, an unapproved or stale
-  read is a Heavy Read Stop everywhere except stage and prod, where the Server sends a Heavy Read
-  Alert before the read (0.10.0 only adds a Step note). An unmeasured size, an unplanned big
+  needs a `heavy:` approval in Git. From 0.11.0, an unapproved or stale read is a Heavy Read Stop
+  everywhere except stage and prod, where the read goes on and the Server sends a Heavy Read Alert
+  before it (up to 0.10.0 both only added a Step note). An unmeasured size, an unplanned big
   Incremental run and a cursor without an index stay Step notes everywhere. The Heavy Read Slot
   allows one Heavy Read per Server at a time. A heavy Full Refresh loads into a Staging Copy
   (`heavy_<source>`) and a Swap after the Checks keeps Yesterday's Table on failure; on DuckDB a

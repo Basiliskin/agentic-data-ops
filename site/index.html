@@ -56,9 +56,9 @@ so joins still work), <code>drop</code> or <code>keep</code>, or redact emails, 
 patterns inside free text. Rows are changed before they are loaded, and unmarked columns that look like
 personal data get a warning.</li>
 <li><strong>Heavy Reads approved in Git.</strong> A table read over the size limit needs a
-<code>heavy:</code> approval in Git; its size comes from Source statistics at Sync start. From the next release after
-0.10.0, a read whose approval is missing or stale is refused everywhere except stage and prod (a Heavy Read Stop);
-there the run goes on and the Server sends a Heavy Read Alert before the read. In 0.10.0 it only gets a warning note.
+<code>heavy:</code> approval in Git; its size comes from Source statistics at Sync start. From 0.11.0, a read whose
+approval is missing or stale is refused everywhere except stage and prod (a Heavy Read Stop); there the run goes on
+and the Server sends a Heavy Read Alert before the read. Up to 0.10.0 it only got a warning note.
 <a href="https://github.com/Basiliskin/agentic-data-ops#approve-a-heavy-read">How to approve one</a>. One Heavy Read runs per Server at a time. A heavy Full Refresh loads
 into a hidden Staging Copy and a Swap after every Check passes, so a failed run keeps Yesterday's Table. On
 DuckDB a Free-Space Check needs 1.5x the staged size free or fails the Step before reading (skipped on Postgres); MongoDB reads in
@@ -116,6 +116,7 @@ UI. Weigh the rows where adops scores lower before you choose it.</p>
 <table class="scorecard">
 <caption>Scorecard, out of 5 stars. <span class="as-of">Scored by the adops maintainer, as of 2026-12-04; the Connectors and Observability rows were re-checked on 2026-12-07 for 0.9 (MongoDB Source, volume checks) and kept their scores.
 Re-checked on 2026-12-11 for 0.10, scores kept: Reliability (Heavy Reads keep Yesterday's Table on a failed heavy Full Refresh, but there is still one VM and no failover) and Data privacy (PII hashing, dropping and redaction before load, already scored 5).
+Re-checked on 2026-12-13 for 0.11, scores kept: Reliability (the Heavy Read Stop and the Heavy Read Alert, but there is still one VM and no failover).
 "Mature SaaS" means Fivetran, dbt Cloud, Dagster+, Hightouch and Monte Carlo taken together.</span></caption>
 <thead>
 <tr><th scope="col">Area</th><th scope="col">adops</th><th scope="col">Mature SaaS</th></tr>
