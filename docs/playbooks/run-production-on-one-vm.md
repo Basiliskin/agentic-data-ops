@@ -99,7 +99,8 @@ run history are what usually grow.
 
 From 0.11.0, the Server sends a Heavy Read Alert through your alert webhook before a Step reads a
 table that is bigger than the Project's `heavy_limit` and has no Heavy Approval, or a Stale Approval
-(the table grew past 3x the approved size). Up to 0.10.0 there was only a note on the Step. The message names the Pipeline, the Step, each table, its size and what is missing:
+(the table grew past 3x the approved size). Up to 0.10.0 there was only a note on the Step. The
+message names the Pipeline, the Step, each table, its size and what is missing:
 
 ```text
 Pipeline shop_sync in Environment prod starts a Heavy Read without a valid Heavy Approval at Step sync_shop; the run goes on. Add or renew heavy: on each table: orders: 3,100,000 rows and 1.4 GB, limit 1,000,000 rows or 1.0 GB, no Heavy Approval

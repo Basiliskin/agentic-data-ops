@@ -21,10 +21,12 @@ rebuild.
   request, shown at the top of the deploy's run page under **Actions**.
 - When the upgrade goes to a stricter adops release, check that the version the Server runs now
   passes it. For 0.10.0 to 0.11.0, look for `heavy:` lines whose reason is still `...` in the
-  Pipelines the Server has now: `grep -rn 'reason: *\.\.\.' <your-server-folder>/current/pipelines/`.
-  If there are any, do not rebuild yet: follow the order in
-  [Upgrading from 0.10.0](https://github.com/Basiliskin/agentic-data-ops#upgrading-from-0100-fix-sample-reasons-first)
-  first, or use the way out below.
+  Pipelines the Server has now, quoted or not:
+  `grep -rnE "reason: *[\"']?\.\.\.[\"']?(,|\}| *$)" <your-server-folder>/current/pipelines/`.
+  If there are any, do not rebuild at `<commit>`: the upgrade is already merged, so go to
+  [If the upgrade is merged and the Server's version breaks the new rules](#if-the-upgrade-is-merged-and-the-servers-version-breaks-the-new-rules).
+  Next time, [fix them before the upgrade](https://github.com/Basiliskin/agentic-data-ops#upgrading-from-0100-fix-sample-reasons-first)
+  and the rebuild needs no detour.
 
 ## Rebuild the Server at the merged commit
 

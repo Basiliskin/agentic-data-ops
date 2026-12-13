@@ -440,8 +440,8 @@ before each such read, on every run until the table is approved. The exact rules
 left the reason as `...`, 0.10.0 accepted the line, but 0.11.0 refuses the whole Pipeline file.
 Only such lines are affected. Before you upgrade, while stage and prod still run 0.10.0:
 
-1. Search the Pipeline files for the sample reason, for example
-   `grep -rn 'reason: *\.\.\.' pipelines/`.
+1. Search the Pipeline files for the sample reason, quoted or not, for example
+   `grep -rnE "reason: *[\"']?\.\.\.[\"']?(,|\}| *$)" pipelines/`.
 2. Write the real reason on each line you find, in place of `...`.
 3. Merge that change and deploy it to stage, and publish a release so it reaches prod.
 4. Only then run `pip install --upgrade adops` and the steps below.
