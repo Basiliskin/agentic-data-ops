@@ -17,6 +17,10 @@ DEFAULT_LIMIT_BYTES = 1_000_000_000
 HEAVY_SHAPE = "must be a mapping with reason and approved_at_size"
 HEAVY_UNKNOWN_KEY = "not a heavy: setting; use reason and approved_at_size"
 REASON_REQUIRED = "required: say why this table may be read whole"
+REASON_SAMPLE = "still the sample text adops shows: write the real reason it may be read whole"
+SAMPLE_REASON_SHOWN = "<why it may be read whole>"
+SAMPLE_REASON_SHORT = "..."
+SAMPLE_REASONS = frozenset({SAMPLE_REASON_SHOWN, SAMPLE_REASON_SHORT})
 APPROVED_AT_SIZE_REQUIRED = "required: the size the approval covers, such as 2M rows or 40 GB"
 APPROVED_AT_SIZE_SHAPE = "must be a row count such as 2000000 or 2M rows, or a size such as 40 GB"
 LIMIT_SHAPE = "must be a mapping with rows and/or size"
@@ -126,6 +130,8 @@ class HeavyApproval(BaseModel):
         reason = data.get("reason")
         if not isinstance(reason, str) or not reason.strip():
             problems.append((("reason",), REASON_REQUIRED))
+        elif reason.strip() in SAMPLE_REASONS:
+            problems.append((("reason",), REASON_SAMPLE))
         size = None
         if "approved_at_size" not in data:
             problems.append((("approved_at_size",), APPROVED_AT_SIZE_REQUIRED))
@@ -359,7 +365,7 @@ def _outcome_note(table: str, verdict: HeavyVerdict) -> str | None:
     if outcome is HeavyOutcome.UNAPPROVED:
         return (
             f"{table}: heavy read of {_measured(facts)} (limit {limit}) has no heavy: approval; "
-            "add heavy: {reason: ..., approved_at_size: ...} to the table"
+            f"add heavy: {{reason: {SAMPLE_REASON_SHORT}, approved_at_size: ...}} to the table"
         )
     if outcome is HeavyOutcome.STALE:
         approved = format_size(verdict.approved_at_size)

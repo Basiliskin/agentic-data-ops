@@ -974,6 +974,20 @@ def test_a_bad_heavy_line_is_a_validate_problem_found_offline(project, no_networ
     ]
 
 
+@pytest.mark.parametrize("sample", ["'<why it may be read whole>'", "...", "'  ...  '"])
+def test_the_sample_heavy_reason_is_a_validate_problem_found_offline(project, no_network, sample):
+    heavy = f"        heavy: {{reason: {sample}, approved_at_size: 2M rows}}\n"
+    write_pipeline(project, "p", pipeline_yaml("p", table_yaml("orders", heavy)))
+
+    result = validate("--project", str(project))
+
+    assert result.exit_code == 1
+    assert result.output.splitlines() == [
+        "pipelines/p.yaml: steps[0].tables[0].heavy.reason: "
+        "still the sample text adops shows: write the real reason it may be read whole",
+    ]
+
+
 def test_a_good_heavy_line_validates_offline(project, no_network):
     heavy = "        heavy: {reason: finance copy, approved_at_size: 2M rows}\n"
     write_pipeline(project, "p", pipeline_yaml("p", table_yaml("orders", heavy)))

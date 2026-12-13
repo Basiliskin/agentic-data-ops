@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from adops.domain.heavy_read import (
+    SAMPLE_REASON_SHOWN,
     STALE_FACTOR,
     WHOLE_READ_CAUSES,
     HeavyFacts,
@@ -112,4 +113,4 @@ def _measured(facts: HeavyFacts) -> str:
 def _approval_line(facts: HeavyFacts) -> str:
     # No thousands commas: a comma would split the inline YAML mapping.
     size = f"{facts.rows} rows" if facts.rows else f"{facts.bytes} bytes"
-    return f"heavy: {{reason: <why it may be read whole>, approved_at_size: {size}}}"
+    return f"heavy: {{reason: {SAMPLE_REASON_SHOWN}, approved_at_size: {size}}}"

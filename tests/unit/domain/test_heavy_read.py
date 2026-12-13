@@ -1,6 +1,7 @@
 import dataclasses
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from adops.domain import heavy_read
@@ -16,6 +17,7 @@ from adops.domain.heavy_read import (
     LIMIT_UNKNOWN_KEY,
     NOT_POSITIVE,
     REASON_REQUIRED,
+    REASON_SAMPLE,
     HeavyApproval,
     HeavyFacts,
     HeavyLimit,
@@ -115,6 +117,40 @@ def test_a_blank_or_non_text_reason_is_refused(reason):
     assert problems(HeavyApproval, {"reason": reason, "approved_at_size": "2M"}) == [
         (("reason",), REASON_REQUIRED)
     ]
+
+
+@pytest.mark.parametrize("sample", ["<why it may be read whole>", "..."])
+@pytest.mark.parametrize("padding", [("", ""), ("  ", " "), ("\n", "\n  ")])
+def test_the_sample_reason_adops_shows_is_refused(sample, padding):
+    reason = f"{padding[0]}{sample}{padding[1]}"
+
+    assert problems(HeavyApproval, {"reason": reason, "approved_at_size": "2M"}) == [
+        (("reason",), REASON_SAMPLE)
+    ]
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["finance copy ... see ticket 12", "<why it may be read whole> because finance needs it", "…"],
+)
+def test_a_real_reason_that_only_contains_sample_text_is_accepted(reason):
+    assert HeavyApproval.model_validate({"reason": reason, "approved_at_size": "2M"}).reason == (
+        reason
+    )
+
+
+def test_the_fully_unedited_note_reports_the_reason_and_the_size_at_once():
+    line = yaml.safe_load("{reason: ..., approved_at_size: ...}")
+
+    assert problems(HeavyApproval, line) == [
+        (("reason",), REASON_SAMPLE),
+        (("approved_at_size",), APPROVED_AT_SIZE_SHAPE),
+    ]
+
+
+def test_the_sample_reason_problem_is_not_the_blank_reason_problem():
+    assert REASON_SAMPLE != REASON_REQUIRED
+    assert "sample text" in REASON_SAMPLE and "real reason" in REASON_SAMPLE
 
 
 def test_missing_keys_and_unknown_keys_are_all_reported_at_once():

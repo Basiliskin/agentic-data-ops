@@ -378,6 +378,28 @@ def test_invalid_pipeline_lists_problems(project):
     assert "steps" in result.output
 
 
+@pytest.mark.usefixtures("orchestrator")
+@pytest.mark.parametrize("environment", ["dev", "stage", "prod"])
+@pytest.mark.parametrize("sample", ["'<why it may be read whole>'", "..."])
+def test_a_sample_heavy_reason_stops_the_run_before_any_source_read(
+    three_environments, sync, environment, sample
+):
+    heavy = f"        heavy: {{reason: {sample}, approved_at_size: 2M rows}}\n"
+    customers = "        primary_key: id\n"
+    pipeline = PIPELINE.replace(customers, customers + heavy, 1)
+    (three_environments / "pipelines" / "shop_sync.yaml").write_text(pipeline)
+
+    result = invoke(three_environments, "--env", environment)
+
+    assert_clean_failure(result)
+    assert (
+        "steps[0].tables[0].heavy.reason: "
+        "still the sample text adops shows: write the real reason it may be read whole"
+    ) in result.output
+    assert "no Environment with this name" not in result.output
+    assert sync.calls == [] and sync.events == [] and sync.sources == []
+
+
 @pytest.mark.usefixtures("sync", "orchestrator")
 def test_unknown_environment_names_the_available_ones(project):
     result = invoke(project, "--env", "prod")

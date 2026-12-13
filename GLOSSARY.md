@@ -362,7 +362,7 @@ The size above which a read is a Heavy Read: `heavy_limit: {rows: …, size: …
 _Avoid_: threshold, quota
 
 **Heavy Approval**:
-A table's `heavy: {reason: …, approved_at_size: …}` line in its Pipeline, committed through a PR, saying why the table may be read whole and at what size (`2M rows` or `40 GB`). `adops validate` checks only its form. It is not part of the Step Fingerprint.
+A table's `heavy: {reason: …, approved_at_size: …}` line in its Pipeline, committed through a PR, saying why the table may be read whole and at what size (`2M rows` or `40 GB`). `adops validate` checks only its form, and from 0.11.0 a reason that is still the sample text adops shows (`<why it may be read whole>` or `...`) makes the Pipeline invalid in every Environment. It is not part of the Step Fingerprint.
 _Avoid_: heavy flag, override
 
 **Stale Approval**:

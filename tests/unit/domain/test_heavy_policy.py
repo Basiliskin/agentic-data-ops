@@ -1,5 +1,6 @@
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from adops.domain.heavy_policy import (
     HeavyAction,
@@ -11,6 +12,8 @@ from adops.domain.heavy_policy import (
     unapproved_text,
 )
 from adops.domain.heavy_read import (
+    REASON_SAMPLE,
+    SAMPLE_REASON_SHOWN,
     HeavyApproval,
     HeavyFacts,
     HeavyLimit,
@@ -156,16 +159,25 @@ def test_the_refusal_shows_only_the_sizes_that_were_measured(facts, measured):
         (HeavyFacts(rows=0, bytes=40 * GB), "1 GB", "40000000000 bytes"),
     ],
 )
-def test_the_shown_heavy_line_can_be_pasted_and_approves_the_same_read(facts, stale, shown):
+def test_the_shown_heavy_line_is_refused_as_pasted_and_approves_once_its_reason_is_written(
+    facts, stale, shown
+):
     unapproved, outgrown = read(facts=facts), read(facts=facts, approved=stale)
     assert unapproved.verdict.outcome is HeavyOutcome.UNAPPROVED
     assert outgrown.verdict.outcome is HeavyOutcome.STALE
 
     for refused in (unapproved, outgrown):
         text = refusal_text([refused])
-        verdict = judge_heavy_read(facts, ReadKind.FULL_REFRESH, pasted_approval(text))
-
         assert f"approved_at_size: {shown}}}" in text
+
+        with pytest.raises(ValidationError) as caught:
+            pasted_approval(text)
+        (detail,) = caught.value.errors()
+        assert detail["loc"] == ("heavy",)
+        assert detail["ctx"]["error"].problems == ((("reason",), REASON_SAMPLE),)
+
+        written = text.replace(f"reason: {SAMPLE_REASON_SHOWN},", "reason: finance copy,")
+        verdict = judge_heavy_read(facts, ReadKind.FULL_REFRESH, pasted_approval(written))
         assert verdict.outcome is HeavyOutcome.APPROVED
 
 
