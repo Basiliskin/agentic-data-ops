@@ -346,3 +346,7 @@
 - 2026-12-12 | horizon 46 | Unknown size, unplanned big Incremental and missing cursor index stay notes in every Environment — confirmed by user
 - 2026-12-12 | horizon 46 | One refused table fails the whole Step, backfills included; no retry and no bypass switch — confirmed by user
 - 2026-12-12 | horizon 46 | Horizon 46 ends with a tested pull request; no PyPI release — user choice
+- 2026-12-12 | horizon 47 | CI e2e jobs get timeout-minutes 30, still two jobs; supersedes the horizon 4 and 21 decisions to keep 20 — user choice
+- 2026-12-12 | horizon 47 | A heavy: reason that is exactly `<why it may be read whole>` or `...` makes the Pipeline file invalid in every Environment; reason quality is not judged — user choice
+- 2026-12-12 | horizon 47 | One invalid Pipeline file keeps stopping the whole Server; upgrade docs say to deploy real reasons while still on 0.10.0 — confirmed by user
+- 2026-12-12 | horizon 47 | Release h46 + the placeholder rule as adops 0.11.0 straight on main; proof bar as h45; ask the user before the push to main and again before the tag — confirmed by user

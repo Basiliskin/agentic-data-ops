@@ -650,7 +650,7 @@ git-ignored, because raw outputs can hold hostnames, IPs or `.env` values.
 
 **A retry e2e test is not warranted now.** source-stop drove a real retry on the Server: the run
 waited out the 300 s retry wait with the Source back and ended SUCCESS (`02-source-stop.txt`), and
-the retry logic has unit tests. The CI e2e jobs run up to 20 minutes, and a 300 s wait would take
+the retry logic has unit tests. The CI e2e jobs run up to 30 minutes, and a 300 s wait would take
 a large share of that.
 
 **Big bugs for the next horizon:**
