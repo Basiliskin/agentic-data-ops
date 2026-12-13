@@ -1,120 +1,125 @@
 {
- "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-47-ship-0-11-release-roadmap.json",
- "roadmapTask": "ship adops 0.11.0, which releases horizon 46 (Heavy Read Stop outside stage and prod, Heavy Read Alert before the read in stage and prod, accept-schema refusal), merged to main as 8b379f2 (PR #10).\n\n1. Reject the unedited placeholder reason in a `heavy:` approval. The refusal text (src/adops/domain/heavy_policy.py) prints `heavy: {reason: <why it may be read whole>, approved_at_size: ...}`, and HeavyApproval (src/adops/domain/heavy_read.py) accepts it unedited, so a person or the Assistant can clear the stop without a reason. The 0.10.0 Step note shows `reason: ...`, accepted too.\n2. Give the two Docker e2e CI jobs in .github/workflows/ci.yml more room: they took 16m46 and 16m48 of 20 minutes on PR #10.\n3. Release: bump the version to 0.11.0, change the \"next release after 0.10.0\" wording in README, site, ADR-0015, ADR-0018, GLOSSARY and the production playbook to 0.11.0, correct the outdated horizon 46 line in state.md, push, tag v0.11.0, publish to PyPI through release.yml.",
- "createdAt": "2026-12-13T06:03:14Z",
- "updatedAt": "2026-12-13T06:55:28Z",
- "roadmapRevision": 0,
- "phases": [
-  {
-   "phaseId": "refuse-placeholder-heavy-approval-reason",
-   "status": "done",
-   "attempts": 1,
-   "baseRef": "8b379f201bc8c6853ca23ad9cbd968f219a87071",
-   "baseDirty": true,
-   "startedAt": "2026-12-13T06:03:14Z",
-   "notes": "already dirty at start: docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,docs/roadmaps/agentic-dataops/horizons/horizon-47-ship-0-11-release-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-47-ship-0-11-release-roadmap.md | commit 119e310 (local, not pushed). Files: src/adops/domain/heavy_read.py, src/adops/domain/heavy_policy.py, tests/unit/domain/test_heavy_read.py, tests/unit/domain/test_heavy_policy.py, tests/unit/interface/test_validate_command.py, tests/unit/interface/test_run_command.py, docs/adr/0018-\u2026, GLOSSARY.md. HeavyApproval refuses reason `<why it may be read whole>` / `...` (trimmed) with REASON_SAMPLE; printed lines built from SAMPLE_REASON_SHOWN/SHORT constants.",
-   "unplannedFiles": [],
-   "completedAt": "2026-12-13T06:24:22Z",
-   "gateRun": "ADOPS_TEST_POSTGRES_DSN=\u2026 uv run pytest tests/unit --cov (5392 passed, 100%); uv run ruff check; uv run python scripts/identifier_guard.py",
-   "gradeResult": {
-    "phaseId": "refuse-placeholder-heavy-approval-reason",
-    "overallPass": true,
-    "dimensionScores": [
-     {
-      "dimensionId": "exactly-the-two-samples-refused",
-      "score": 10,
-      "pass": true,
-      "evidence": "2 samples x 3 paddings, near-misses incl. angle-bracket prefix and \u2026, two-problem unedited note, distinct text all tested"
-     },
-     {
-      "dimensionId": "one-definition-for-shown-and-refused",
-      "score": 9,
-      "pass": true,
-      "evidence": "one definition in heavy_read.py:21; printed text unchanged; approved_at_size ... still its own literal"
-     },
-     {
-      "dimensionId": "shown-line-needs-only-a-real-reason",
-      "score": 10,
-      "pass": true,
-      "evidence": "5 sizes x unapproved+stale; refusal asserts exact problem tuple at reason; reason-only edit approves"
-     },
-     {
-      "dimensionId": "refused-by-validate-and-every-run",
-      "score": 9,
-      "pass": true,
-      "evidence": "validate 3 cases exact line offline; run dev/stage/prod x 2 samples, Sync fake unused"
-     },
-     {
-      "dimensionId": "rule-docs-no-longer-contradict",
-      "score": 9,
-      "pass": true,
-      "evidence": "ADR:9/93/114 and GLOSSARY:365 updated; Glossary still opens with checks only its form"
-     }
-    ]
-   },
-   "candidReview": {
-    "verdict": "go",
-    "biggestWorry": "An existing heavy: line with reason ... stops every Pipeline on a stage/prod Server after upgrade; phase 2 README upgrade order + playbook way-out must not slip.",
-    "sizeChecks": []
-   }
-  },
-  {
-   "phaseId": "bump-version-and-0-11-wording",
-   "status": "done",
-   "attempts": 1,
-   "startedAt": "2026-12-13T06:30:39Z",
-   "baseRef": "119e3101e2a91d454239cd0f77fbef89cfd37f62",
-   "baseDirty": true,
-   "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/{decisions,discoveries,state}.md and the horizon-47 roadmap files (untracked). Local commit 0233a78 on main, not pushed. Files: src/adops/__init__.py, README.md, site/index.html, site/llms-summary.md, ADR-0015, ADR-0018, GLOSSARY.md, docs/playbooks/run-production-on-one-vm.md, docs/playbooks/upgrade-a-server.md. Version 0.11.0; every 'next release after 0.10.0' now says 0.11.0; README gains 'Upgrading from 0.10.0: fix sample reasons first' and a sample-reason note in Approve a Heavy Read; upgrade-a-server.md gains a pre-rebuild check and 'If the upgrade is merged and the Server's version breaks the new rules' (rebuild at the fix commit, deploy it; prod: publish a release of it); prod playbook says the heavy: line needs a real reason; scorecard re-checked 2026-12-13 for 0.11 in both files. Local gates: ruff, identifier_guard, build_site (softwareVersion 0.11.0), unit 5392 passed at 100% with the Postgres DSN. Follow-up after grading, at the user's request: local commit 0bd8d23 fixes the candid worry (pre-rebuild check now points a merged upgrade to the way out), makes the sample-reason grep find quoted and block-YAML forms, says ADR-0018 was built in rounds, and wraps playbook line 102. Identifier Guard and site build green.",
-   "unplannedFiles": [],
-   "completedAt": "2026-12-13T06:53:12Z",
-   "gateRun": "uv run pytest tests/unit --cov (Postgres DSN; 5392 passed, 100%); uv run ruff check; uv run python scripts/identifier_guard.py; uv run python scripts/build_site.py; uv sync --reinstall-package adops && uv run adops --version",
-   "gradeResult": {
-    "phaseId": "bump-version-and-0-11-wording",
-    "dimensionScores": [
-     {
-      "dimensionId": "version-and-start-release-agree",
-      "score": 9,
-      "pass": true,
-      "evidence": "Search empty, Status 0.11.x, history kept, softwareVersion 0.11.0; ADR-0018:5 still opens 'being built in rounds', playbook :102 left unwrapped."
-     },
-     {
-      "dimensionId": "readme-upgrade-order-comes-first",
-      "score": 10,
-      "pass": true,
-      "evidence": "Order, reason and who is affected before pip install; beyond a 9: ready grep command, explains why the upgrade PR check misses it, links the playbook way out."
-     },
-     {
-      "dimensionId": "playbook-way-out-works-on-a-real-server",
-      "score": 9,
-      "pass": true,
-      "evidence": "Pre-rebuild check, rebuild and deploy at fix-commit, prod via a published release, warns nothing is scheduled; pre-rebuild check's 'follow the README order first' cannot apply once merged."
-     },
-     {
-      "dimensionId": "claims-match-what-ships",
-      "score": 9,
-      "pass": true,
-      "evidence": "Stage/prod go on, alert only from Server runs, notes stay notes, sample-reason rule kept apart from the stop; grep misses a quoted reason: \"...\"."
-     },
-     {
-      "dimensionId": "scorecard-redated-same-stars",
-      "score": 9,
-      "pass": true,
-      "evidence": "Same 0.11 note and reason in both files, no star moved, other dates untouched."
-     }
-    ],
-    "overallPass": true
-   },
-   "candidReview": {
-    "verdict": "go",
-    "biggestWorry": "upgrade-a-server.md:24-27 tells a reader whose upgrade is already merged to follow the README order first; that cannot work then (new Dockerfile is on main), only the way out below does.",
-    "sizeChecks": []
-   }
-  },
-  {
-   "phaseId": "publish-adops-0-11-0",
-   "status": "not-started",
-   "attempts": 0
-  }
- ]
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-47-ship-0-11-release-roadmap.json",
+  "roadmapTask": "ship adops 0.11.0, which releases horizon 46 (Heavy Read Stop outside stage and prod, Heavy Read Alert before the read in stage and prod, accept-schema refusal), merged to main as 8b379f2 (PR #10).\n\n1. Reject the unedited placeholder reason in a `heavy:` approval. The refusal text (src/adops/domain/heavy_policy.py) prints `heavy: {reason: <why it may be read whole>, approved_at_size: ...}`, and HeavyApproval (src/adops/domain/heavy_read.py) accepts it unedited, so a person or the Assistant can clear the stop without a reason. The 0.10.0 Step note shows `reason: ...`, accepted too.\n2. Give the two Docker e2e CI jobs in .github/workflows/ci.yml more room: they took 16m46 and 16m48 of 20 minutes on PR #10.\n3. Release: bump the version to 0.11.0, change the \"next release after 0.10.0\" wording in README, site, ADR-0015, ADR-0018, GLOSSARY and the production playbook to 0.11.0, correct the outdated horizon 46 line in state.md, push, tag v0.11.0, publish to PyPI through release.yml.",
+  "createdAt": "2026-12-13T06:03:14Z",
+  "updatedAt": "2026-12-13T07:33:43Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "refuse-placeholder-heavy-approval-reason",
+      "status": "done",
+      "attempts": 1,
+      "baseRef": "8b379f201bc8c6853ca23ad9cbd968f219a87071",
+      "baseDirty": true,
+      "startedAt": "2026-12-13T06:03:14Z",
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,docs/roadmaps/agentic-dataops/horizons/horizon-47-ship-0-11-release-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-47-ship-0-11-release-roadmap.md | commit 119e310 (local, not pushed). Files: src/adops/domain/heavy_read.py, src/adops/domain/heavy_policy.py, tests/unit/domain/test_heavy_read.py, tests/unit/domain/test_heavy_policy.py, tests/unit/interface/test_validate_command.py, tests/unit/interface/test_run_command.py, docs/adr/0018-…, GLOSSARY.md. HeavyApproval refuses reason `<why it may be read whole>` / `...` (trimmed) with REASON_SAMPLE; printed lines built from SAMPLE_REASON_SHOWN/SHORT constants.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-13T06:24:22Z",
+      "gateRun": "ADOPS_TEST_POSTGRES_DSN=… uv run pytest tests/unit --cov (5392 passed, 100%); uv run ruff check; uv run python scripts/identifier_guard.py",
+      "gradeResult": {
+        "phaseId": "refuse-placeholder-heavy-approval-reason",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "exactly-the-two-samples-refused",
+            "score": 10,
+            "pass": true,
+            "evidence": "2 samples x 3 paddings, near-misses incl. angle-bracket prefix and …, two-problem unedited note, distinct text all tested"
+          },
+          {
+            "dimensionId": "one-definition-for-shown-and-refused",
+            "score": 9,
+            "pass": true,
+            "evidence": "one definition in heavy_read.py:21; printed text unchanged; approved_at_size ... still its own literal"
+          },
+          {
+            "dimensionId": "shown-line-needs-only-a-real-reason",
+            "score": 10,
+            "pass": true,
+            "evidence": "5 sizes x unapproved+stale; refusal asserts exact problem tuple at reason; reason-only edit approves"
+          },
+          {
+            "dimensionId": "refused-by-validate-and-every-run",
+            "score": 9,
+            "pass": true,
+            "evidence": "validate 3 cases exact line offline; run dev/stage/prod x 2 samples, Sync fake unused"
+          },
+          {
+            "dimensionId": "rule-docs-no-longer-contradict",
+            "score": 9,
+            "pass": true,
+            "evidence": "ADR:9/93/114 and GLOSSARY:365 updated; Glossary still opens with checks only its form"
+          }
+        ]
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "An existing heavy: line with reason ... stops every Pipeline on a stage/prod Server after upgrade; phase 2 README upgrade order + playbook way-out must not slip.",
+        "sizeChecks": []
+      }
+    },
+    {
+      "phaseId": "bump-version-and-0-11-wording",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-13T06:30:39Z",
+      "baseRef": "119e3101e2a91d454239cd0f77fbef89cfd37f62",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/{decisions,discoveries,state}.md and the horizon-47 roadmap files (untracked). Local commit 0233a78 on main, not pushed. Files: src/adops/__init__.py, README.md, site/index.html, site/llms-summary.md, ADR-0015, ADR-0018, GLOSSARY.md, docs/playbooks/run-production-on-one-vm.md, docs/playbooks/upgrade-a-server.md. Version 0.11.0; every 'next release after 0.10.0' now says 0.11.0; README gains 'Upgrading from 0.10.0: fix sample reasons first' and a sample-reason note in Approve a Heavy Read; upgrade-a-server.md gains a pre-rebuild check and 'If the upgrade is merged and the Server's version breaks the new rules' (rebuild at the fix commit, deploy it; prod: publish a release of it); prod playbook says the heavy: line needs a real reason; scorecard re-checked 2026-12-13 for 0.11 in both files. Local gates: ruff, identifier_guard, build_site (softwareVersion 0.11.0), unit 5392 passed at 100% with the Postgres DSN. Follow-up after grading, at the user's request: local commit 0bd8d23 fixes the candid worry (pre-rebuild check now points a merged upgrade to the way out), makes the sample-reason grep find quoted and block-YAML forms, says ADR-0018 was built in rounds, and wraps playbook line 102. Identifier Guard and site build green.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-13T06:53:12Z",
+      "gateRun": "uv run pytest tests/unit --cov (Postgres DSN; 5392 passed, 100%); uv run ruff check; uv run python scripts/identifier_guard.py; uv run python scripts/build_site.py; uv sync --reinstall-package adops && uv run adops --version",
+      "gradeResult": {
+        "phaseId": "bump-version-and-0-11-wording",
+        "dimensionScores": [
+          {
+            "dimensionId": "version-and-start-release-agree",
+            "score": 9,
+            "pass": true,
+            "evidence": "Search empty, Status 0.11.x, history kept, softwareVersion 0.11.0; ADR-0018:5 still opens 'being built in rounds', playbook :102 left unwrapped."
+          },
+          {
+            "dimensionId": "readme-upgrade-order-comes-first",
+            "score": 10,
+            "pass": true,
+            "evidence": "Order, reason and who is affected before pip install; beyond a 9: ready grep command, explains why the upgrade PR check misses it, links the playbook way out."
+          },
+          {
+            "dimensionId": "playbook-way-out-works-on-a-real-server",
+            "score": 9,
+            "pass": true,
+            "evidence": "Pre-rebuild check, rebuild and deploy at fix-commit, prod via a published release, warns nothing is scheduled; pre-rebuild check's 'follow the README order first' cannot apply once merged."
+          },
+          {
+            "dimensionId": "claims-match-what-ships",
+            "score": 9,
+            "pass": true,
+            "evidence": "Stage/prod go on, alert only from Server runs, notes stay notes, sample-reason rule kept apart from the stop; grep misses a quoted reason: \"...\"."
+          },
+          {
+            "dimensionId": "scorecard-redated-same-stars",
+            "score": 9,
+            "pass": true,
+            "evidence": "Same 0.11 note and reason in both files, no star moved, other dates untouched."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "upgrade-a-server.md:24-27 tells a reader whose upgrade is already merged to follow the README order first; that cannot work then (new Dockerfile is on main), only the way out below does.",
+        "sizeChecks": []
+      }
+    },
+    {
+      "phaseId": "publish-adops-0-11-0",
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "startedAt": "2026-12-13T07:01:37Z",
+      "baseRef": "0bd8d230fb1d9d21ae0de329595a3c8b2e5c493c",
+      "baseDirty": true,
+      "notes": "Already dirty at start: decisions.md, discoveries.md, state.md, horizon-47 roadmap files. Changed: .github/workflows/ci.yml (e2e timeout-minutes 20->30), docs/playbooks/promotion.md:653 (20->30 minutes), state.md:98 (h46 merged as 8b379f2, PR #10), committed with the h47 records as cb10061. Local gates on cb10061: unit 5392 passed 100% cov, ruff, identifier guard, build_site all exit 0. Pushed with user yes; ci.yml run 49080588071 all 7 jobs success on cb10061 (e2e DuckDB 15m43, e2e Postgres 16m59, unit 13m32, connectors <3m); pages.yml run 49080587994 success. User yes before tag; v0.11.0 -> cb10061; release.yml run 49082274391 success (Tag matches, Build, Publish). PyPI 0.11.0: wheel + sdist, not yanked, description has Status: 0.11.x and no 'next release after 0.10.0'. Clean py3.13.2 venv in scratchpad: adops --version 0.11.0, adops.__file__ in venv site-packages; validate exits 1 naming heavy.reason for '...' and '<why it may be read whole>', exits 0 'ok' for a real reason. Live site: softwareVersion 0.11.0 (1), home + llms.txt have Heavy Read Stop and the 0.11 re-check note, no old wording; upgrade-a-server.html has the sample-reason grep; glossary.html Heavy Read Stop says (from 0.11.0). Compensation known: yank + 0.11.1 from a green commit.",
+      "unplannedFiles": []
+    }
+  ]
 }

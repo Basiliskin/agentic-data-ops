@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-47-ship-0-11-release-roadmap.json",
   "roadmapTask": "ship adops 0.11.0, which releases horizon 46 (Heavy Read Stop outside stage and prod, Heavy Read Alert before the read in stage and prod, accept-schema refusal), merged to main as 8b379f2 (PR #10).\n\n1. Reject the unedited placeholder reason in a `heavy:` approval. The refusal text (src/adops/domain/heavy_policy.py) prints `heavy: {reason: <why it may be read whole>, approved_at_size: ...}`, and HeavyApproval (src/adops/domain/heavy_read.py) accepts it unedited, so a person or the Assistant can clear the stop without a reason. The 0.10.0 Step note shows `reason: ...`, accepted too.\n2. Give the two Docker e2e CI jobs in .github/workflows/ci.yml more room: they took 16m46 and 16m48 of 20 minutes on PR #10.\n3. Release: bump the version to 0.11.0, change the \"next release after 0.10.0\" wording in README, site, ADR-0015, ADR-0018, GLOSSARY and the production playbook to 0.11.0, correct the outdated horizon 46 line in state.md, push, tag v0.11.0, publish to PyPI through release.yml.",
   "createdAt": "2026-12-13T06:03:14Z",
-  "updatedAt": "2026-12-13T07:01:37Z",
+  "updatedAt": "2026-12-13T07:43:51Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -113,12 +113,92 @@
     },
     {
       "phaseId": "publish-adops-0-11-0",
-      "status": "in-progress",
+      "status": "done",
       "attempts": 1,
       "startedAt": "2026-12-13T07:01:37Z",
       "baseRef": "0bd8d230fb1d9d21ae0de329595a3c8b2e5c493c",
       "baseDirty": true,
-      "notes": "Already dirty at start: decisions.md, discoveries.md, state.md (memory), horizon-47 roadmap files (untracked)."
+      "notes": "Already dirty at start: decisions.md, discoveries.md, state.md, horizon-47 roadmap files. Changed: .github/workflows/ci.yml (e2e timeout-minutes 20->30), docs/playbooks/promotion.md:653 (20->30 minutes), state.md:98 (h46 merged as 8b379f2, PR #10), committed with the h47 records as cb10061. Local gates on cb10061: unit 5392 passed 100% cov, ruff, identifier guard, build_site all exit 0. Pushed with user yes; ci.yml run 49080588071 all 7 jobs success on cb10061 (e2e DuckDB 15m43, e2e Postgres 16m59, unit 13m32, connectors <3m); pages.yml run 49080587994 success. User yes before tag; v0.11.0 -> cb10061; release.yml run 49082274391 success (Tag matches, Build, Publish). PyPI 0.11.0: wheel + sdist, not yanked, description has Status: 0.11.x and no 'next release after 0.10.0'. Clean py3.13.2 venv in scratchpad: adops --version 0.11.0, adops.__file__ in venv site-packages; validate exits 1 naming heavy.reason for '...' and '<why it may be read whole>', exits 0 'ok' for a real reason. Live site: softwareVersion 0.11.0 (1), home + llms.txt have Heavy Read Stop and the 0.11 re-check note, no old wording; upgrade-a-server.html has the sample-reason grep; glossary.html Heavy Read Stop says (from 0.11.0). Compensation known: yank + 0.11.1 from a green commit.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-13T07:43:51Z",
+      "gateRun": [
+        {
+          "name": "unit",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "site-build",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ci.yml run 49080588071 (7 jobs)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "pages.yml run 49080587994",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "release.yml run 49082274391",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "publish-adops-0-11-0",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "only-the-e2e-limit-moved",
+            "score": 10,
+            "pass": true,
+            "evidence": "ci.yml diff v0.10.0..v0.11.0 is the one timeout line; 15s unchanged; selects unchanged; promotion.md 30 minutes; no tests/e2e or connectors diff; no .tmp in tag tree; no extra comment, no red-job fix."
+          },
+          {
+            "dimensionId": "tag-is-the-green-commit",
+            "score": 10,
+            "pass": true,
+            "evidence": "v0.11.0 = cb10061; ci run 49080588071 attempt 1, 7/7 success (e2e 15m43/16m59, connectors <2m10); pages 49080587994 success; release created 07:31:54 after CI 07:29:33; no rerun."
+          },
+          {
+            "dimensionId": "pypi-serves-both-files-from-the-tag",
+            "score": 10,
+            "pass": true,
+            "evidence": "release 49082274391 Tag matches/Build/Publish success on cb10061; wheel + sdist uploaded 07:32:03-04Z, not yanked; description has Status: 0.11.x, no old wording."
+          },
+          {
+            "dimensionId": "clean-install-enforces-the-reason-rule",
+            "score": 10,
+            "pass": true,
+            "evidence": "Grader's own fresh py3.13.2 venv: version 0.11.0, __file__ in venv site-packages; '...' and '<why it may be read whole>' exit 1 naming heavy.reason; real reason exit 0 ok; full output for all three."
+          },
+          {
+            "dimensionId": "live-pages-name-0-11-0",
+            "score": 10,
+            "pass": true,
+            "evidence": "Cache-busted after deploy: softwareVersion 0.11.0 once; home + llms.txt Heavy Read Stop and 0.11 re-check note, no old wording; upgrade-a-server.html has sample-reason grep; glossary says (from 0.11.0)."
+          }
+        ]
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The state.md record of the tag commit and run ids was not yet committed or pushed at grading time.",
+        "sizeChecks": []
+      }
     }
   ]
 }

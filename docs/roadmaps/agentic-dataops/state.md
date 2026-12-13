@@ -97,3 +97,4 @@
 - 2026-12-12 | horizon 46 | planned | 6 phases (stop rule, stop in runs, accept-schema refusal, connector proof, alert before the read, docs) | gate passed, 1 major fixed by a split
 - 2026-12-12 | horizon 46 | completed | 6 phases, no amendments or overrides; merged to main as 8b379f2 (PR #10), CI green
 - 2026-12-12 | horizon 47 | planned | 3 phases (refuse placeholder heavy: reasons, bump + wording 0.11.0, e2e limit + CI-gated tag + PyPI publish) | gate passed, 0 healed
+- 2026-12-13 | horizon 47 | completed | 3 phases, no amendments or overrides; adops 0.11.0 on PyPI, tag v0.11.0 on cb10061; ci 49080588071, pages 49080587994, release 49082274391 green
