@@ -7,6 +7,7 @@ from adops.domain.branch_environment import (
     SchemaLayout,
     StepReads,
     branch_environment_name,
+    canonical_source_json,
     canonical_step_json,
     drop_prefix,
     first_changed_step,
@@ -15,6 +16,7 @@ from adops.domain.branch_environment import (
     step_fingerprint,
     uses_raw_schema_var,
 )
+from adops.domain.environment import CommunitySourceConnection
 from adops.domain.errors import PipelineValidationError
 from adops.domain.names import IDENTIFIER
 from adops.domain.pii import used_rules
@@ -504,3 +506,73 @@ def test_a_transform_step_uses_no_rules():
     ).steps
 
     assert used_rules(transform, BUILTIN_RULES) == {}
+
+
+@pytest.mark.parametrize("no_source", [None, ""])
+def test_a_step_without_a_community_source_keeps_its_earlier_fingerprint(no_source):
+    assert step_fingerprint(ORDERS_SYNC_JSON, {}, None, no_source) == ORDERS_SYNC_FINGERPRINT
+    assert step_fingerprint(STEP_JSON, FILES, source_json=no_source) == TRANSFORM_FINGERPRINT
+    assert step_fingerprint(STEP_JSON, FILES) == step_fingerprint(
+        STEP_JSON, FILES, source_json=None
+    )
+
+
+def test_a_community_source_part_changes_the_fingerprint():
+    assert step_fingerprint(STEP_JSON, FILES, source_json="{}") != TRANSFORM_FINGERPRINT
+    assert step_fingerprint(ORDERS_SYNC_JSON, {}, source_json="{}") != ORDERS_SYNC_FINGERPRINT
+
+
+def test_the_source_part_comes_after_the_rules_so_rule_digests_stay_apart():
+    rules = {"email": BUILTIN_RULES["email"]}
+    with_rules = step_fingerprint(ORDERS_SYNC_JSON, {}, rules)
+
+    assert step_fingerprint(ORDERS_SYNC_JSON, {}, rules, None) == with_rules
+    assert step_fingerprint(ORDERS_SYNC_JSON, {}, rules, "{}") != with_rules
+
+
+def faker(**settings: object) -> CommunitySourceConnection:
+    return CommunitySourceConnection.model_validate(
+        {
+            "type": "airbyte",
+            "connector": "source-faker",
+            "version": "7.2.4",
+            "config": {"count": 100, "seed": 1, "api_token_env": "FAKER_TOKEN"},
+            **settings,
+        }
+    )
+
+
+def test_canonical_source_json_is_sorted_compact_and_keeps_reference_names():
+    assert canonical_source_json(faker()) == (
+        '{"config":{"api_token_env":"FAKER_TOKEN","count":100,"seed":1},'
+        '"connector":"source-faker","type":"airbyte","version":"7.2.4"}'
+    )
+
+
+def test_a_manifest_source_json_names_the_manifest_and_not_a_connector():
+    manifest = CommunitySourceConnection.model_validate(
+        {"type": "airbyte", "manifest": "connectors/api.yaml", "version": "6.48.0"}
+    )
+
+    assert canonical_source_json(manifest) == (
+        '{"config":{},"manifest":"connectors/api.yaml","type":"airbyte","version":"6.48.0"}'
+    )
+
+
+def test_equal_settings_written_in_another_key_order_give_the_same_source_json():
+    reordered = faker(config={"seed": 1, "api_token_env": "FAKER_TOKEN", "count": 100})
+
+    assert canonical_source_json(reordered) == canonical_source_json(faker())
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"version": "7.2.5"},
+        {"connector": "source-faker-2"},
+        {"config": {"count": 200, "seed": 1, "api_token_env": "FAKER_TOKEN"}},
+        {"config": {"count": 100, "seed": 1, "api_token_env": "OTHER_TOKEN"}},
+    ],
+)
+def test_any_community_setting_change_changes_the_source_json(change):
+    assert canonical_source_json(faker(**change)) != canonical_source_json(faker())

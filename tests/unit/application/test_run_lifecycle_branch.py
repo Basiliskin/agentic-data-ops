@@ -634,3 +634,63 @@ def test_a_branch_run_hands_the_slot_its_opened_warehouses_step_aside(locks):
         ("slot", "exit"),
     ]
     assert slot.count("enter") == 1
+
+
+def faker_source(version: str) -> str:
+    return f"""      faker:
+        type: airbyte
+        connector: source-faker
+        version: {version}
+        config:
+          count: 100
+"""
+
+
+def community_settings(stage_version: str, dev_version: str) -> str:
+    with_stage = BRANCH_SETTINGS.replace(
+        "        password_env: SHOP_DB_PASSWORD\n    targets:",
+        "        password_env: SHOP_DB_PASSWORD\n" + faker_source(stage_version) + "    targets:",
+    )
+    return with_stage.replace(
+        "        password_env: CRM_DB_PASSWORD\n",
+        "        password_env: CRM_DB_PASSWORD\n" + faker_source(dev_version),
+    )
+
+
+COMMUNITY_PIPELINE = BRANCH_PIPELINE.split("  - {name: build")[0] + (
+    "  - name: fake_users\n"
+    "    source: faker\n"
+    "    tables:\n"
+    "      - {name: users, mode: full_refresh, primary_key: id}\n"
+)
+
+
+def community_branch_run(locks: FakeLocks, saved_stage_version: str) -> FakeEnvironmentWarehouse:
+    saved_settings = load_project_settings(community_settings(saved_stage_version, "9.9.9"))
+    steps = load_pipeline(COMMUNITY_PIPELINE).steps
+    saved = current_fingerprints(
+        steps,
+        FakeProjectFiles({"dbt": DBT_FILES}),
+        BUILTIN_RULES,
+        saved_settings.environments["stage"].sources,
+    )
+    warehouse = branch_warehouse(locks, FakeFingerprintStore({"shop": dict(saved)}))
+    source = FakeProjectSource(
+        settings=community_settings("7.2.4", "7.2.5"),
+        pipelines={"shop": COMMUNITY_PIPELINE},
+        variables=dict(BRANCH_ENV),
+    )
+    run_once(run_context(warehouse, source=source), "shop", "dev", "feat")
+    return warehouse
+
+
+def test_a_branch_compares_with_stages_community_source_not_its_own(locks):
+    warehouse = community_branch_run(locks, saved_stage_version="7.2.4")
+
+    assert warehouse.first_changed == [None, None]
+
+
+def test_a_stage_community_version_bump_rebuilds_the_branch_from_its_sync_step(locks):
+    warehouse = community_branch_run(locks, saved_stage_version="7.2.3")
+
+    assert warehouse.first_changed == [1, 1]

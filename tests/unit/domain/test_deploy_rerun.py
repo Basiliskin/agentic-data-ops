@@ -372,3 +372,54 @@ def test_pii_rules_stay_out_of_the_settings_marker():
 @pytest.mark.parametrize("env", ["dev", "stage", "prod"])
 def test_a_heavy_limit_never_changes_the_marker(heavy_limit, env):
     assert marker(ENVIRONMENTS + heavy_limit, env) == marker(ENVIRONMENTS, env)
+
+
+FAKER = (
+    "      faker: {type: airbyte, connector: source-faker, version: 7.2.4,"
+    " config: {count: 100, api_key_env: FAKER_KEY}}\n"
+)
+API = "      api: {type: airbyte, manifest: connectors/api.yaml, version: 7.51.0}\n"
+SHOP_SOURCE = (
+    "      shop: {type: postgres, host: h, port: 5432, database: d, user: u,"
+    " password_env: SHOP_PW}\n"
+)
+STAGE_SOURCES = "    sources:\n" + SHOP_SOURCE + "    targets:"
+
+
+def with_community(*entries: str) -> str:
+    return edited(STAGE_SOURCES, "    sources:\n" + SHOP_SOURCE + "".join(entries) + "    targets:")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("version: 7.2.4", "version: 7.2.5"),
+        ("connector: source-faker", "connector: source-faker-two"),
+        ("count: 100", "count: 200"),
+        ("api_key_env: FAKER_KEY", "api_key_env: OTHER_KEY"),
+        ("manifest: connectors/api.yaml", "manifest: connectors/api2.yaml"),
+    ],
+    ids=["version", "connector", "config", "secret-reference", "manifest"],
+)
+def test_a_community_source_edit_leaves_the_marker_unchanged(old, new):
+    before = with_community(FAKER, API)
+
+    assert marker(edited(old, new, before), "stage") == marker(before, "stage")
+
+
+def test_adding_or_removing_a_community_source_leaves_the_marker_unchanged():
+    sql_only = marker(ENVIRONMENTS, "stage")
+
+    assert marker(with_community(FAKER), "stage") == sql_only
+    assert marker(with_community(FAKER, API), "stage") == sql_only
+
+
+def test_a_sql_source_edit_beside_a_community_source_still_changes_the_marker():
+    before = with_community(FAKER)
+    sql_edited = edited(
+        "host: h, port: 5432, database: d,",
+        "host: h2, port: 5432, database: d,",
+        before,
+    )
+
+    assert marker(sql_edited, "stage") != marker(before, "stage")

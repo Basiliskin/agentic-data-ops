@@ -1,6 +1,8 @@
+import dataclasses
+
 import pytest
 
-from adops.application.ports import ResolvedConnection, ResolvedMongo
+from adops.application.ports import ResolvedCommunitySource, ResolvedConnection, ResolvedMongo
 from adops.application.secrets import (
     MissingSecretError,
     own_environment_env,
@@ -12,6 +14,7 @@ from adops.application.secrets import (
     secret_references,
 )
 from adops.domain.environment import (
+    CommunitySourceConnection,
     DuckDbConnection,
     MongoDbConnection,
     MsSqlConnection,
@@ -357,3 +360,120 @@ def test_own_environment_returns_a_new_dict_and_leaves_its_input_unchanged():
 
     assert env == ALL_ENV
     assert filtered is not env
+
+
+def community(config: dict, **pin: str) -> CommunitySourceConnection:
+    form = pin or {"connector": "source-faker"}
+    return CommunitySourceConnection.model_validate(
+        {"type": "airbyte", "version": "7.2.4", **form, "config": config}
+    )
+
+
+NESTED_CONFIG = {
+    "count": 100,
+    "credentials": {"api_token_env": "A_TOKEN"},
+    "streams": [{"name": "users", "auth": {"key_env": "B_KEY"}}, "plain"],
+}
+NESTED_ENV = {"A_TOKEN": "tok-AAAA", "B_KEY": "key-BBBB"}
+
+
+def test_every_community_config_reference_is_a_secret_reference():
+    found = secret_references(postgres("WH_PASSWORD"), [community(NESTED_CONFIG)])
+
+    assert found == refs("WH_PASSWORD", "A_TOKEN", "B_KEY")
+
+
+def test_resolve_source_replaces_each_env_key_with_its_value_at_every_depth():
+    connection = community(NESTED_CONFIG)
+    secrets = resolve_secret_references(NESTED_ENV, connection.secret_references)
+
+    resolved = resolve_source(connection, secrets)
+
+    assert resolved == ResolvedCommunitySource(
+        connector="source-faker",
+        manifest=None,
+        version="7.2.4",
+        config={
+            "count": 100,
+            "credentials": {"api_token": "tok-AAAA"},
+            "streams": [{"name": "users", "auth": {"key": "key-BBBB"}}, "plain"],
+        },
+        secrets=("tok-AAAA", "key-BBBB"),
+    )
+    assert resolved.kind == "airbyte"
+    assert resolved.label == "source-faker"
+    assert "_env" not in repr(resolved.config)
+
+
+def test_a_manifest_community_source_is_labelled_by_its_manifest_path():
+    resolved = resolve_source(community({}, manifest="connectors/shop.yaml"), {})
+
+    assert (resolved.connector, resolved.manifest) == (None, "connectors/shop.yaml")
+    assert resolved.label == "connectors/shop.yaml"
+    assert resolved.secret_values() == ()
+
+
+def test_a_missing_community_config_secret_is_named_and_the_set_one_is_not_shown():
+    connection = community(NESTED_CONFIG)
+
+    with pytest.raises(MissingSecretError) as raised:
+        resolve_secret_references({"A_TOKEN": "tok-AAAA"}, connection.secret_references)
+
+    assert raised.value.names == ("B_KEY",)
+    assert "tok-AAAA" not in str(raised.value)
+
+
+def test_a_resolved_community_source_never_prints_its_config_or_secrets():
+    connection = community(NESTED_CONFIG)
+    resolved = resolve_source(
+        connection, resolve_secret_references(NESTED_ENV, connection.secret_references)
+    )
+
+    for text in (repr(resolved), str(resolved)):
+        assert "tok-AAAA" not in text
+        assert "key-BBBB" not in text
+        assert "***" in text
+    hidden = {field.name for field in dataclasses.fields(resolved) if not field.repr}
+    assert hidden == {"config", "secrets"}
+
+
+def test_community_secret_values_are_longest_first_without_empty_or_repeated_values():
+    resolved = ResolvedCommunitySource(
+        connector="source-faker",
+        manifest=None,
+        version="7.2.4",
+        config={},
+        secrets=("ab", "", "abcd", "ab"),
+    )
+
+    assert resolved.secret_values() == ("abcd", "ab")
+
+
+def test_own_environment_drops_another_environments_community_config_secret():
+    def with_community(env_names: dict) -> dict:
+        shape = environment("WH_PASSWORD", "SRC_PASSWORD")
+        shape["sources"]["faker"] = {
+            "type": "airbyte",
+            "connector": "source-faker",
+            "version": "7.2.4",
+            "config": env_names,
+        }
+        return shape
+
+    settings = ProjectSettings.model_validate(
+        {
+            "environments": {
+                "dev": with_community({"shared": {"token_env": "SHARED_TOKEN"}}),
+                "prod": with_community(
+                    {"shared": {"token_env": "SHARED_TOKEN"}, "seeds": [{"key_env": "PROD_KEY"}]}
+                ),
+            }
+        }
+    )
+    env = {"SHARED_TOKEN": "shared", "PROD_KEY": "prod-only", "WH_PASSWORD": "x"}
+
+    assert own_environment_env(settings, "dev", env) == {
+        "SHARED_TOKEN": "shared",
+        "WH_PASSWORD": "x",
+    }
+    assert own_environment_env(settings, "prod", env) == env

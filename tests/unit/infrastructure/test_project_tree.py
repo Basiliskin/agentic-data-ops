@@ -1,7 +1,11 @@
 from pathlib import Path
 
 from adops.application.ports import ProjectFiles
+from adops.application.run_pipeline import current_fingerprints
 from adops.domain.branch_environment import canonical_step_json, step_fingerprint
+from adops.domain.environment import CommunitySourceConnection
+from adops.domain.loader import load_pipeline
+from adops.domain.redaction import BUILTIN_RULES
 from adops.domain.transform import TransformStep
 from adops.infrastructure.project_tree import ProjectTree, read_project_tree
 
@@ -70,3 +74,50 @@ def test_a_dbt_run_does_not_change_a_transform_fingerprint(tmp_path):
 
 def test_project_tree_implements_the_project_files_port(tmp_path):
     assert isinstance(ProjectTree(tmp_path), ProjectFiles)
+
+
+def test_a_file_path_reads_only_that_file_keyed_by_its_name(tmp_path):
+    write(tmp_path, "connectors/api.yaml", b"version: 1")
+    write(tmp_path, "connectors/notes.md")
+
+    assert read_project_tree(tmp_path, "connectors/api.yaml") == {"api.yaml": b"version: 1"}
+
+
+FAKER_STEPS = load_pipeline(
+    "name: shop\nsteps:\n  - name: people\n    source: faker\n    tables:\n"
+    "      - {name: users, mode: full_refresh, primary_key: id}\n"
+).steps
+
+
+def manifest_fingerprint(root: Path, manifest: str) -> str:
+    source = CommunitySourceConnection.model_validate(
+        {"type": "airbyte", "manifest": manifest, "version": "6.48.0"}
+    )
+    [(_, fingerprint)] = current_fingerprints(
+        FAKER_STEPS, ProjectTree(root), BUILTIN_RULES, {"faker": source}
+    )
+    return fingerprint
+
+
+def test_a_file_beside_the_manifest_does_not_change_the_fingerprint(tmp_path):
+    write(tmp_path, "connectors/api.yaml", b"version: 1")
+    write(tmp_path, "connectors/notes.md", b"first")
+    before = manifest_fingerprint(tmp_path, "connectors/api.yaml")
+
+    write(tmp_path, "connectors/notes.md", b"second")
+    unchanged = manifest_fingerprint(tmp_path, "connectors/api.yaml")
+    write(tmp_path, "connectors/api.yaml", b"version: 2")
+
+    assert unchanged == before
+    assert manifest_fingerprint(tmp_path, "connectors/api.yaml") != before
+
+
+def test_a_root_level_manifest_leaves_the_other_project_files_out(tmp_path):
+    write(tmp_path, "api.yaml", b"version: 1")
+    write(tmp_path, "adops.yaml", b"environments: {}")
+    before = manifest_fingerprint(tmp_path, "api.yaml")
+
+    write(tmp_path, "warehouse.duckdb", b"a large Warehouse file")
+    write(tmp_path, "adops.yaml", b"environments: {dev: {}}")
+
+    assert manifest_fingerprint(tmp_path, "api.yaml") == before

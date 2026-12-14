@@ -47,23 +47,31 @@ A kind of Source covered by the tool's full end-to-end test suite in CI.
 _Avoid_: supported, official, certified
 
 **Connector Test Suite**:
-One shared set of tests (`tests/connectors`) that every Source type other than Postgres runs against a real database: Full Refresh, Incremental Sync, built-in Checks, Breaking Changes, an unreachable Source and test-connection. A test is written once and runs for each Source type.
+One shared set of tests (`tests/connectors`) that every Source type other than Postgres runs against a real database (Community Sources against real pinned connectors instead): Full Refresh, Incremental Sync, built-in Checks, Breaking Changes, an unreachable Source and test-connection. A test is written once and runs for each Source type.
 _Avoid_: integration tests, driver tests
 
 **Connector Job**:
-A CI job that runs the Connector Test Suite for one Source type against a real database service. It does not run Docker, Dagster or dbt, and it is separate from the Docker e2e jobs.
+A CI job that runs the Connector Test Suite for one Source type against a real database service, or for Community Sources against real connectors installed from PyPI. It does not run Docker, Dagster or dbt, and it is separate from the Docker e2e jobs.
 _Avoid_: e2e job, matrix entry
 
 **Community Source**:
-A kind of Source that can be used through PyAirbyte but is not covered by the tool's tests.
-_Avoid_: unsupported, experimental, beta
+A Source read by an Airbyte connector that runs without Docker (a registry connector such as `source-faker`, or a YAML manifest in the Project), installed by adops at a Connector Version Pin and run as a separate program. Full Refresh only; `pii:` and `heavy:` are refused on its tables.
+_Avoid_: unsupported, experimental, beta, PyAirbyte source
+
+**Connector Version Pin**:
+The exact `version` a Community Source must name: the connector's version, or the `airbyte-cdk` version for a YAML manifest. Each pin gets its own Connector Install under `.adops/connectors/`, built on the first run that needs it.
+_Avoid_: connector version range, latest
+
+**Connector Install**:
+The private Python environment one Connector Version Pin is installed into, at `.adops/connectors/<package>-<version>-py<major>.<minor>/`. It is deleted only when another version of the same package is installed, no run is using it, and it has not been used for 30 days.
+_Avoid_: connector cache, venv
 
 **Warehouse**:
 The analytical database where synced and transformed data lives.
 _Avoid_: destination (ambiguous with Reverse Sync targets), DWH, cache
 
 **Sync**:
-Copying selected tables/streams from a Source into the Warehouse (through dlt for Verified Sources, PyAirbyte for Community Sources). A document database's collection counts as a table; its nested fields become columns and its lists become child tables.
+Copying selected tables/streams from a Source into the Warehouse (through dlt for every Source; a Community Source's rows come from its pinned Airbyte connector, run as a separate program). A document database's collection counts as a table; its nested fields become columns and its lists become child tables.
 _Avoid_: ingestion run, extract, load, import
 
 **Incremental Sync**:

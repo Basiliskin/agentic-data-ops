@@ -196,6 +196,8 @@ class HeavyFacts:
     cursor_indexed: bool | None = None
     saved_cursor: bool = False
     cursor_match_rows: int | None = None
+    # Set for a Source whose size is never measured, such as a Community Source.
+    not_judged: bool = False
 
 
 class HeavyOutcome(StrEnum):
@@ -205,6 +207,7 @@ class HeavyOutcome(StrEnum):
     STALE = "stale"
     SIZE_UNKNOWN = "size_unknown"
     UNPLANNED_BIG_INCREMENTAL = "unplanned_big_incremental"
+    NOT_JUDGED = "not_judged"
 
 
 @dataclass(frozen=True)
@@ -223,7 +226,9 @@ def judge_heavy_read(
     limit: HeavyLimit | None = None,
 ) -> HeavyVerdict:
     limit = limit or HeavyLimit()
-    if kind is ReadKind.INCREMENTAL_CURSOR and facts.saved_cursor:
+    if facts.not_judged:
+        outcome = HeavyOutcome.NOT_JUDGED
+    elif kind is ReadKind.INCREMENTAL_CURSOR and facts.saved_cursor:
         outcome = _judge_cursor_run(facts.cursor_match_rows, limit)
     elif kind is ReadKind.BACKFILL and _window_within(facts.cursor_match_rows, limit):
         outcome = HeavyOutcome.LIGHT
@@ -269,7 +274,7 @@ def cursor_index_warning(facts: HeavyFacts, kind: ReadKind) -> bool:
 
 
 def needs_heavy_slot(verdict: HeavyVerdict) -> bool:
-    if verdict.outcome is HeavyOutcome.LIGHT:
+    if verdict.outcome in (HeavyOutcome.LIGHT, HeavyOutcome.NOT_JUDGED):
         return False
     if verdict.outcome is HeavyOutcome.SIZE_UNKNOWN:
         return not _is_cursor_run(verdict)

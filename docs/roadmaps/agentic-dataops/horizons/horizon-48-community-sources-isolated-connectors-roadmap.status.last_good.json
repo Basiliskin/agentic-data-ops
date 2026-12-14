@@ -1,0 +1,546 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-48-community-sources-isolated-connectors-roadmap.json",
+  "roadmapTask": "Docker-free Community Sources (MAP #48): Sync Full Refresh tables from a version-pinned, Docker-free Airbyte Community Source (Python or YAML-manifest connector) run directly by adops in an isolated Connector Install, behind the same Sync port, with the same Checks, Breaking Change rules, test-connection reply and secret sanitizing; validate refuses pii:, heavy:, Incremental and missing/non-exact versions; proven with real source-faker and a local YAML manifest in its own CI job.",
+  "createdAt": "2026-12-13T14:45:56Z",
+  "updatedAt": "2026-12-14T08:58:29Z",
+  "roadmapRevision": 2,
+  "phases": [
+    {
+      "phaseId": "community-source-domain-rules",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-13T14:45:56Z",
+      "baseRef": "7d5694fed140c6d8cfe5f80b1310f823081d9616",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/{MAP,blockers,decisions,discoveries,state}.md and the horizon-48 roadmap .json/.md (planning output). Changed: src/adops/domain/{environment,pipeline,heavy_read,heavy_policy,checks,pii,secret_reference}.py; tests/unit/domain/test_{environment,loader,pipeline,heavy_read,heavy_policy,pii_unmarked}.py. Adds CommunitySourceConnection (type airbyte; connector|manifest; exact X.Y.Z version; config with _env Secret References at any depth, literal secret-looking keys refused), plural secret_references on every Source model, airbyte in SOURCE_TYPES/union, Community refusals in source_type_problems, HeavyOutcome.NOT_JUDGED (no slot/staging/batch/note/action), SourceFacts.pii_supported skipping the likely-PII note.",
+      "unplannedFiles": [
+        "src/adops/domain/secret_reference.py"
+      ],
+      "completedAt": "2026-12-13T15:09:43Z",
+      "gateRun": "uv-sync-locked: pass; ruff: pass; identifier-guard: pass; unit+coverage (incl. purity): pass",
+      "gradeResult": {
+        "phaseId": "community-source-domain-rules",
+        "dimensionScores": [
+          {
+            "dimensionId": "pinned-community-source-shape",
+            "score": 9,
+            "pass": true,
+            "evidence": "All criteria met incl. float 7.2, anchored fullmatch, loader location without airbyte tag; float case proven only in test_environment."
+          },
+          {
+            "dimensionId": "config-secret-references-at-depth",
+            "score": 9,
+            "pass": true,
+            "evidence": "Nested/list _env refs in documented file order; lowercase refused; literal secrets refused without echo; _env suffix keys accepted; SQL/Mongo plural tested."
+          },
+          {
+            "dimensionId": "community-table-refusals",
+            "score": 9,
+            "pass": true,
+            "evidence": "One problem per refused setting at (tables,1,setting); document setting reported once; clean full_refresh table gives []; loader cross-check refuses heavy:."
+          },
+          {
+            "dimensionId": "not-judged-heavy-and-pii-silence",
+            "score": 9,
+            "pass": true,
+            "evidence": "NOT_JUDGED first in judge_heavy_read; no slot/staging/batch/note; heavy_action None in every EnvironmentKind; pii_supported False gives []."
+          },
+          {
+            "dimensionId": "domain-stays-engine-free",
+            "score": 9,
+            "pass": true,
+            "evidence": "No install/folder/protocol terms added to domain; manifest checked by string ops only; purity tests pass."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "CommunitySourceConnection has no singular secret_reference; application/secrets.py:72 and connection_check.py:108 still call it, so an airbyte Source would hit AttributeError until phase resolve-and-mask-community-secrets lands. Do not ship this phase alone.",
+        "answers": {
+          "rightProblem": "Adds only the settings model and pure refusals later phases read; closes heavy-read and likely-PII gaps.",
+          "simplest": "One model, a few helpers, one table-problems function; wording reused via NOT_AN_ENV_VAR_NAME.",
+          "reliable": "Pure validators collect every problem at once; odd input falls through to pydantic type errors, tested.",
+          "fitsRepo": "Follows MongoDbConnection, SOURCE_TYPES tag stripping and the source_type_problems hook."
+        },
+        "sizeChecks": []
+      }
+    },
+    {
+      "phaseId": "resolve-and-mask-community-secrets",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-13T15:12:01Z",
+      "baseRef": "7d5694fed140c6d8cfe5f80b1310f823081d9616",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/{MAP,blockers,decisions,discoveries,state}.md, horizon-48 roadmap files, and phase 1 (community-source-domain-rules) uncommitted changes: src/adops/domain/{checks,environment,heavy_policy,heavy_read,pii,pipeline,secret_reference}.py, tests/unit/domain/test_{environment,heavy_policy,heavy_read,loader,pii_unmarked,pipeline}.py. Phase-1 snapshot before this phase: git stash create 45a87ff (diff against it for this phase only). Changed: src/adops/application/{ports,secrets,connection_check,run_pipeline}.py, src/adops/domain/environment.py; tests/unit/application/test_{secrets,connection_check,run_pipeline}.py, tests/unit/domain/test_environment.py. Adds ResolvedCommunitySource (config+secrets repr=False, masked repr, secret_values non-empty longest first, label) and ConnectorNotInstalledError(label, version) to ports; secret_references() flattens plural secret_references; resolve_source builds ResolvedCommunitySource replacing <key>_env at every depth (dicts and lists); _check_source resolves all references and maps ConnectorNotInstalledError to the setup message (ok=False); _redact masks Community secret_values before URL masking; singular secret_reference removed from domain models. Implementer gates: ruff check clean; unit suite 5507 passed, 100% coverage.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-13T15:34:09Z",
+      "gateRun": "g1 unit+coverage (5507 passed, 100%): pass; g3 ruff: pass; g11 no pragma/run_config: pass; singular secret_reference grep empty: pass",
+      "gradeResult": {
+        "phaseId": "resolve-and-mask-community-secrets",
+        "dimensionScores": [
+          {
+            "dimensionId": "every-config-secret-resolved",
+            "score": 9,
+            "pass": true,
+            "evidence": "Flattened plural refs; <key>_env replaced through dicts and lists; missing-secret, own_environment_env and plural-grep tests."
+          },
+          {
+            "dimensionId": "secrets-never-printed",
+            "score": 10,
+            "pass": true,
+            "evidence": "Secret inside a URL masked with exact text (proves order); longest-first dedupe test; empty value through a real Step error; repr/str and repr=False fields asserted."
+          },
+          {
+            "dimensionId": "not-installed-is-setup-message",
+            "score": 9,
+            "pass": true,
+            "evidence": "Exact setup message, ok=False, rest still checked; False gives unreachable; RuntimeError propagates."
+          },
+          {
+            "dimensionId": "application-holds-resolution-only",
+            "score": 9,
+            "pass": true,
+            "evidence": "ResolvedSource union widened; purity tests green; _document_tables None and SQL snapshot save; non-Mongo records path; accept_schema unchanged, though not tested directly for Community."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "ResolvedCommunitySource keeps secrets twice (inside config and a separate secrets tuple for masking); resolve_source builds both from one mapping, but another constructor that fills only config would leave secrets unmasked.",
+        "answers": {
+          "rightProblem": "Closes the one-reference-per-connection assumption at every listed caller and adds the typed not-installed error.",
+          "simplest": "One dataclass, one exception, three small recursive helpers, one widened isinstance.",
+          "reliable": "Missing secret refused before probing; other probe errors propagate; empty values skipped; nothing accumulates.",
+          "fitsRepo": "Mirrors ResolvedMongo (ports.py:54-77) and the resolve_source dispatch."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "evidence": [
+          "git diff 45a87ff -- src",
+          "accept_schema.py:147-151 unchanged",
+          "unit gate 5507 passed 100%"
+        ]
+      }
+    },
+    {
+      "phaseId": "community-source-in-step-fingerprint",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-14T05:22:39Z",
+      "baseRef": "7d5694fed140c6d8cfe5f80b1310f823081d9616",
+      "baseDirty": true,
+      "notes": "Already dirty at start: memory docs, horizon-48 roadmap files, and phases 1-2 uncommitted changes. Snapshot before this phase: git stash create 60c8fa3 (diff against it for this phase only). Changed: src/adops/domain/branch_environment.py, src/adops/application/{run_pipeline,run_lifecycle,ports}.py, src/adops/infrastructure/project_tree.py; tests/unit/domain/test_branch_environment.py, tests/unit/application/test_{run_pipeline,run_lifecycle_deploy,run_lifecycle_branch}.py, tests/unit/infrastructure/test_project_tree.py. Adds canonical_source_json and an optional source_json part to step_fingerprint (added after used_rules, only when non-empty); current_fingerprints takes sources (default empty) and folds a Community Source settings + its manifest bytes keyed by the full manifest path; plan_branch_run takes stage_sources (stage Environment), _saving_fingerprints gets the running Environment sources, plan_deploy_run passes settings.environments[environment].sources. Amendment 1: read_tree of a file path returns only that file (no folder or whole-Project read for a root-level manifest). Implementer gates: ruff clean; unit 5536 passed, 100% coverage. Grading payload: ledger notes + 10 files, ~550 diff lines. Graded 10/8/9/9.",
+      "amendments": [
+        {
+          "phaseId": "community-source-in-step-fingerprint",
+          "at": "2026-12-14T05:23:28Z",
+          "reason": "ProjectTree.read_tree(<folder>) of a root-level manifest is read_tree(\"\"), which reads the whole Project (including the DuckDB Warehouse file) on every plan; there is no port method that reads one file. Same goal: read_tree also accepts a file path and returns just that file keyed by its name, so the application reads exactly the manifest, never its folder. Still no new port method.",
+          "changes": [
+            {
+              "field": "filesAffected",
+              "before": "(roadmap list)",
+              "after": "roadmap list + src/adops/infrastructure/project_tree.py, src/adops/application/ports.py (ProjectFiles.read_tree docstring only), tests/unit/infrastructure/test_project_tree.py"
+            },
+            {
+              "field": "changes",
+              "before": "For a manifest Source, add its file bytes to files, read through the existing ProjectFiles.read_tree(<manifest folder>) and keyed by the manifest path.",
+              "after": "For a manifest Source, add its file bytes to files, read through the existing ProjectFiles.read_tree(<manifest path>) — read_tree of a file path returns only that file, keyed by its file name — and keyed by the full manifest path. A missing manifest raises ProjectReadError naming the path."
+            }
+          ]
+        }
+      ],
+      "unplannedFiles": [],
+      "completedAt": "2026-12-14T05:46:16Z",
+      "gateRun": "uv sync --locked: pass; ruff: pass; identifier guard: pass; unit+coverage incl. purity (5536 passed, 100%): pass",
+      "gradeResult": {
+        "phaseId": "community-source-in-step-fingerprint",
+        "dimensionScores": [
+          {
+            "dimensionId": "existing-digests-unchanged",
+            "score": 10,
+            "pass": true,
+            "evidence": "Pinned ORDERS_SYNC/TRANSFORM digests for None and ''; default == None; '{}' differs; Postgres+Mongo equal with and without sources; both failureExamples tested (empty string as not-given, rules digest unchanged)."
+          },
+          {
+            "dimensionId": "community-change-makes-changed-step",
+            "score": 8,
+            "pass": true,
+            "evidence": "Version, count, api_token_env and manifest byte changes tested; rotated secret value keeps saved fingerprint; Branch uses stage sources. Held at 8: deploy test pins the marker; a real adops.yaml bump also changes settings_marker, so the deploy is FULL."
+          },
+          {
+            "dimensionId": "manifest-bytes-scoped",
+            "score": 9,
+            "pass": true,
+            "evidence": "Against amended contract: read_tree(<manifest path>) keyed by full path; sibling and root-level real-file tests; exactly one key; missing manifest is ProjectReadError. Gap: a folder named x.yaml would be walked."
+          },
+          {
+            "dimensionId": "fingerprint-parts-in-their-layers",
+            "score": 9,
+            "pass": true,
+            "evidence": "canonical_source_json in domain, json only; ProjectFiles still read_tree only (docstring widened); no pathlib/os; purity tests green; sources are parsed models with _env names only."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "A Community version/config bump in adops.yaml also changes settings_marker (deploy_rerun.py:54-67), so a real stage/prod deploy is FULL; from-step deploys come only from manifest edits.",
+        "answers": {
+          "rightProblem": "Yes for Branch and stage saves; deploys still go FULL on adops.yaml changes because of the marker.",
+          "simplest": "About 70 net source lines, one optional parameter, two helpers, a 3-line read_tree branch.",
+          "reliable": "Deterministic sorted JSON; missing manifest is ProjectReadError; one small file read per plan.",
+          "fitsRepo": "Follows the used_rules optional-part pattern and the Transform _step_files path."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "evidence": [
+          "git diff 60c8fa3",
+          "deploy_rerun.py:54-67,82",
+          "unit 5536 passed 100%"
+        ]
+      }
+    },
+    {
+      "phaseId": "connector-runner-and-probe",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-14T05:52:37Z",
+      "baseRef": "7d5694fed140c6d8cfe5f80b1310f823081d9616",
+      "baseDirty": true,
+      "notes": "Already dirty at start: h48 phases 1-3 changes (src/adops/application/{connection_check,ports,run_lifecycle,run_pipeline,secrets}.py, domain/*, infrastructure/project_tree.py, their tests, roadmap memory files). Changed: src/adops/infrastructure/airbyte_connector.py (new: ConnectorInstall with atomic venv install under .adops/connectors, install/use flocks, 30-day lock-safe prune; ConnectorProgram check/discover/read over the Airbyte protocol with limits, 0600 private config, 5-var env, fixed error texts; popen_runner kills the process group), src/adops/infrastructure/connection_probe.py (ResolvedCommunitySource branch, never installs, injectable connector_runner), tests/unit/infrastructure/{test_airbyte_connector.py, fake_connector.py} (new), tests/unit/infrastructure/test_connection_probe.py. Manifest entry point: airbyte-cdk own source-declarative-manifest script + --manifest-path (in module docstring). Compensation known: delete the install folder under .adops/connectors; next run reinstalls.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-14T06:09:10Z",
+      "gateRun": "uv-sync-locked: pass; ruff: pass; identifier-guard: pass; unit-coverage (100% branch, 5572 passed): pass",
+      "gradeResult": {
+        "phaseId": "connector-runner-and-probe",
+        "dimensionScores": [
+          {
+            "dimensionId": "install-atomic-and-isolated",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "prune-only-stale-unlocked",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "secret-safe-process-boundary",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "bounded-runs-and-probe",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "only-module-that-spawns",
+            "score": 9,
+            "pass": true
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "Race: install() returns early when an old pin is installed, but use() checks installed() only later; a concurrent install of another version can prune it in the gap, so the run raises ConnectorNotInstalledError instead of reinstalling. Rare.",
+        "sizeChecks": [
+          {
+            "what": "pip output kept during install",
+            "math": "50 lines x ~200 chars = ~10 KB",
+            "limit": "process memory",
+            "ok": true
+          },
+          {
+            "what": "connector venvs under .adops/connectors",
+            "math": "~200-400 MB per venv x a few pins (stale pruned at 30 days) = ~1 GB worst case",
+            "limit": "host disk (Disk Alert exists)",
+            "ok": true
+          }
+        ],
+        "evidence": [
+          "src/adops/infrastructure/airbyte_connector.py:162-181",
+          "tests/unit/infrastructure/test_airbyte_connector.py"
+        ]
+      }
+    },
+    {
+      "phaseId": "community-feed-into-sync",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-14T06:15:05Z",
+      "baseRef": "7d5694fed140c6d8cfe5f80b1310f823081d9616",
+      "baseDirty": true,
+      "notes": "Already dirty at start (phases 1-4 of h48, uncommitted): docs/roadmaps/agentic-dataops/MAP.md, docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/state.md, src/adops/application/connection_check.py, src/adops/application/ports.py, src/adops/application/run_lifecycle.py, src/adops/application/run_pipeline.py, src/adops/application/secrets.py, src/adops/domain/branch_environment.py, src/adops/domain/checks.py, src/adops/domain/environment.py, src/adops/domain/heavy_policy.py, src/adops/domain/heavy_read.py, src/adops/domain/pii.py, src/adops/domain/pipeline.py, src/adops/domain/secret_reference.py, src/adops/infrastructure/connection_probe.py, src/adops/infrastructure/project_tree.py, tests/unit/application/test_connection_check.py, tests/unit/application/test_run_lifecycle_branch.py, tests/unit/application/test_run_lifecycle_deploy.py, tests/unit/application/test_run_pipeline.py, tests/unit/application/test_secrets.py, tests/unit/domain/test_branch_environment.py, tests/unit/domain/test_environment.py, tests/unit/domain/test_heavy_policy.py, tests/unit/domain/test_heavy_read.py, tests/unit/domain/test_loader.py, tests/unit/domain/test_pii_unmarked.py, tests/unit/domain/test_pipeline.py, tests/unit/infrastructure/test_connection_probe.py, tests/unit/infrastructure/test_project_tree.py, docs/roadmaps/agentic-dataops/horizons/horizon-48-community-sources-isolated-connectors-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-48-community-sources-isolated-connectors-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-48-community-sources-isolated-connectors-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-48-community-sources-isolated-connectors-roadmap.status.last_good.json, src/adops/infrastructure/airbyte_connector.py, tests/unit/infrastructure/fake_connector.py, tests/unit/infrastructure/test_airbyte_connector.py || Phase changes: src/adops/infrastructure/community_feed.py (new), src/adops/infrastructure/dlt_sync.py, src/adops/infrastructure/environment_warehouse.py, tests/unit/infrastructure/test_community_feed.py (new), tests/unit/infrastructure/test_dlt_sync_community.py (new), tests/unit/infrastructure/test_environment_warehouse.py, tests/unit/infrastructure/community_fakes.py (new, unplanned test helper: fake PyPI + faker streams), tests/unit/infrastructure/fake_connector.py (phase-4 file, already untracked; gained a config 'streams' catalog/read mode and read_mode=crash). Change: CommunityFeed installs the pinned connector at preflight (one retry on ConnectorNotInstalledError), runs check (FAILED -> SourceUnreachable(first table)), turns the discovered catalog into SourceFacts (dlt snake_case names, JSON Schema type map, row_count None, pii_supported False) and reads each stream as a counting dlt.resource(replace, max_table_nesting=0). DltSync gains keyword community=, ResolvedCommunitySource branches in heavy_facts (not_judged), preflight and sync, all through _guarded; _guarded also maps ConnectorInstallFailed to the fixed reason 'its Community connector could not be installed'. environment_warehouse builds CommunityFeed(self.project), the one production constructor. Feed seam is the ProcessRunner (as in connection_probe), not a separate connector factory. Local gates: ruff check 0; unit 5608 passed, 1 skipped, coverage 100%. || Graded 9/9/9/9 (grader helper, full pass); candid Go. Compensation: delete .adops/connectors/<package>-<version>-py<major>.<minor>/ to undo the first-run install; tables follow normal Full Refresh replace.",
+      "unplannedFiles": [
+        "tests/unit/infrastructure/community_fakes.py",
+        "tests/unit/infrastructure/fake_connector.py"
+      ],
+      "completedAt": "2026-12-14T06:40:48Z",
+      "gateRun": [
+        {
+          "name": "lint",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "lock",
+          "command": "uv sync --locked",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "unit+coverage",
+          "command": "uv run pytest tests/unit --cov --cov-report=term-missing",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "community-feed-into-sync",
+        "dimensionScores": [
+          {
+            "dimensionId": "catalog-to-source-facts",
+            "score": 9,
+            "pass": true,
+            "evidence": "type map incl. ['null','integer']->bigint and date-time->timestamp; createdAt->created_at; missing stream gives table not found; row_count None, pii_supported False; retyped id halts as Breaking Change through PlannedStep"
+          },
+          {
+            "dimensionId": "full-refresh-load-and-counts",
+            "score": 9,
+            "pass": true,
+            "evidence": "counting generator into dlt.resource(replace, max_table_nesting=0); rows_loaded == source_rows == warehouse count on DuckDB and Postgres; rerun replaces; JSON columns, no child tables; row_count_matches PASS"
+          },
+          {
+            "dimensionId": "install-first-and-guarded-errors",
+            "score": 9,
+            "pass": true,
+            "evidence": "1 install across preflight+sync of two tables, 0 on rerun; FAILED check -> SourceUnreachable(first table); crash -> fixed load failed text, no secret; heavy_facts not_judged without source_engine; sampled_pii empty"
+          },
+          {
+            "dimensionId": "adapter-only-wiring",
+            "score": 9,
+            "pass": true,
+            "evidence": "no application/ change this phase; community keyword default None; one production CommunityFeed( in environment_warehouse.py; accept-schema test through the same Sync"
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "Catalog facts are cached per Step in CommunityFeed, so sync must run on the DltSync that ran preflight (true today); a sync without preflight is a KeyError shown as 'load failed'.",
+        "sizeChecks": [
+          {
+            "what": "cached catalogs per Step",
+            "math": "~2 KB/stream x tens of streams < 1 MB",
+            "limit": "process memory",
+            "ok": true
+          },
+          {
+            "what": "records read",
+            "math": "streamed one at a time; dlt buffers to disk",
+            "limit": "dlt pipeline dir disk",
+            "ok": true
+          }
+        ],
+        "evidence": [
+          "community_feed.py",
+          "git diff 7d5694f dlt_sync.py environment_warehouse.py",
+          "unit 5608 passed, coverage 100%"
+        ]
+      }
+    },
+    {
+      "phaseId": "community-retype-variant-columns",
+      "status": "done",
+      "attempts": 1,
+      "notes": "REPLAN rev 2 (2026-12-14): contract replaced. Widened to three first-run fixes (variant columns, Community entries out of the Settings Marker, check error at preflight -> Source is unreachable); critic blocker on bundling overruled by user. | Already dirty at start: .github/workflows/ci.yml,GLOSSARY.md,README.md,docs/adr/0012-dlt-for-verified-sources-pyairbyte-for-community.md,docs/adr/0022-pii-column-protection-before-load.md,docs/roadmaps/agentic-dataops/MAP.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/connection_check.py,src/adops/application/ports.py,src/adops/application/run_lifecycle.py,src/adops/application/run_pipeline.py,src/adops/application/secrets.py,src/adops/domain/branch_environment.py,src/adops/domain/checks.py,src/adops/domain/environment.py,src/adops/domain/heavy_policy.py,src/adops/domain/heavy_read.py,src/adops/domain/pii.py,src/adops/domain/pipeline.py,src/adops/domain/secret_reference.py,src/adops/infrastructure/connection_probe.py,src/adops/infrastructure/dlt_sync.py,src/adops/infrastructure/environment_warehouse.py,src/adops/infrastructure/project_tree.py,tests/unit/application/test_connection_check.py,tests/unit/application/test_run_lifecycle_branch.py,tests/unit/application/test_run_lifecycle_deploy.py,tests/unit/application/test_run_pipeline.py,tests/unit/application/test_secrets.py,tests/unit/domain/test_branch_environment.py,tests/unit/domain/test_environment.py,tests/unit/domain/test_heavy_policy.py,tests/unit/domain/test_heavy_read.py,tests/unit/domain/test_loader.py,tests/unit/domain/test_pii_unmarked.py,tests/unit/domain/test_pipeline.py,tests/unit/infrastructure/test_connection_probe.py,tests/unit/infrastructure/test_environment_warehouse.py,tests/unit/infrastructure/test_project_tree.py,docs/adr/0024-community-sources-run-as-separate-connector-programs.md,docs/roadmaps/agentic-dataops/horizons/horizon-48-community-sources-isolated-connectors-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-48-community-sources-isolated-connectors-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-48-community-sources-isolated-connectors-roadmap.rev0.json,docs/roadmaps/agentic-dataops/horizons/horizon-48-community-sources-isolated-connectors-roadmap.rev0.md,docs/roadmaps/agentic-dataops/horizons/horizon-48-community-sources-isolated-connectors-roadmap.rev1.json,docs/roadmaps/agentic-dataops/horizons/horizon-48-community-sources-isolated-connectors-roadmap.rev1.md,docs/roadmaps/agentic-dataops/horizons/horizon-48-community-sources-isolated-connectors-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-48-community-sources-isolated-connectors-roadmap.status.last_good.json,src/adops/infrastructure/airbyte_connector.py,src/adops/infrastructure/community_feed.py,tests/connectors/community/,tests/connectors/test_community_sources.py,tests/unit/infrastructure/community_fakes.py,tests/unit/infrastructure/fake_connector.py,tests/unit/infrastructure/test_airbyte_connector.py,tests/unit/infrastructure/test_community_feed.py,tests/unit/infrastructure/test_dlt_sync_community.py, | Implemented: community_feed.py (CountedRead.resource(loaded_types) renames retyped non-key columns to <col>__v_<type> in hint and record key via VARIANT_SUFFIX from mongo_feed; CommunityFeed(check_limit=) and _check() map a check ConnectorRunError to SourceUnreachable on both calls), dlt_sync.py (_load_stream passes this table's _loaded_types after _finish_pending_load), deploy_rerun.py (settings_marker excludes CommunitySourceConnection entries), tests in test_community_feed.py, test_dlt_sync_community.py, test_deploy_rerun.py, test_run_lifecycle_deploy.py; fake_connector.py gains discover_mode crash (unplanned test fixture). Amendment 1: primary key never renamed (user choice). Gates run locally: ruff ok; unit 5633 passed, 100% branch coverage. | Compensation known: revert the src edits; no Warehouse migration.",
+      "startedAt": "2026-12-14T08:00:52Z",
+      "baseRef": "7d5694fed140c6d8cfe5f80b1310f823081d9616",
+      "baseDirty": true,
+      "amendments": [
+        {
+          "at": "2026-12-14T08:16:02Z",
+          "by": "execute",
+          "reason": "changes[0] renamed every retyped column, but an existing test (test_accept_schema_reads_the_catalog_facts_through_the_same_sync) accepts a retype of the primary key id; renaming it leaves id empty and primary_key_not_null fails every later run. User chose (2026-12-14) to keep the key in its own column.",
+          "grounding": "First run of the new real-load tests: accept-schema test went CHECK_FAILED with 2 rows with an empty primary key; user answer \"Key keeps its column\".",
+          "before": {
+            "changes": [
+              "In community_feed.py, CountedRead.resource takes loaded_types: Mapping[str, str], which is dlt's stored types for this table, keyed by normalized column name. For each catalog property it normalizes the name with NAMING.normalize_identifier and computes column_type(schema). When that column is in loaded_types with a different type, the property maps to the variant name <normalized>__v_<type>, built with the existing VARIANT_SUFFIX from mongo_feed.py (import it; do not copy it). It then uses that name for both the dlt column hint and the record key that _read yields. All other columns keep their current hint unchanged."
+            ]
+          },
+          "after": {
+            "changes": [
+              "In community_feed.py, CountedRead.resource takes loaded_types: Mapping[str, str], which is dlt's stored types for this table, keyed by normalized column name. For each catalog property it normalizes the name with NAMING.normalize_identifier and computes column_type(schema). When that column is in loaded_types with a different type, the property maps to the variant name <normalized>__v_<type>, built with the existing VARIANT_SUFFIX from mongo_feed.py (import it; do not copy it). It then uses that name for both the dlt column hint and the record key that _read yields. All other columns keep their current hint unchanged. The table's primary key (SyncTable.primary_key, compared under its normalized name) is never renamed: it keeps its plain column with the catalog's type hint, so primary_key_not_null keeps passing after an accepted key retype. CountedRead takes primary_key; CommunityFeed.read passes table.primary_key."
+            ]
+          }
+        }
+      ],
+      "unplannedFiles": [
+        "tests/unit/infrastructure/fake_connector.py"
+      ],
+      "completedAt": "2026-12-14T08:27:05Z",
+      "gateRun": [
+        {
+          "name": "unit+coverage (g1)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff (g3)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "uv sync --locked (g2)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier guard (g5)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "tests/connectors -k community_manifest_type_change",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "community-retype-variant-columns",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "variant-rename-keeps-hint-and-record-in-step",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "real-load-retype-on-both-warehouses",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "unchanged-paths-and-halt-preserved",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "infrastructure-only-reuse-of-mongo-rule",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "community-entries-out-of-settings-marker",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "community-check-error-is-unreachable",
+            "score": 10,
+            "pass": true
+          }
+        ]
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "A retyped primary key keeps its plain column with the new hint; proven only on DuckDB with numeric strings. On Postgres or with non-numeric keys dlt cannot alter the column, so the load fails as load failed.",
+        "sizeChecks": []
+      }
+    },
+    {
+      "phaseId": "community-connector-suite",
+      "status": "done",
+      "attempts": 2,
+      "startedAt": "2026-12-14T08:31:22Z",
+      "baseRef": "7d5694fed140c6d8cfe5f80b1310f823081d9616",
+      "baseDirty": true,
+      "notes": "Already dirty at start: h48 phases 1-5 uncommitted changes and memory docs. Snapshot before this phase: git stash create 1fef253 (diff against it for this phase only). Done so far (kept on disk for the retry): tests/connectors/test_community_sources.py (9 community tests: faker 25 users/products seed 7, manifest Checks, duplicate id, type change in stage + record, test-connection ok/unreachable<11s/not installed, token search over CLI/Run Logs/MCP replies/errors/caplog, pin-bump prune), tests/connectors/community/{http_server.py,manifest.yaml}, ci.yml connector-community job, ADR-0024 (new), ADR-0012 status note, ADR-0022 line, GLOSSARY (Community Source, Connector Version Pin, Connector Install, Sync, Connector Test Suite/Job), README Community Source section (examples pass adops validate; refusals checked against validate output). 8/9 pass locally; the type-change test fails on the bug and is the regression test for the fix phase. Selections: -k mongodb/mysql/mssql identical with and without the new file. Also found (blockers.md): a run with the Source server down says 'preflight failed', not 'Source is unreachable'. | REPLAN rev 1 (2026-12-14): blocked after attempt 1 on REPLAN_REQUIRED; returned to not-started behind new phase community-retype-variant-columns. Previous blockedReason: REPLAN_REQUIRED: the real manifest connector shows an accepted Breaking Change (amount bigint -> text, values like '10 EUR') fails every later load ('load failed', DuckDB cannot convert to INT64): community_feed.column_hints passes the new type as a dlt hint, overriding the stored column, so dlt never adds the amount__v_text variant ADR-0017 promises. Fixing src code is outside this tests+docs phase; user chose to add a small fix phase before it. | REPLAN rev 2 (2026-12-14): contract replaced. Adds a required stage deploy case (config change reruns from the shop Sync Step), asserts the down-Source run says 'Source is unreachable', fixes ADR-0024 line 36 and ADR-0006 Deploy State bullet. | Attempt 2 (2026-12-14): files: tests/connectors/test_community_sources.py (10 community tests; new: down-Source run error asserted 'Pipeline shop, Step sync_customers, table customers: Source is unreachable'; stage deploy case deploy_to_stage changed=True + save_settings_marker: page_size 2->3 reruns only sync_customers, sync_faker UNCHANGED), tests/connectors/community/manifest.yaml (optional page_size config sent as per_page), tests/connectors/community/http_server.py (honours per_page), docs/adr/0024 (Step Fingerprint paragraph: Community entries out of the Settings Marker), docs/adr/0006 (Deploy State bullet line); attempt-1 files unchanged (ci.yml, ADR-0012, ADR-0022, GLOSSARY, README). src/ and tests/unit diffs since snapshot 1fef253 are phase 6's. All 10 community tests pass locally (attempt-1 9 + deploy case). | Stage V: graded 9/8/9/9, candid Go; CI not yet run (no push/PR); compensation: delete the connector-community job from ci.yml.",
+      "failures": [
+        {
+          "at": "2026-12-14T07:10:58Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "replan-required",
+          "detail": "accepted Community retype bigint->text with non-numeric values: Step fails 'load failed' (DuckDB Conversion Error to INT64); column_hints override the stored type, no variant column",
+          "resolvedBy": "replan",
+          "resolution": "REPLAN rev 1 added phase community-retype-variant-columns (variant columns for an accepted retype) before this suite; the suite now depends on it"
+        },
+        {
+          "at": "2026-12-14T08:58:29Z",
+          "attempt": 2,
+          "by": "execute",
+          "kind": "gate",
+          "gate": "uv run pytest tests/unit --cov",
+          "detail": "test_heavy_read_slot.py::test_postgres_waiter_polls_inside_step_aside_and_takes_the_slot_once_freed: sleeps [5,5,5] != [5,5] (pre-existing flake, about 1 in 4 at HEAD 7d5694f)",
+          "resolvedBy": "retry",
+          "resolution": "Rerun green (5633 passed, 100% coverage); file unchanged since h43, not this phase's code"
+        }
+      ],
+      "unplannedFiles": [],
+      "completedAt": "2026-12-14T08:58:29Z",
+      "gradeResult": {
+        "phaseId": "community-connector-suite",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "real-connectors-fail-never-skip",
+            "score": 9,
+            "pass": true,
+            "evidence": "No skip calls; session fixture installs faker 7.2.4 and cdk 7.51.0 with no try/except; seed 7 count 25 asserted on rows_loaded and Warehouse counts; 10 passed locally in 139 s. Not 10: the install-once check depends on test order."
+          },
+          {
+            "dimensionId": "own-ci-job-own-selection",
+            "score": 8,
+            "pass": true,
+            "evidence": "-k community collects exactly 10; mysql/mssql/mongodb collect 37/35/43, identical with and without the new file; ci.yml diff only adds connector-community; tests/e2e untouched. Green on the PR not shown: nothing pushed yet."
+          },
+          {
+            "dimensionId": "end-to-end-guarantees",
+            "score": 9,
+            "pass": true,
+            "evidence": "Duplicate id, Breaking Change then record, fresh-folder message, token search over CLI/Run Logs/MCP/errors/caplog, prune, down-run Source is unreachable text, stage deploy page_size 2->3 reruns only customers. Not 10: unreachable bound is < 11 s, not < 10."
+          },
+          {
+            "dimensionId": "docs-match-behaviour",
+            "score": 9,
+            "pass": true,
+            "evidence": "README examples pass adops validate; refusals match pipeline.py:341-360; time limits match airbyte_connector.py:43-47; GLOSSARY drops PyAirbyte engine wording; identifier guard passes; vision unchanged; ADR-0024 and ADR-0006 agree on the Settings Marker. Minor: ADR-0024 Proof paragraph omits the two new cases."
+          }
+        ]
+      },
+      "gateRun": "uv sync --locked: pass; ruff check: pass; identifier_guard: pass; unit+coverage: fail then pass on rerun (pre-existing heavy-read-slot flake); connectors -k community: pass (10); collect-only selections: pass",
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "Two assertions may break on CI: the unreachable bound elapsed < 11 s on a shared runner, and the install-once check relies on file order so it proves nothing when run alone.",
+        "answers": {
+          "rightProblem": "Only real faker 7.2.4 and the cdk manifest prove install, protocol and catalog handling; the suite drives run_and_record and the CLI.",
+          "simplest": "Three small test files plus one 13-line CI job; one helper class.",
+          "reliable": "Installs fail, never skip; random ports; 142 s locally vs a 900 s limit; the < 11 s timing may be tight on CI.",
+          "fitsRepo": "The job copies the other connector jobs; tests use run_context/run_and_record and save_settings_marker as the CLI does."
+        },
+        "sizeChecks": [
+          {
+            "what": "connector-community CI job wall time",
+            "math": "142 s measured locally x 2-3 for a cold runner = ~300-430 s",
+            "limit": "timeout-minutes 15 = 900 s",
+            "ok": true
+          }
+        ],
+        "lessonsApplied": [],
+        "evidence": [
+          "tests/connectors/test_community_sources.py",
+          "collect-only counts 10/37/35/43",
+          "src/adops/domain/pipeline.py:341-360",
+          "src/adops/infrastructure/airbyte_connector.py:43-47"
+        ]
+      }
+    }
+  ]
+}

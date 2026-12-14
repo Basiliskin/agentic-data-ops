@@ -335,7 +335,13 @@ def run_on_branch(
     def run(opened: RunWarehouse) -> RunResult:
         fingerprinting = opened.fingerprinting
         rules = merge_rules(settings.pii_rules)[0]
-        plan = plan_branch_run(pipeline_text, opened.environment, fingerprinting, rules)
+        plan = plan_branch_run(
+            pipeline_text,
+            opened.environment,
+            fingerprinting,
+            rules,
+            stage_environment(settings.environments).sources,
+        )
         running = () if plan.first_changed is None else steps[plan.first_changed :]
         pii = build_pii_plan(running, STAGE, True, settings.pii_salt_env, env, settings.pii_rules)
         return run_pipeline(
@@ -499,7 +505,10 @@ def plan_deploy_run(
     plan = plan_deploy(
         pipeline,
         current_fingerprints(
-            pipeline.steps, fingerprinting.files, merge_rules(settings.pii_rules)[0]
+            pipeline.steps,
+            fingerprinting.files,
+            merge_rules(settings.pii_rules)[0],
+            settings.environments[environment].sources,
         ),
         saved_fingerprints,
         marker != state.settings_marker,

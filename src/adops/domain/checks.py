@@ -121,6 +121,8 @@ class SourceFacts:
     row_count: int | None = None
     document: DocumentFacts | None = None
     documents_without_cursor: int | None = None
+    # False where pii: is refused, so no likely-PII note asks for a setting validate rejects.
+    pii_supported: bool = True
 
 
 @dataclass(frozen=True)

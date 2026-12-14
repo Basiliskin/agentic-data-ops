@@ -10,7 +10,13 @@ from adops.application.connection_check import (
     source_unreachable,
     target_unreachable,
 )
-from adops.application.ports import ResolvedConnection, ResolvedMongo, ResolvedSource
+from adops.application.ports import (
+    ConnectorNotInstalledError,
+    ResolvedCommunitySource,
+    ResolvedConnection,
+    ResolvedMongo,
+    ResolvedSource,
+)
 from adops.application.secrets import MissingSecretError
 from adops.domain.environment import Environment
 
@@ -332,3 +338,103 @@ def test_a_mongodb_source_with_its_variable_unset_names_the_variable():
         str(MissingSecretError(["EVENTS_MONGO"])),
     )
     assert probe.source_calls == []
+
+
+COMMUNITY_ENVIRONMENT = Environment.model_validate(
+    {
+        "warehouse": postgres("warehouse.internal", "WAREHOUSE_PASSWORD"),
+        "sources": {
+            "shop": {
+                "type": "airbyte",
+                "connector": "source-faker",
+                "version": "7.2.4",
+                "config": {"auth": {"token_env": "SHOP_TOKEN"}, "keys": [{"key_env": "SHOP_KEY"}]},
+            },
+            "crm": postgres("crm.internal", "CRM_PASSWORD"),
+        },
+        "targets": {"hubspot": postgres("hubspot.internal", "HUBSPOT_PASSWORD")},
+    }
+)
+COMMUNITY_ENV = {**ENV_VALUES, "SHOP_TOKEN": "tok-S3NTINEL", "SHOP_KEY": "key-S3NTINEL"}
+
+
+@dataclass
+class CommunityProbe(FakeProbe):
+    community: Exception | bool = True
+
+    def source(self, connection: ResolvedSource) -> bool:
+        if not isinstance(connection, ResolvedCommunitySource):
+            return super().source(connection)
+        self.source_calls.append(connection)
+        if isinstance(self.community, Exception):
+            raise self.community
+        return self.community
+
+
+def test_a_community_source_is_probed_with_every_config_secret_resolved():
+    probe = CommunityProbe()
+
+    results = check_connections(COMMUNITY_ENVIRONMENT, ["shop"], COMMUNITY_ENV, probe)
+
+    [resolved] = probe.source_calls
+    assert isinstance(resolved, ResolvedCommunitySource)
+    assert resolved.config == {"auth": {"token": "tok-S3NTINEL"}, "keys": [{"key": "key-S3NTINEL"}]}
+    assert results[1] == ok(ConnectionKind.SOURCE, "shop")
+
+
+def test_a_community_source_missing_one_config_secret_names_it_and_is_not_probed():
+    probe = CommunityProbe()
+    env = {name: value for name, value in COMMUNITY_ENV.items() if name != "SHOP_KEY"}
+
+    results = check_connections(COMMUNITY_ENVIRONMENT, ["shop"], env, probe)
+
+    assert results[1] == ConnectionResult(
+        ConnectionKind.SOURCE, "shop", False, str(MissingSecretError(["SHOP_KEY"]))
+    )
+    assert probe.source_calls == []
+
+
+def test_a_connector_not_installed_yet_is_a_setup_message_and_the_rest_is_still_checked():
+    probe = CommunityProbe(community=ConnectorNotInstalledError("source-faker", "7.2.4"))
+
+    results = check_connections(COMMUNITY_ENVIRONMENT, ["crm", "shop"], COMMUNITY_ENV, probe)
+
+    assert results == [
+        ok(ConnectionKind.WAREHOUSE, "warehouse"),
+        ok(ConnectionKind.SOURCE, "crm"),
+        ConnectionResult(
+            ConnectionKind.SOURCE,
+            "shop",
+            False,
+            "Source shop: connector source-faker 7.2.4 is not installed yet; "
+            "it installs on the first run",
+        ),
+        ok(ConnectionKind.TARGET, "hubspot"),
+    ]
+    assert "S3NTINEL" not in repr(results)
+
+
+def test_an_unreachable_community_source_has_the_fixed_unreachable_message():
+    probe = CommunityProbe(community=False)
+
+    results = check_connections(COMMUNITY_ENVIRONMENT, ["shop"], COMMUNITY_ENV, probe)
+
+    assert results[1] == ConnectionResult(
+        ConnectionKind.SOURCE, "shop", False, source_unreachable("shop")
+    )
+    assert source_unreachable("shop") == "Source shop is unreachable"
+
+
+def test_any_other_probe_error_is_not_mistaken_for_a_missing_install():
+    probe = CommunityProbe(community=RuntimeError("probe bug"))
+
+    with pytest.raises(RuntimeError, match="probe bug"):
+        check_connections(COMMUNITY_ENVIRONMENT, ["shop"], COMMUNITY_ENV, probe)
+
+
+def test_connector_not_installed_holds_only_the_connector_label_and_version():
+    error = ConnectorNotInstalledError("source-faker", "7.2.4")
+
+    assert error.args == ("source-faker", "7.2.4")
+    assert (error.label, error.version) == ("source-faker", "7.2.4")
+    assert str(error) == "('source-faker', '7.2.4')"

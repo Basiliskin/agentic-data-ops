@@ -2,6 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from adops.domain.environment import (
+    CommunitySourceConnection,
     DuckDbConnection,
     MongoDbConnection,
     MsSqlConnection,
@@ -210,7 +211,10 @@ def test_a_mysql_source_cannot_be_changed_after_loading():
 )
 def test_an_unknown_source_type_names_the_supported_kinds(source):
     assert problems_of(source_settings(source)) == (
-        "environments.dev.sources.shop: type must be one of: postgres, mysql, mssql, mongodb",
+        (
+            "environments.dev.sources.shop: type must be one of: "
+            "postgres, mysql, mssql, mongodb, airbyte"
+        ),
     )
 
 
@@ -231,7 +235,7 @@ def test_a_mongodb_source_holds_only_its_connection_string_reference_and_databas
     assert isinstance(source, MongoDbConnection)
     assert (source.type, source.database) == ("mongodb", "shop")
     assert source.connection_string_env == SecretReference(name="SHOP_MONGO")
-    assert source.secret_reference == SecretReference(name="SHOP_MONGO")
+    assert source.secret_references == (SecretReference(name="SHOP_MONGO"),)
     for sql_field in ("host", "port", "user", "password_env"):
         assert not hasattr(source, sql_field)
 
@@ -239,7 +243,7 @@ def test_a_mongodb_source_holds_only_its_connection_string_reference_and_databas
 def test_a_sql_source_names_its_password_as_its_secret_reference():
     source = load_project_settings(settings()).environments["dev"].sources["shop"]
 
-    assert source.secret_reference == SecretReference(name="SHOP_DB_PASSWORD")
+    assert source.secret_references == (SecretReference(name="SHOP_DB_PASSWORD"),)
 
 
 def test_a_literal_mongodb_connection_string_is_refused_without_echoing_it():
@@ -417,3 +421,220 @@ def test_a_webhook_url_pasted_in_place_of_its_variable_name_is_refused(value):
     assert problems
     assert all(problem.startswith("alert_webhook_env") for problem in problems)
     assert not any("SENTINEL" in problem or "sentinel" in problem for problem in problems)
+
+
+@pytest.mark.parametrize("kind", ["postgres", "mysql", "mssql"])
+def test_every_sql_source_lists_its_password_as_its_only_secret_reference(kind):
+    source = load_project_settings(source_settings(sql_source(kind))).environments["dev"]
+    assert source.sources["shop"].secret_references == (SecretReference(name="SHOP_DB_PASSWORD"),)
+
+
+def test_a_mongodb_source_lists_its_connection_string_as_its_only_secret_reference():
+    source = load_project_settings(source_settings(MONGO_SOURCE)).environments["dev"]
+    assert source.sources["shop"].secret_references == (SecretReference(name="SHOP_MONGO"),)
+
+
+def community_source(text: str) -> CommunitySourceConnection:
+    source = load_project_settings(source_settings(text)).environments["dev"].sources["shop"]
+    assert isinstance(source, CommunitySourceConnection)
+    return source
+
+
+def community_problems(text: str) -> tuple[str, ...]:
+    return problems_of(source_settings(text))
+
+
+def test_a_registry_connector_pinned_to_an_exact_version_loads():
+    source = community_source("{type: airbyte, connector: source-faker, version: 7.2.4}")
+
+    assert (source.type, source.connector, source.manifest, source.version) == (
+        "airbyte",
+        "source-faker",
+        None,
+        "7.2.4",
+    )
+    assert source.config == {}
+    assert source.secret_references == ()
+
+
+def test_a_yaml_manifest_connector_pinned_to_an_airbyte_cdk_version_loads():
+    source = community_source("{type: airbyte, manifest: connectors/api.yaml, version: 7.51.0}")
+
+    assert (source.connector, source.manifest, source.version) == (
+        None,
+        "connectors/api.yaml",
+        "7.51.0",
+    )
+
+
+def test_a_community_source_without_a_version_is_refused():
+    assert community_problems("{type: airbyte, connector: source-faker}") == (
+        "environments.dev.sources.shop.version: needs an exact connector version, like 7.2.4",
+    )
+
+
+@pytest.mark.parametrize(
+    "version",
+    ["7.2", "'7.2'", "~7.2.4", "'>=7.2.4'", "'7.*'", "latest", "7.2.4rc1", "7.2.4.1", "7", "''"],
+)
+def test_a_community_source_version_that_is_not_exact_is_refused(version):
+    text = f"{{type: airbyte, connector: source-faker, version: {version}}}"
+
+    assert community_problems(text) == (
+        "environments.dev.sources.shop.version: must be an exact version like 7.2.4",
+    )
+
+
+@pytest.mark.parametrize(
+    ("form", "location", "problem"),
+    [
+        ("connector: source-faker, manifest: api.yaml", "", "set exactly one of"),
+        ("config: {}", "", "set exactly one of"),
+        ("connector: faker", ".connector", "must be an Airbyte connector name"),
+        ("connector: Source-Faker", ".connector", "must be an Airbyte connector name"),
+        ("connector: [source-faker]", ".connector", "must be an Airbyte connector name"),
+        ("manifest: ../x.yaml", ".manifest", "must be a .yaml or .yml file inside the Project"),
+        ("manifest: a/../../x.yml", ".manifest", "must be a .yaml or .yml file"),
+        ("manifest: /abs/x.yaml", ".manifest", "must be a .yaml or .yml file"),
+        ("manifest: 'a\\..\\x.yaml'", ".manifest", "must be a .yaml or .yml file"),
+        ("manifest: 'C:x.yaml'", ".manifest", "must be a .yaml or .yml file"),
+        ("manifest: x.json", ".manifest", "must be a .yaml or .yml file"),
+        ("manifest: 3", ".manifest", "must be a .yaml or .yml file"),
+    ],
+)
+def test_a_community_source_names_exactly_one_valid_connector(form, location, problem):
+    (found,) = community_problems(f"{{type: airbyte, {form}, version: 1.2.3}}")
+
+    assert found.startswith(f"environments.dev.sources.shop{location}: {problem}")
+
+
+def test_a_manifest_in_a_project_folder_with_dots_in_its_name_loads():
+    source = community_source("{type: airbyte, manifest: conn.d/my..api.yml, version: 1.2.3}")
+    assert source.manifest == "conn.d/my..api.yml"
+
+
+def test_the_version_and_connector_problems_are_reported_together():
+    assert community_problems("{type: airbyte, connector: faker, version: latest}") == (
+        "environments.dev.sources.shop.connector: must be an Airbyte connector name like "
+        "source-faker",
+        "environments.dev.sources.shop.version: must be an exact version like 7.2.4",
+    )
+
+
+NESTED_CONFIG = """
+      shop:
+        type: airbyte
+        connector: source-shop
+        version: 1.0.0
+        config:
+          shop_name: demo
+          credentials: {api_token_env: SHOP_API_TOKEN, user: demo}
+          streams:
+            - {name: orders, auth: {key_env: OTHER_KEY}}
+            - [{deep_env: DEEP_ONE}]
+          token_env: LAST_TOKEN
+"""
+
+
+def nested_settings(config: str = NESTED_CONFIG) -> str:
+    return source_settings("{}").replace("      shop: {}\n", config)
+
+
+def test_every_env_key_in_config_at_any_depth_is_a_secret_reference_in_file_order():
+    source = load_project_settings(nested_settings()).environments["dev"].sources["shop"]
+
+    assert source.secret_references == tuple(
+        SecretReference(name=name)
+        for name in ("SHOP_API_TOKEN", "OTHER_KEY", "DEEP_ONE", "LAST_TOKEN")
+    )
+    assert source.config["shop_name"] == "demo"
+
+
+@pytest.mark.parametrize(
+    ("value", "location"),
+    [
+        ("{api_token_env: shop_token}", "config.api_token_env"),
+        ("{credentials: {api_token_env: 1PASSWORD}}", "config.credentials.api_token_env"),
+        ("{streams: [{auth: {key_env: {name: X}}}]}", "config.streams[0].auth.key_env"),
+    ],
+)
+def test_a_config_secret_reference_must_be_an_upper_snake_case_name(value, location):
+    text = f"{{type: airbyte, connector: source-shop, version: 1.0.0, config: {value}}}"
+
+    assert community_problems(text) == (
+        f"environments.dev.sources.shop.{location}: "
+        "must be an environment variable name in UPPER_SNAKE_CASE",
+    )
+
+
+@pytest.mark.parametrize(
+    ("value", "location", "key"),
+    [
+        ("{credentials: {password: hunter2}}", "config.credentials.password", "password"),
+        ("{api_key: x}", "config.api_key", "api_key"),
+        ("{streams: [{auth: {client_secret: x}}]}", "config.streams[0].auth.client_secret", None),
+        ("{Access_Key: x}", "config.Access_Key", "Access_Key"),
+        ("{github_token: x}", "config.github_token", "github_token"),
+        ("{secret: {nested: x}}", "config.secret", "secret"),
+    ],
+)
+def test_a_literal_secret_anywhere_in_config_is_refused_without_echoing_it(value, location, key):
+    text = f"{{type: airbyte, connector: source-shop, version: 1.0.0, config: {value}}}"
+
+    (found,) = community_problems(text)
+
+    assert found.startswith(f"environments.dev.sources.shop.{location}: literal secrets")
+    assert "are not allowed; set" in found
+    assert f"set {key or 'client_secret'}_env to the name" in found
+    assert "hunter2" not in found
+
+
+@pytest.mark.parametrize(
+    "key", ["token_env", "client_secret_env", "password_env", "tokens", "page_size", "secretary"]
+)
+def test_an_env_suffix_or_an_ordinary_name_is_not_a_literal_secret(key):
+    value = "TOKEN_NAME" if key.endswith("_env") else "plain"
+    text = f"{{type: airbyte, connector: source-shop, version: 1.0.0, config: {{{key}: {value}}}}}"
+
+    assert community_source(text).config == {key: value}
+
+
+def test_config_that_is_not_a_mapping_is_refused_by_its_type():
+    text = "{type: airbyte, connector: source-shop, version: 1.0.0, config: [a]}"
+
+    assert community_problems(text) == (
+        "environments.dev.sources.shop.config: Input should be a valid dictionary",
+    )
+
+
+def test_an_unknown_key_on_a_community_source_is_refused():
+    text = "{type: airbyte, connector: source-shop, version: 1.0.0, host: h}"
+
+    assert community_problems(text) == (
+        "environments.dev.sources.shop.host: Extra inputs are not permitted",
+    )
+
+
+def test_a_community_source_cannot_be_changed_after_loading():
+    source = community_source("{type: airbyte, connector: source-faker, version: 7.2.4}")
+
+    with pytest.raises(ValidationError):
+        source.version = "7.2.5"
+
+
+def test_a_community_source_built_directly_still_checks_its_pin():
+    with pytest.raises(ValidationError):
+        CommunitySourceConnection(type="airbyte", connector="source-faker", version="7.2")
+
+
+def test_a_config_key_that_is_not_text_is_refused_by_its_type():
+    text = "{type: airbyte, connector: source-shop, version: 1.0.0, config: {1: plain}}"
+
+    assert community_problems(text) == (
+        "environments.dev.sources.shop.config[1].[key]: Input should be a valid string",
+    )
+
+
+def test_a_community_source_that_is_not_a_mapping_is_refused_by_its_type():
+    with pytest.raises(ValidationError, match="valid dictionary or instance"):
+        CommunitySourceConnection.model_validate("source-faker==7.2.4")

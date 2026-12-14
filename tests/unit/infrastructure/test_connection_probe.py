@@ -1,3 +1,4 @@
+import json
 import socket
 import time
 from dataclasses import dataclass, field, replace
@@ -10,6 +11,8 @@ from pymongo.errors import ServerSelectionTimeoutError
 
 from adops.application.connection_check import ConnectionProbe, check_connections
 from adops.application.ports import (
+    ConnectorNotInstalledError,
+    ResolvedCommunitySource,
     ResolvedConnection,
     ResolvedMongo,
     WarehouseBusy,
@@ -17,6 +20,11 @@ from adops.application.ports import (
 )
 from adops.domain.environment import Environment
 from adops.infrastructure import connection_probe
+from adops.infrastructure.airbyte_connector import (
+    INSTALLED_MARKER,
+    ConnectorInstall,
+    ProgramTimedOut,
+)
 from adops.infrastructure.connection_probe import DriverConnectionProbe
 from adops.infrastructure.dlt_sync import UnknownConnectionKindError
 
@@ -206,3 +214,62 @@ def test_a_file_that_is_not_a_duckdb_database_is_unreachable(tmp_path):
     (tmp_path / "warehouse.duckdb").write_text("not a database")
 
     assert DriverConnectionProbe(tmp_path).duckdb("warehouse.duckdb") is False
+
+
+def community_source() -> ResolvedCommunitySource:
+    return ResolvedCommunitySource(
+        connector="source-faker", manifest=None, version="7.2.4", config={"count": 10}
+    )
+
+
+def mark_installed(project: Path) -> None:
+    folder = ConnectorInstall(project, community_source()).folder
+    folder.mkdir(parents=True)
+    (folder / INSTALLED_MARKER).touch()
+
+
+class ConnectorRunner:
+    def __init__(self, status: str | None = None, error: Exception | None = None):
+        self.calls = []
+        self.status = status
+        self.error = error
+
+    def __call__(self, call):
+        self.calls.append(call)
+        return self._run()
+
+    def _run(self):
+        if self.error is not None:
+            raise self.error
+        yield json.dumps({"type": "CONNECTION_STATUS", "connectionStatus": {"status": self.status}})
+
+
+def test_a_community_source_without_an_install_is_reported_and_never_installed(tmp_path):
+    runner = ConnectorRunner(status="SUCCEEDED")
+    probe = DriverConnectionProbe(tmp_path, connector_runner=runner)
+
+    with pytest.raises(ConnectorNotInstalledError):
+        probe.source(community_source())
+
+    assert runner.calls == []
+    assert not (tmp_path / ".adops" / "connectors").exists()
+
+
+@pytest.mark.parametrize(
+    ("runner", "reachable"),
+    [
+        (ConnectorRunner(status="SUCCEEDED"), True),
+        (ConnectorRunner(status="FAILED"), False),
+        (ConnectorRunner(error=ProgramTimedOut()), False),
+    ],
+)
+def test_a_community_source_is_reachable_only_when_its_check_succeeds(tmp_path, runner, reachable):
+    mark_installed(tmp_path)
+
+    assert (
+        DriverConnectionProbe(tmp_path, connector_runner=runner).source(community_source())
+        is reachable
+    )
+    (call,) = runner.calls
+    assert call.argv[2] == "check"
+    assert call.limit_seconds == 10

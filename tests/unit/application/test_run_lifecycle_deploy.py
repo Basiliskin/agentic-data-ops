@@ -241,3 +241,84 @@ def test_adding_a_rule_no_step_uses_reruns_no_pipeline():
 
     assert deploy_start(EMAIL_PIPELINE, settings) is None
     assert deploy_start(PHONE_PIPELINE, settings) is None
+
+
+FAKER_PIPELINE = (
+    SCHEDULED_PIPELINE.split("  - {name: build")[0]
+    + """  - name: fake_users
+    source: faker
+    tables:
+      - name: users
+        mode: full_refresh
+        primary_key: id
+"""
+)
+
+
+def faker_settings(version: str) -> str:
+    return SETTINGS.replace(
+        "    sources: {}\n",
+        f"""    sources:
+      faker:
+        type: airbyte
+        connector: source-faker
+        version: {version}
+        config:
+          count: 100
+""",
+    )
+
+
+def plan_with_community(deployed_version: str, current_version: str) -> int | None:
+    deployed = load_project_settings(faker_settings(deployed_version))
+    steps = load_pipeline(FAKER_PIPELINE).steps
+    saved = dict(
+        current_fingerprints(steps, dbt_files(), BUILTIN_RULES, deployed.environments[PROD].sources)
+    )
+    current = faker_settings(current_version)
+    state = DeployState(settings_marker(load_project_settings(current), PROD))
+    deploy = plan_deploy_run(
+        FakeDeployStateStore(state),
+        state,
+        saved,
+        current,
+        FAKER_PIPELINE,
+        PROD,
+        StepFingerprinting(FakeFingerprintStore(), dbt_files()),
+        (),
+    )
+    return deploy.start_index
+
+
+def test_a_deploy_compares_the_fingerprints_saved_with_the_environments_sources():
+    assert plan_with_community("7.2.4", "7.2.4") is None
+
+
+def test_a_community_source_version_bump_starts_the_deploy_at_its_sync_step():
+    assert plan_with_community("7.2.4", "7.2.5") == 1
+
+
+def plan_after_version_bump(pipeline_text: str) -> int | None:
+    deployed_text = faker_settings("7.2.4")
+    deployed = load_project_settings(deployed_text)
+    steps = load_pipeline(pipeline_text).steps
+    saved = dict(
+        current_fingerprints(steps, dbt_files(), BUILTIN_RULES, deployed.environments[PROD].sources)
+    )
+    state = DeployState(settings_marker(deployed, PROD))
+    deploy = plan_deploy_run(
+        FakeDeployStateStore(state),
+        state,
+        saved,
+        faker_settings("7.2.5"),
+        pipeline_text,
+        PROD,
+        StepFingerprinting(FakeFingerprintStore(), dbt_files()),
+        (),
+    )
+    return deploy.start_index
+
+
+def test_a_community_version_bump_against_the_saved_marker_reruns_only_from_its_sync_step():
+    assert plan_after_version_bump(FAKER_PIPELINE) == 1
+    assert plan_after_version_bump(SCHEDULED_PIPELINE) is None

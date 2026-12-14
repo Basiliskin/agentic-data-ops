@@ -496,6 +496,7 @@ VERDICTS = {
     HeavyOutcome.UNPLANNED_BIG_INCREMENTAL: verdict_of(
         cursor_run(5_000_000), ReadKind.INCREMENTAL_CURSOR
     ),
+    HeavyOutcome.NOT_JUDGED: verdict_of(facts(not_judged=True)),
 }
 
 
@@ -504,8 +505,10 @@ def test_the_verdict_table_covers_every_outcome():
     assert all(verdict.outcome is key for key, verdict in VERDICTS.items())
 
 
-@pytest.mark.parametrize("outcome_", [HeavyOutcome.LIGHT, HeavyOutcome.APPROVED])
-def test_light_and_approved_reads_need_no_note(outcome_):
+@pytest.mark.parametrize(
+    "outcome_", [HeavyOutcome.LIGHT, HeavyOutcome.APPROVED, HeavyOutcome.NOT_JUDGED]
+)
+def test_light_approved_and_not_judged_reads_need_no_note(outcome_):
     assert heavy_note("orders", VERDICTS[outcome_]) is None
 
 
@@ -608,3 +611,33 @@ def test_an_approved_size_prints_in_its_own_unit():
     assert format_size(HeavySize(2_000_000, ROWS)) == "2,000,000 rows"
     assert format_size(HeavySize(40 * GB, BYTES)) == "40.0 GB"
     assert format_size(None) == "unknown"
+
+
+UNJUDGED_HUGE = HeavyFacts(rows=10**12, bytes=None, not_judged=True)
+
+
+@pytest.mark.parametrize(
+    ("facts_", "kind"),
+    [
+        (UNJUDGED_HUGE, ReadKind.FULL_REFRESH),
+        (dataclasses.replace(UNJUDGED_HUGE, saved_cursor=True), ReadKind.INCREMENTAL_CURSOR),
+        (dataclasses.replace(UNJUDGED_HUGE, cursor_match_rows=None), ReadKind.BACKFILL),
+        (HeavyFacts(not_judged=True), ReadKind.RELOAD_WAREHOUSE_SWITCH),
+    ],
+)
+def test_a_not_judged_table_is_never_judged_whatever_its_size_kind_or_approval(facts_, kind):
+    verdict = judge_heavy_read(facts_, kind, approval(), LIMIT)
+
+    assert verdict.outcome is HeavyOutcome.NOT_JUDGED
+    assert not needs_heavy_slot(verdict)
+    assert not needs_staging_load(verdict)
+    assert not needs_batched_read(verdict)
+    assert heavy_note("orders", verdict) is None
+
+
+def test_not_judged_is_no_staged_outcome():
+    assert HeavyOutcome.NOT_JUDGED not in heavy_read.STAGED_OUTCOMES
+
+
+def test_facts_are_judged_unless_marked_otherwise():
+    assert HeavyFacts().not_judged is False

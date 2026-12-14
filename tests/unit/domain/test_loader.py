@@ -358,7 +358,8 @@ def test_a_source_named_warehouse_keeps_its_keys_in_the_path():
         ),
         (
             f"{{type: {SENTINEL}, host: h}}",
-            "environments.dev.sources.shop: type must be one of: postgres, mysql, mssql, mongodb",
+            "environments.dev.sources.shop: type must be one of: postgres, mysql, mssql, mongodb,"
+                " airbyte",
         ),
     ],
 )
@@ -495,3 +496,30 @@ def test_a_mongodb_pipeline_with_id_keys_passes_the_cross_check():
     pipeline = load_pipeline(DOCUMENT_PIPELINE.split("      - {name: carts")[0])
 
     assert ensure_sources_defined(pipeline, environment) is None
+
+
+AIRBYTE_SETTINGS = SETTINGS + "      faker: {type: airbyte, connector: source-faker, version: %s}\n"
+
+
+def test_a_community_source_problem_is_located_without_the_airbyte_union_tag():
+    error = raised_by(load_project_settings, AIRBYTE_SETTINGS % "'7.2'")
+
+    assert error.problems == (
+        "environments.dev.sources.faker.version: must be an exact version like 7.2.4",
+    )
+
+
+def test_a_heavy_line_on_a_community_table_is_refused_by_the_sources_cross_check():
+    environment = load_project_settings(AIRBYTE_SETTINGS % "7.2.4").environments["dev"]
+    pipeline = load_pipeline(
+        "name: fake\nsteps:\n  - name: sync_faker\n    source: faker\n    tables:\n"
+        "      - {name: users, mode: full_refresh, primary_key: id,"
+        " heavy: {reason: nightly copy, approved_at_size: 2M rows}}\n"
+    )
+
+    error = raised_by(lambda p: ensure_sources_defined(p, environment), pipeline)
+
+    assert error.problems == (
+        "steps[0].tables[0].heavy: "
+        "Community Source tables are not judged as heavy reads; remove heavy:",
+    )

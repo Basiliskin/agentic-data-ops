@@ -6,7 +6,21 @@ from pathlib import Path
 import duckdb
 import psycopg
 
-from adops.application.ports import ResolvedConnection, ResolvedMongo, ResolvedSource, WarehouseBusy
+from adops.application.ports import (
+    ConnectorNotInstalledError,
+    ResolvedCommunitySource,
+    ResolvedConnection,
+    ResolvedMongo,
+    ResolvedSource,
+    WarehouseBusy,
+)
+from adops.infrastructure.airbyte_connector import (
+    ConnectorInstall,
+    ConnectorProgram,
+    ConnectorRunError,
+    ProcessRunner,
+    popen_runner,
+)
 from adops.infrastructure.dlt_sync import duckdb_file, duckdb_file_locked, source_engine
 from adops.infrastructure.mongo_source import ClientFactory, answers_ping, mongo_client
 
@@ -22,10 +36,12 @@ class DriverConnectionProbe:
         project_dir: Path,
         hold: Callable[[], AbstractContextManager[object]] = nullcontext,
         mongo_client_factory: ClientFactory = mongo_client,
+        connector_runner: ProcessRunner = popen_runner,
     ) -> None:
         self._project_dir = project_dir
         self._hold = hold
         self._mongo_client_factory = mongo_client_factory
+        self._connector_runner = connector_runner
 
     def postgres(self, connection: ResolvedConnection) -> bool:
         try:
@@ -44,6 +60,8 @@ class DriverConnectionProbe:
     def source(self, connection: ResolvedSource) -> bool:
         if isinstance(connection, ResolvedMongo):
             return answers_ping(connection, self._mongo_client_factory)
+        if isinstance(connection, ResolvedCommunitySource):
+            return self._connector_check(connection)
         engine = source_engine(connection.kind, connection)
         try:
             engine.connect().close()
@@ -53,6 +71,16 @@ class DriverConnectionProbe:
         finally:
             engine.dispose()
         return True
+
+    def _connector_check(self, connection: ResolvedCommunitySource) -> bool:
+        """Never installs: a missing install raises ConnectorNotInstalledError."""
+        install = ConnectorInstall(self._project_dir, connection, self._connector_runner)
+        if not install.installed():
+            raise ConnectorNotInstalledError(connection.label, connection.version)
+        try:
+            return ConnectorProgram(install, self._connector_runner).check() == "SUCCEEDED"
+        except ConnectorRunError:
+            return False
 
     def duckdb(self, path: str) -> bool:
         """Raises WarehouseBusy when another process holds the file."""

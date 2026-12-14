@@ -1,0 +1,445 @@
+"""Community Sources with real pinned connectors: airbyte-source-faker and a YAML manifest on
+airbyte-cdk, read from a local test HTTP server. Needs PyPI for the two installs, no database.
+
+Every test name holds "community" and no other Source kind, so the job that selects
+`-k community` runs exactly these and the database jobs run none of them.
+"""
+
+import logging
+import os
+import shutil
+import sys
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import pytest
+import yaml
+from community.http_server import RunningShopApi, running_shop_api
+from typer.testing import CliRunner
+
+from adops.application.connection_check import ConnectionKind, check_connections
+from adops.application.ports import ResolvedCommunitySource, RunResult, StepStatus
+from adops.application.run_lifecycle import run_and_record, save_settings_marker
+from adops.application.run_pipeline import InOrderOrchestrator
+from adops.domain.checks import CheckName, CheckStatus
+from adops.domain.loader import load_project_settings
+from adops.infrastructure.airbyte_connector import (
+    CONNECTORS_FOLDER,
+    INSTALLED_MARKER,
+    LAST_USED_MARKER,
+    ConnectorInstall,
+)
+from adops.infrastructure.connection_probe import DriverConnectionProbe
+from adops.infrastructure.run_log_store import run_log_dir
+from adops.interface import cli
+from adops.interface.mcp_server import environment_connection_check, list_run_logs, read_run_log
+from adops.interface.run_command import run_context
+
+FAKER_VERSION = "7.2.4"
+CDK_VERSION = "7.51.0"
+FAKER_COUNT = 25
+FAKER_SEED = 7
+MANIFEST = Path(__file__).parent / "community" / "manifest.yaml"
+MANIFEST_PATH = "connectors/shop.yaml"
+PIPELINE = "shop"
+STAGE = "stage"
+TOKEN_ENV = "SHOP_API_TOKEN"
+TOKEN = "community-sentinel-token-5d1f9a"
+PYTHON = f"py{sys.version_info.major}.{sys.version_info.minor}"
+DAY = 24 * 60 * 60
+
+PASS = CheckStatus.PASS
+FULL_REFRESH_CHECKS = [
+    (CheckName.SOURCE_TABLES_EXIST, PASS),
+    (CheckName.SOURCE_NOT_EMPTY, PASS),
+    (CheckName.PRIMARY_KEY_UNIQUE, PASS),
+    (CheckName.PRIMARY_KEY_NOT_NULL, PASS),
+    (CheckName.ROW_COUNT_MATCHES, PASS),
+]
+SYNC_CUSTOMERS = {
+    "name": "sync_customers",
+    "source": "shop",
+    "tables": [{"name": "customers", "mode": "full_refresh", "primary_key": "id"}],
+}
+SYNC_FAKER = {
+    "name": "sync_faker",
+    "source": "faker",
+    "tables": [
+        {"name": "users", "mode": "full_refresh", "primary_key": "id"},
+        {"name": "products", "mode": "full_refresh", "primary_key": "id"},
+    ],
+}
+
+
+def faker_source() -> dict[str, Any]:
+    return {
+        "type": "airbyte",
+        "connector": "source-faker",
+        "version": FAKER_VERSION,
+        "config": {"count": FAKER_COUNT, "seed": FAKER_SEED, "parallelism": 1},
+    }
+
+
+def manifest_source(base_url: str, version: str = CDK_VERSION, **config: Any) -> dict[str, Any]:
+    return {
+        "type": "airbyte",
+        "manifest": MANIFEST_PATH,
+        "version": version,
+        "config": {"base_url": base_url, "api_token_env": TOKEN_ENV, **config},
+    }
+
+
+@dataclass(frozen=True)
+class SharedInstalls:
+    """The session's one Connector Install per pin, and when each was built."""
+
+    folder: Path
+    installed_at: dict[str, float]
+
+
+@pytest.fixture(scope="session")
+def community_installs(tmp_path_factory: pytest.TempPathFactory) -> SharedInstalls:
+    """Installs faker and airbyte-cdk once; an install or PyPI failure fails every test."""
+    root = tmp_path_factory.mktemp("community-installs")
+    pins = [
+        ResolvedCommunitySource("source-faker", None, FAKER_VERSION, {}),
+        ResolvedCommunitySource(None, MANIFEST_PATH, CDK_VERSION, {}),
+    ]
+    installed_at = {}
+    for pin in pins:
+        install = ConnectorInstall(root, pin)
+        install.install()
+        installed_at[install.folder.name] = (install.folder / INSTALLED_MARKER).stat().st_mtime
+    return SharedInstalls(root / CONNECTORS_FOLDER, installed_at)
+
+
+@pytest.fixture
+def community_shop_api() -> Iterator[RunningShopApi]:
+    with running_shop_api(TOKEN) as running:
+        yield running
+
+
+@dataclass(frozen=True)
+class CommunityProject:
+    """A Project folder with a DuckDB dev Warehouse, run through the same path as adops run."""
+
+    directory: Path
+    shop_url: str
+    manifest_version: str = CDK_VERSION
+
+    def write(
+        self,
+        steps: list[dict[str, Any]],
+        schedule: str | None = None,
+        shop_config: dict[str, Any] | None = None,
+    ) -> None:
+        sources = {
+            "shop": manifest_source(self.shop_url, self.manifest_version, **(shop_config or {})),
+            "faker": faker_source(),
+        }
+        settings = {
+            "environments": {
+                name: {
+                    "warehouse": {"type": "duckdb", "path": f"{name}.duckdb"},
+                    "sources": sources,
+                }
+                for name in ("dev", "stage")
+            }
+        }
+        (self.directory / "adops.yaml").write_text(yaml.safe_dump(settings))
+        pipelines = self.directory / "pipelines"
+        pipelines.mkdir(exist_ok=True)
+        pipeline: dict[str, Any] = {"name": PIPELINE, "steps": steps}
+        if schedule is not None:
+            pipeline["schedule"] = schedule
+        (pipelines / f"{PIPELINE}.yaml").write_text(yaml.safe_dump(pipeline))
+        (self.directory / ".env").write_text(f"{TOKEN_ENV}={TOKEN}\n")
+
+    def run(self, *steps: dict[str, Any], environment: str = "dev") -> RunResult:
+        self.write(list(steps))
+        context = run_context(self.directory, InOrderOrchestrator(), lock_timeout=30)
+        return run_and_record(context, PIPELINE, environment, None)
+
+    def deploy_to_stage(self, steps: list[dict[str, Any]], **shop_config: Any) -> RunResult:
+        """What `adops run --all --changed --env stage` does for this one Pipeline."""
+        self.write(steps, schedule="daily at 06:00", shop_config=shop_config)
+        context = run_context(self.directory, InOrderOrchestrator(), lock_timeout=30)
+        result = run_and_record(context, PIPELINE, STAGE, None, changed=True)
+        if result.succeeded:
+            save_settings_marker(context.source, context.open_warehouse, STAGE, 30)
+        return result
+
+    def retype_amount_in_manifest(self) -> None:
+        path = self.directory / MANIFEST_PATH
+        manifest = yaml.safe_load(path.read_text())
+        properties = manifest["streams"][0]["schema_loader"]["schema"]["properties"]
+        properties["amount"]["type"] = ["null", "string"]
+        path.write_text(yaml.safe_dump(manifest))
+
+    def record(self, record_id: str, table: str, *changes: str) -> None:
+        folder = self.directory / "pipelines" / "accepted"
+        folder.mkdir(parents=True, exist_ok=True)
+        record = {"pipeline": PIPELINE, "table": table, "changes": list(changes)}
+        (folder / f"{record_id}.yaml").write_text(yaml.safe_dump(record))
+
+    def query(self, sql: str, environment: str = "dev") -> list[tuple[Any, ...]]:
+        path = self.directory / f"{environment}.duckdb"
+        with duckdb.connect(str(path), read_only=True) as connection:
+            return connection.execute(sql).fetchall()
+
+    def count(self, schema: str, table: str, environment: str = "dev") -> int:
+        [(found,)] = self.query(f"SELECT count(*) FROM {schema}.{table}", environment)
+        return found
+
+    def column_type(self, schema: str, table: str, column: str, environment: str = "dev") -> str:
+        [(found,)] = self.query(
+            "SELECT data_type FROM information_schema.columns WHERE table_schema = "
+            f"'{schema}' AND table_name = '{table}' AND column_name = '{column}'",
+            environment,
+        )
+        return found
+
+    def check_connections(self) -> list[Any]:
+        environment = load_project_settings((self.directory / "adops.yaml").read_text())
+        return check_connections(
+            environment.environments["dev"],
+            ["shop"],
+            {TOKEN_ENV: TOKEN},
+            DriverConnectionProbe(self.directory),
+        )
+
+
+def new_community_project(directory: Path, shop_url: str, **options: Any) -> CommunityProject:
+    (directory / MANIFEST_PATH).parent.mkdir(parents=True)
+    shutil.copyfile(MANIFEST, directory / MANIFEST_PATH)
+    return CommunityProject(directory, shop_url, **options)
+
+
+@pytest.fixture
+def community_project(
+    tmp_path: Path, community_installs: SharedInstalls, community_shop_api: RunningShopApi
+) -> CommunityProject:
+    """A fresh Project whose .adops/connectors is the session's shared install folder."""
+    (tmp_path / CONNECTORS_FOLDER).parent.mkdir(parents=True)
+    (tmp_path / CONNECTORS_FOLDER).symlink_to(community_installs.folder, target_is_directory=True)
+    return new_community_project(tmp_path, community_shop_api.base_url)
+
+
+def verdicts(report: Any, table: str) -> list[tuple[CheckName, CheckStatus]]:
+    return [(check.check, check.status) for check in report.checks if check.table == table]
+
+
+def test_community_faker_users_and_products_load_as_full_refresh_tables(community_project):
+    first = community_project.run(SYNC_FAKER)
+    second = community_project.run(SYNC_FAKER)
+
+    for result in (first, second):
+        assert result.succeeded, result
+        [report] = result.steps
+        assert report.rows_loaded == {"users": FAKER_COUNT, "products": FAKER_COUNT}
+        assert verdicts(report, "users") == FULL_REFRESH_CHECKS
+        assert verdicts(report, "products") == FULL_REFRESH_CHECKS
+    assert community_project.count("raw_faker", "users") == FAKER_COUNT
+    assert community_project.count("raw_faker", "products") == FAKER_COUNT
+    assert community_project.column_type("raw_faker", "users", "address") == "JSON"
+
+
+def test_community_manifest_sync_passes_the_built_in_checks(community_project):
+    result = community_project.run(SYNC_CUSTOMERS)
+
+    [report] = result.steps
+    assert report.status is StepStatus.PASSED
+    assert verdicts(report, "customers") == FULL_REFRESH_CHECKS
+    assert community_project.count("raw_shop", "customers") == 5
+    assert community_project.column_type("raw_shop", "customers", "amount") == "BIGINT"
+    assert community_project.column_type("raw_shop", "customers", "address") == "JSON"
+
+
+def test_community_duplicate_id_fails_primary_key_unique_and_later_steps_do_not_run(
+    community_project, community_shop_api
+):
+    community_shop_api.api.duplicate_id = True
+
+    result = community_project.run(SYNC_CUSTOMERS, SYNC_FAKER)
+
+    customers, faker = result.steps
+    assert not result.succeeded
+    assert customers.status is StepStatus.CHECK_FAILED
+    assert (CheckName.PRIMARY_KEY_UNIQUE, CheckStatus.FAIL) in verdicts(customers, "customers")
+    assert faker.status is StepStatus.SKIPPED
+    assert community_project.query(
+        "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'raw_faker'"
+    ) == [(0,)]
+
+
+def test_community_manifest_type_change_halts_until_an_accepted_change_record(
+    community_project, community_shop_api
+):
+    assert community_project.run(SYNC_CUSTOMERS, environment=STAGE).succeeded
+    community_project.retype_amount_in_manifest()
+    community_shop_api.api.amount_as_text = True
+
+    halted = community_project.run(SYNC_CUSTOMERS, environment=STAGE)
+
+    [report] = halted.steps
+    assert report.status is StepStatus.FAILED
+    assert report.error == (
+        "Step sync_customers: Breaking Change in customers: amount retyped (bigint -> text)"
+        " — add an accepted-change record for customers to the PR"
+    )
+    assert community_project.column_type("raw_shop", "customers", "amount", STAGE) == "BIGINT"
+
+    community_project.record("amount-text", "customers", "amount retyped (bigint -> text)")
+    accepted = community_project.run(SYNC_CUSTOMERS, environment=STAGE)
+
+    assert accepted.succeeded, accepted
+    assert accepted.steps[0].rows_loaded == {"customers": 5}
+    # adops never rewrites a Warehouse column (ADR-0017): dlt adds a text variant beside it.
+    assert community_project.column_type("raw_shop", "customers", "amount", STAGE) == "BIGINT"
+    assert community_project.query(
+        "SELECT amount, amount__v_text FROM raw_shop.customers WHERE id = 1", STAGE
+    ) == [(None, "10 EUR")]
+
+
+def source_result(results: list[Any]) -> tuple[str, bool, str | None]:
+    [found] = [result for result in results if result.kind is ConnectionKind.SOURCE]
+    return found.name, found.ok, found.message
+
+
+def test_community_test_connection_reports_ok_then_unreachable_within_10_s(
+    community_project, community_shop_api
+):
+    community_project.write([SYNC_CUSTOMERS])
+    assert source_result(community_project.check_connections()) == ("shop", True, None)
+
+    community_shop_api.stop()
+    started = time.monotonic()
+    results = community_project.check_connections()
+    elapsed = time.monotonic() - started
+
+    assert source_result(results) == ("shop", False, "Source shop is unreachable")
+    # The 10 s check limit plus the time to kill the connector's process group.
+    assert elapsed < 11
+
+
+def test_community_test_connection_on_a_fresh_folder_says_it_installs_on_the_first_run(
+    tmp_path, community_shop_api
+):
+    fresh = new_community_project(tmp_path, community_shop_api.base_url)
+    fresh.write([SYNC_CUSTOMERS])
+
+    results = fresh.check_connections()
+
+    assert source_result(results) == (
+        "shop",
+        False,
+        f"Source shop: connector {MANIFEST_PATH} {CDK_VERSION} is not installed yet; "
+        "it installs on the first run",
+    )
+    assert not (tmp_path / CONNECTORS_FOLDER).exists()
+
+
+def invoke_run(project: CommunityProject) -> str:
+    result = CliRunner().invoke(cli.app, ["run", PIPELINE, "--project", str(project.directory)])
+    return result.output
+
+
+def test_community_token_appears_in_no_output_log_reply_or_error(
+    community_project, community_shop_api, caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level(logging.DEBUG)
+    community_project.write([SYNC_CUSTOMERS])
+    passed_output = invoke_run(community_project)
+    community_shop_api.api.token = "another-token"
+    refused = community_project.run(SYNC_CUSTOMERS)
+    mcp_reply = environment_connection_check(community_project.directory, "dev", None)
+    community_shop_api.stop()
+    down_output = invoke_run(community_project)
+    down = community_project.run(SYNC_CUSTOMERS)
+
+    assert "Pipeline shop passed in Environment dev." in passed_output
+    assert refused.steps[0].error == (
+        "Pipeline shop, Step sync_customers, table customers: Source is unreachable"
+    )
+    assert down.steps[0].error == (
+        "Pipeline shop, Step sync_customers, table customers: Source is unreachable"
+    )
+    logs = sorted(run_log_dir(community_project.directory, "dev").iterdir())
+    assert len(logs) == 2, "one Run Log per CLI run"
+    log_replies = [
+        read_run_log(community_project.directory, "dev", name)
+        for name in list_run_logs(community_project.directory, "dev")
+    ]
+    texts = [
+        passed_output,
+        down_output,
+        *(step.error or "" for step in (*refused.steps, *down.steps)),
+        repr(refused),
+        repr(down),
+        repr(mcp_reply),
+        *(log.read_text() for log in logs),
+        *log_replies,
+        caplog.text,
+    ]
+    assert [text for text in texts if TOKEN in text] == []
+
+
+def stale_install(root: Path, version: str, last_used_days_ago: int) -> Path:
+    folder = root / f"airbyte-cdk-{version}-{PYTHON}"
+    folder.mkdir(parents=True)
+    (folder / INSTALLED_MARKER).touch()
+    marker = folder / LAST_USED_MARKER
+    marker.touch()
+    used = time.time() - last_used_days_ago * DAY
+    os.utime(marker, (used, used))
+    return folder
+
+
+def test_community_pin_bump_installs_the_new_version_and_prunes_only_long_unused_installs(
+    tmp_path, community_installs, community_shop_api
+):
+    connectors = tmp_path / CONNECTORS_FOLDER
+    unused = stale_install(connectors, "7.49.0", last_used_days_ago=31)
+    recent = stale_install(connectors, "7.50.0", last_used_days_ago=1)
+    bumped = new_community_project(tmp_path, community_shop_api.base_url)
+
+    assert bumped.run(SYNC_CUSTOMERS).succeeded
+
+    assert (connectors / f"airbyte-cdk-{CDK_VERSION}-{PYTHON}" / INSTALLED_MARKER).is_file()
+    assert not unused.exists()
+    assert recent.is_dir()
+
+
+def test_community_installs_are_built_once_per_session_and_marked_used(community_installs):
+    for name, installed_at in community_installs.installed_at.items():
+        folder = community_installs.folder / name
+        assert (folder / INSTALLED_MARKER).stat().st_mtime == installed_at
+        assert (folder / LAST_USED_MARKER).stat().st_mtime >= installed_at
+    assert sorted(community_installs.installed_at) == [
+        f"airbyte-cdk-{CDK_VERSION}-{PYTHON}",
+        f"airbyte-source-faker-{FAKER_VERSION}-{PYTHON}",
+    ]
+
+
+def test_community_config_change_reruns_a_stage_deploy_only_from_its_sync_step(
+    community_project,
+):
+    steps = [SYNC_FAKER, SYNC_CUSTOMERS]
+    first = community_project.deploy_to_stage(steps, page_size=2)
+    unchanged = community_project.deploy_to_stage(steps, page_size=2)
+    reconfigured = community_project.deploy_to_stage(steps, page_size=3)
+
+    assert [step.status for step in first.steps] == [StepStatus.PASSED, StepStatus.PASSED]
+    assert [step.status for step in unchanged.steps] == [
+        StepStatus.UNCHANGED,
+        StepStatus.UNCHANGED,
+    ]
+    faker, customers = reconfigured.steps
+    assert faker.status is StepStatus.UNCHANGED
+    assert customers.status is StepStatus.PASSED
+    assert customers.rows_loaded == {"customers": 5}
+    assert community_project.count("raw_shop", "customers", STAGE) == 5

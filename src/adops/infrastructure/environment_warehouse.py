@@ -60,6 +60,7 @@ from adops.infrastructure.adops_store import (
     WarehouseLoadHistoryStore,
     WarehouseSnapshotStore,
 )
+from adops.infrastructure.community_feed import CommunityFeed
 from adops.infrastructure.dbt_transform import DbtTransform, LockedTransform
 from adops.infrastructure.dlt_state_folder import ensure_warehouse_identity
 from adops.infrastructure.dlt_sync import CursorRewind, DltSync, duckdb_file, local_state_dir
@@ -101,6 +102,7 @@ class _StepPieces:
             warehouse_kind=self.kind,
             layout=self.layout,
             rewind=None if rewind is None else CursorRewind(rewind.table, rewind.start),
+            community=CommunityFeed(self.project),
             pii=pii,
         )
 

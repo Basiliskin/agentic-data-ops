@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from adops.domain.branch_environment import first_changed_step
-from adops.domain.environment import ProjectSettings
+from adops.domain.environment import CommunitySourceConnection, ProjectSettings
 from adops.domain.pipeline import Pipeline
 
 
@@ -55,12 +55,20 @@ def settings_marker(settings: ProjectSettings, env: str) -> str:
     """Hash of the parsed adops.yaml settings one Environment's runs depend on.
 
     Only Secret Reference names are hashed, so a rotated Secret value does not change it.
+    Community Sources are left out: the Step Fingerprint of each Sync Step that reads one
+    already holds its settings, so a change to them reruns from that Step, not in full.
     """
     shared = {"timezone", "alert_webhook_env"}
     if settings.pii_salt_env is not None:
         shared.add("pii_salt_env")
+    environment = settings.environments[env]
+    community = {
+        name
+        for name, source in environment.sources.items()
+        if isinstance(source, CommunitySourceConnection)
+    }
     payload = {
-        "environment": settings.environments[env].model_dump(mode="json"),
+        "environment": environment.model_dump(mode="json", exclude={"sources": community}),
         "shared": settings.model_dump(mode="json", include=shared),
     }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))

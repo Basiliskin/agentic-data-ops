@@ -2,11 +2,13 @@ import dataclasses
 
 import pytest
 
+from adops.domain.checks import SourceFacts
 from adops.domain.pii import (
     PII_SAMPLE_ROWS,
     SampledPiiCount,
     covered_by_entry,
     is_unmarked_column,
+    unmarked_source_pii,
 )
 from adops.domain.pipeline import SyncTable
 
@@ -89,3 +91,14 @@ def test_a_sampled_count_holds_names_and_counts_only():
 
 def test_the_sample_is_the_first_thousand_rows():
     assert PII_SAMPLE_ROWS == 1000
+
+
+@pytest.mark.parametrize(("supported", "expected"), [(True, ["customers.email"]), (False, [])])
+def test_a_table_whose_source_refuses_pii_gets_no_likely_pii_note(supported, expected):
+    facts = SourceFacts(True, frozenset({"id", "email"}), pii_supported=supported)
+
+    assert unmarked_source_pii([_table()], {"customers": facts}) == expected
+
+
+def test_source_facts_support_pii_unless_marked_otherwise():
+    assert SourceFacts(True, frozenset()).pii_supported is True

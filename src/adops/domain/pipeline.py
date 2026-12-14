@@ -117,6 +117,8 @@ def _parse_stale_after(text: str) -> timedelta | None:
 
 
 MONGODB_SOURCE_TYPE = "mongodb"
+COMMUNITY_SOURCE_TYPE = "airbyte"
+FULL_REFRESH_ONLY = "Community Sources sync Full Refresh only"
 MONGODB_PRIMARY_KEY = "_id"
 DOCUMENT_SETTINGS = ("columns", "rename", "max_depth", "child_keys")
 PIN_TYPE_UNKNOWN = "must be one of: " + ", ".join(sorted(DOCUMENT_TYPES))
@@ -312,6 +314,12 @@ class SyncStep(BaseModel):
                 )
                 continue
             not_mongodb = f"only for mongodb Sources; Source {self.source} is {source_type}"
+            if source_type == COMMUNITY_SOURCE_TYPE:
+                problems.extend(
+                    (("tables", index, *location), message)
+                    for location, message in _community_table_problems(table, not_mongodb)
+                )
+                continue
             problems.extend(
                 (("tables", index, setting), not_mongodb)
                 for setting in table.document_settings_set()
@@ -328,6 +336,28 @@ class SyncStep(BaseModel):
                 if check == CheckName.CURSOR_FIELD_PRESENT
             )
         return problems
+
+
+def _community_table_problems(table: SyncTable, not_mongodb: str) -> Problems:
+    problems: Problems = []
+    if table.mode is SyncMode.INCREMENTAL:
+        problems.append((("mode",), f"{FULL_REFRESH_ONLY}; use mode full_refresh"))
+    if table.cursor is not None:
+        problems.append((("cursor",), f"{FULL_REFRESH_ONLY}, so a table has no cursor"))
+    if table.pii is not None:
+        problems.append((("pii",), "pii: is not supported on Community Source tables yet"))
+    if table.heavy is not None:
+        problems.append(
+            (("heavy",), "Community Source tables are not judged as heavy reads; remove heavy:")
+        )
+    problems.extend(((setting,), not_mongodb) for setting in table.document_settings_set())
+    skipped = table.skip_checks.checks if table.skip_checks else []
+    problems.extend(
+        (("skip_checks", "checks", position), FULL_REFRESH_ONLY)
+        for position, check in enumerate(skipped)
+        if check == CheckName.CURSOR_FIELD_PRESENT
+    )
+    return problems
 
 
 def _nested_or_renamed_cursor(table: SyncTable) -> bool:
