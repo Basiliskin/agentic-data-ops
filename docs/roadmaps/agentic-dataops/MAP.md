@@ -1,28 +1,31 @@
 # MAP — agentic-dataops
 
-**Goal (vision.md):** ship v1 of `adops`, an open-source CLI/library that scaffolds YAML Pipelines (dlt and PyAirbyte Sync, dbt Transform, Reverse Sync) compiled to Dagster, run on Postgres or DuckDB across dev/stage/prod and Branch Environments, operated by the user's own Assistant over MCP, with GitOps Promotion.
-**Date:** 2026-12-13 · **Ordering:** unblocks-the-most-first; ties go to retiring an open question, then to the earliest visible capability · **User goal text:** none (ordered to the vision).
-
-This is a regenerated view, not a plan. Only the **Where the project stands** and **Done** sections are fact. Everything under *candidate* is a current best guess from deferred work and open questions.
+**Goal (vision.md):** ship v1 of `adops`, an open-source CLI/library that scaffolds YAML Pipelines (dlt Sync for Verified Sources, exact-pinned Airbyte connectors for Docker-free Community Sources, dbt Transform, Reverse Sync) compiled to Dagster and operated by the user's own Assistant — **v1 recorded as reached at horizon 48**; later horizons extend and harden what already works.
+**Generated:** 2026-12-14 · **Ordering:** unblocks-the-most-first, ties toward retiring an open question, then the earliest visible capability · **User goal text:** none.
+This is a regenerated view, not a plan. Only "Where the project stands" and "Done" are fact; every candidate is a guess until PLAN turns it into a horizon.
 
 ## Where the project stands
 
-All 47 horizons are complete and on main, and adops 0.11.0 is on PyPI (tag v0.11.0 on cb10061). Nothing is in flight. Against the vision's success list, one named capability is still missing completely: Docker-free Community Sources through PyAirbyte. The rest of the candidates harden data paths that already work (heavy reads, Mongo, PII). The previous next-horizon brief, written at horizon 44, is stale: horizons 45–47 delivered its release, the stop for unapproved Heavy Reads and the Heavy Read Alert.
+All 48 horizons are complete and on main; nothing is in flight. adops 0.11.0 is on PyPI; h48 (Community Sources) is merged as 637010a but not released. v1 is reached; what remains is the vision's post-v1 clause: Community Sources are less capable than the other Sources (no pii:, no Incremental, no heavy: guard), plus a few open hardening questions from h43–h45. The next-horizon brief (written at h44) is stale, so nothing is briefed next.
 
 ## The ordered path
 
 | # | What | Delivers | Unblocks | Status / Confidence |
 |---|---|---|---|---|
-| 1–47 | Horizons 1–47 | See **Done** | — | done — fact |
-| 48 | Docker-free Community Sources through PyAirbyte | Sync from an Airbyte Community Source without Docker (Python or YAML-manifest connectors), behind the same Sync port, with the same Checks, Breaking Change rules, test-connection reply and secret sanitizing | PII drop/hash, redact and sampled warnings for PyAirbyte; heavy-read support for it; the last Source kind the vision names | candidate — likely |
-| 49 | Keep Yesterday's Table for every replace load | A light Full Refresh table whose Checks fail keeps yesterday's rows, as heavy tables already do; optionally a failed PII reload no longer leaves the table missing | open h44 questions: cost of the Swap for light tables; drop-first PII reload | candidate — possible (the PII part needs the user to supersede the h44 drop-first decision) |
-| 50 | Branch slice for heavy Sync Steps | A PR that changes a heavy Sync Step reads a bounded slice (ADR-0018: 100,000 rows) in its Branch; whole-table Checks marked skipped on Branch | open h43 question on slice vs ADR-0013 Checks, Defer, ADR-0022 keep re-sync; deferred 4 horizons running | candidate — possible |
-| 51 | Mongo shape guards, cursor-index accuracy and Assistant discovery | A flood of new Mongo columns stops without a `wide:` approval; only range-capable indexes count as cursor indexes; the Assistant samples a collection to suggest field pins | open h43 Mongo cursor_indexed question; h37/h38 wide-field and discovery deferrals | candidate — speculative |
-| 52 | Steady CI timing asserts | The remaining wall-clock asserts stop risking slow-runner flakes | open h45 wall-clock question | candidate — speculative (small, can ride along with another horizon) |
-| 53 | Heavy-read throttling | Gentler heavy reads (max_docs_per_second, low CPU priority), as ADR-0018 describes | h43–h47 throttling deferrals | candidate — speculative |
-| 54 | REST API Source | HTTP endpoints, paging and a cursor in Pipeline YAML | h40/h41 REST deferrals | candidate — speculative (re-judge after PyAirbyte: its manifest connectors may cover most APIs) |
+| 1–48 | Horizons 1–48 | See **Done** | — | done — fact |
+| 49 | Ship Community Sources as 0.12.0, flaky timing tests steadied first | Community Sources on PyPI; CI stops failing at random on the Heavy Read Slot waiter test and other wall-clock asserts | h48 release deferral; open h45 wall-clock question; green-CI bar of every later horizon | candidate — likely (loosening asserts reopens an h45 user choice) |
+| 50 | Personal-data protection for Community tables | pii: drop/hash/keep/redact and the sampled PII warning on Community tables, as on SQL and Mongo | h40, h41, h42, h48 PII deferrals for Community Sources | candidate — likely |
+| 51 | Incremental Syncs for Community tables | A Community stream (incl. a YAML-manifest HTTP API) syncs only new rows by cursor and can be backfilled | h48 Incremental deferral; replaces the old REST API Source candidate; open h48 key-retype question | candidate — possible (Airbyte state vs adops cursor/merge rules unexplored) |
+| 52 | Guarded heavy reads for Community Sources | heavy: approval, Heavy Read Slot and Staging Copy/Swap for big Community streams | h43, h44, h48 heavy-read deferrals for Community Sources | candidate — possible (no Source statistics, so size is 'unknown' → note only) |
+| 53 | Keep Yesterday's Table for every replace load | A light Full Refresh table whose Checks fail keeps yesterday's rows; optionally PII reloads too | two open h44 questions | candidate — possible (PII half needs the user to supersede the h44 drop-first decision) |
+| 54 | Branch slice for heavy Sync Steps | A PR changing a heavy Sync Step reads a bounded slice in its Branch; whole-table Checks marked skipped | open h43 slice question; deferred h43–h47 | candidate — speculative |
+| 55 | Mongo cursor-index accuracy and shape guards | Only range-capable indexes count as cursor indexes; a flood of new Mongo columns needs a wide: approval | open h43 cursor_indexed question; h37/h38 wide-field and discovery deferrals | candidate — speculative |
 
-**Why this order:** PyAirbyte comes first because it is the only capability the vision names that does not exist (no PyAirbyte code in `src/adops`). It also carries the most deferred items: PII, redaction, sampling and heavy-read support were each put off until it exists. Yesterday's Table and the Branch slice come next because each retires an open question. **Conflict to note:** a binding horizon 44 decision keeps PII reloads drop-first. Candidate 49 can cover light tables freely, but moving PII reloads onto the Swap needs the user to supersede that decision. The DuckDB Staging File, shorter DuckDB lock, Free-Space multiplier and the COUNT(*) estimate are not candidates: horizon 44 measured no harm from them.
+**Why this order:** The release comes first: h48 is on main but not on PyPI, the user ships after every feature horizon, and a 1-in-4 unit flake on main threatens the green-CI bar of every later horizon. The three Community themes follow because h48 deferred exactly these by user choice, and together they close deferrals from h40–h44 and h48. PII ranks above Incremental because it closes four horizons' deferrals and reuses finished machinery. Incremental absorbs the old REST API Source candidate: with airbyte-cdk YAML manifests already running, a separate REST API Source kind is dropped. Community heavy reads rank lower because these Sources have no Source statistics, so every size is "unknown", which stays a note only (h46). Keep Yesterday's Table, the Branch slice and Mongo accuracy each retire an open question but have no new demand.
+
+**Conflict to note:** moving PII reloads onto the Swap (#53) contradicts the binding h44 decision "pii reloads keep drop-first"; that half needs the user to supersede it.
+
+**Dropped since the last map:** REST API Source (absorbed by #51); heavy-read throttling (no blocker, no demand since h43).
 
 ## Done
 
@@ -73,36 +76,38 @@ All 47 horizons are complete and on main, and adops 0.11.0 is on PyPI (tag v0.11
 - **h45** (2026-12-11) — 3 phases; adops 0.10.0 on PyPI from tag v0.10.0 (da51fd4), ci 48809018617 green, release run 48812218149 (first attempt)
 - **h46** (2026-12-12) — 6 phases, no amendments or overrides; merged to main as 8b379f2 (PR #10), CI green
 - **h47** (2026-12-13) — 3 phases, no amendments or overrides; adops 0.11.0 on PyPI, tag v0.11.0 on cb10061; ci 49080588071, pages 49080587994, release 49082274391 green
+- **h48** (2026-12-14) — 7 phases, 2 amendments, 0 overrides; Community Sources (pinned Airbyte connectors run directly, Full Refresh); merged to main as 637010a (PR #11), CI green; not released
 
 ## Open questions blocking the path
 
-Open entries in `blockers.md`, tagged with the candidate each one gates. Several from h37 and h43 were almost certainly answered by h38 and h44, and marking them resolved is housekeeping, not a horizon.
+Open entries in `blockers.md`, tagged with the candidate each one gates. The h37 and most h43 entries look answered by h38 and h44; marking them resolved is housekeeping, not a horizon.
 
-- [bookkeeping — likely answered by h38] 2026-12-06 ; horizon 37 ; Does dlt 1.32 merge on `_id` with root_key propagation really remove every Child row of a re-merged parent when the Child key columns are our own (parent `_id` plus list…
-- [bookkeeping — likely answered by h38] 2026-12-06 ; horizon 37 ; On Incremental, how does `adops backfill` find the cursor's type (date, datetime, ObjectId, number) for a Mongo table without sa.inspect? Can the type of the saved…
-- [bookkeeping — likely answered by h38] 2026-12-06 ; horizon 37 ; When a Child table goes missing on an Incremental run, is that a Breaking Change? The document rules count a missing column as dropped only on Full Refresh. Does the same…
-- [bookkeeping — likely answered by h38] 2026-12-06 ; horizon 37 ; Do the 'no row loss' and 'cursor not backwards' built-in Checks for an Incremental Mongo main table work over the facts the Full Refresh reader already measures, or do they…
-- [bookkeeping — likely answered by h38] 2026-12-06 ; horizon 37 ; Do the h32 stale-dlt-load drop, the Pending Load Package replay and the unstamped-folder move-aside behave correctly for a resource that is a custom @dlt.resource generator…
-- [bookkeeping — likely answered by h38] 2026-12-06 ; horizon 37 ; What did the Full Refresh horizon actually ship? Did the Child-table snapshot rows, DocumentFacts and the Child Checks land as planned, and is there a temporary fixed-reason…
-- [bookkeeping — likely answered by h44] 2026-12-09 ; horizon 43 ; Can dlt load a heavy Full Refresh 'one batch at a time into a hidden staging copy, swapped in only after every batch passes' with adops' current flow? Today _load_table —…
-- [bookkeeping — likely answered by h44] 2026-12-09 ; horizon 43 ; What does 'a Breaking Change or failure in any batch discards the copy and keeps yesterday's table' mean for Incremental merge loads and Child tables (Mongo nested tables)?…
-- [bookkeeping — likely answered by h44] 2026-12-09 ; horizon 43 ; How do the shape check and the Built-in Checks (ADR-0013: source_rows, duplicate/null keys, accepted values, freshness) run per batch, and which of them can only be judged…
-- [bookkeeping — likely answered by h44] 2026-12-09 ; horizon 43 ; Mongo preflight (mongo_feed.py:88-137, line 108) loads every document into memory and keeps it until load. Can a batched Mongo load keep memory flat without first…
-- [bookkeeping — likely answered by h44] 2026-12-09 ; horizon 43 ; How does the existing Pending Load / killed-run recovery (_finish_pending_load, should_replay, the pii marker, Warehouse Switch move-aside) behave when a run dies halfway…
-- [bookkeeping — likely answered by h44] 2026-12-09 ; horizon 43 ; For DuckDB, can a separate staging file (e.g. warehouse.heavy-<table>.duckdb) be copied into the Warehouse file in one transaction under the existing flock…
-- [bookkeeping — likely answered by h44] 2026-12-09 ; horizon 43 ; How should free space be measured for each Warehouse? A Postgres Warehouse may be a remote host with no filesystem access (pg_database_size against what limit?). DuckDB uses…
-- [bookkeeping — likely answered by h44] 2026-12-09 ; horizon 43 ; Does the h43 known gap still hold when batched loads start: the SQL preflight exact COUNT(*) (dlt_sync.py _source_row_count, and again in _load_table for source_rows)? Can…
-- [#50] 2026-12-09 ; horizon 43 ; For the Branch slice: how do the 100,000-row slice (oldest/newest/random) and 'skipped on Branch: partial read' fit with ADR-0013 Built-in Checks, with Defer, and with the…
-- [#51] 2026-12-10 ; horizon 43 ; Mongo cursor_indexed counts a hashed/text index led by the cursor, which cannot serve $gte, so the match count could full-scan; should only ascending/descending keys count?
-- [not a candidate — h44 measured no harm (decisions 2026-12-11)] 2026-12-10 ; horizon 44 ; How large is the gap between Source-statistics size and peak DuckDB disk use measured in h44; does the Free-Space multiplier give false refusals or let a disk fill?
-- [#49] 2026-12-10 ; horizon 44 ; What would routing light replace tables through the Staging Copy + Swap cost in time and disk, and would it change Step Fingerprints, Run Log output or test expectations?
-- [not a candidate — h44 measured no harm (decisions 2026-12-11)] 2026-12-10 ; horizon 44 ; Can the DuckDB Warehouse flock be released while a heavy table loads, given dlt state restore and readers (dbt, WarehouseBusy checks, Assistant) that expect the whole-run…
-- [not a candidate — h44 measured no harm (decisions 2026-12-11)] 2026-12-10 ; horizon 44 ; Can the SQL preflight exact COUNT(*) be replaced by a statistics estimate now that the Staging Copy row count is measured before the Swap, without weakening source_rows?
-- [#49] 2026-12-10 ; horizon 44 ; With drop-first kept, a failed heavy pii reload leaves the table missing until the next run; is that acceptable, or should pii reloads also use the Swap?
-- [#52] 2026-12-11 ; horizon 45 ; Loosen or rework these wall-clock asserts if they flake on CI? test_pii_redact.py:102,159; test_otel_export.py:379,428,438; test_connection_probe.py:78;…
+- [bookkeeping — likely answered by h38] 2026-12-06 | horizon 37 | Does dlt 1.32 merge on `_id` with root_key propagation really remove every Child row of a re-merged parent when the Child key columns are our own (parent `_id` plus list position, or — see horizon-37 roadmap.md
+- [bookkeeping — likely answered by h38] 2026-12-06 | horizon 37 | On Incremental, how does `adops backfill` find the cursor's type (date, datetime, ObjectId, number) for a Mongo table without sa.inspect? Can the type of the saved last_value be — see — see horizon-37 roadmap.md
+- [bookkeeping — likely answered by h38] 2026-12-06 | horizon 37 | When a Child table goes missing on an Incremental run, is that a Breaking Change? The document rules count a missing column as dropped only on Full Refresh. Does the same mode rule — see horizon-37 roadmap.md
+- [bookkeeping — likely answered by h38] 2026-12-06 | horizon 37 | Do the 'no row loss' and 'cursor not backwards' built-in Checks for an Incremental Mongo main table work over the facts the Full Refresh reader already measures, or do they need new — see horizon-37 roadmap.md
+- [bookkeeping — likely answered by h38] 2026-12-06 | horizon 37 | Do the h32 stale-dlt-load drop, the Pending Load Package replay and the unstamped-folder move-aside behave correctly for a resource that is a custom @dlt.resource generator rather — see horizon-37 roadmap.md
+- [bookkeeping — likely answered by h38] 2026-12-06 | horizon 37 | What did the Full Refresh horizon actually ship? Did the Child-table snapshot rows, DocumentFacts and the Child Checks land as planned, and is there a temporary fixed-reason refusal — see horizon-37 roadmap.md
+- [bookkeeping — likely answered by h44] 2026-12-09 | horizon 43 | Can dlt load a heavy Full Refresh 'one batch at a time into a hidden staging copy, swapped in only after every batch passes' with adops' current flow? Today _load_table — see horizon-43 roadmap.md
+- [bookkeeping — likely answered by h44] 2026-12-09 | horizon 43 | What does 'a Breaking Change or failure in any batch discards the copy and keeps yesterday's table' mean for Incremental merge loads and Child tables (Mongo nested tables)? Is only — see horizon-43 roadmap.md
+- [bookkeeping — likely answered by h44] 2026-12-09 | horizon 43 | How do the shape check and the Built-in Checks (ADR-0013: source_rows, duplicate/null keys, accepted values, freshness) run per batch, and which of them can only be judged on the — see horizon-43 roadmap.md
+- [bookkeeping — likely answered by h44] 2026-12-09 | horizon 43 | Mongo preflight (mongo_feed.py:88-137, line 108) loads every document into memory and keeps it until load. Can a batched Mongo load keep memory flat without first redesigning — see horizon-43 roadmap.md
+- [bookkeeping — likely answered by h44] 2026-12-09 | horizon 43 | How does the existing Pending Load / killed-run recovery (_finish_pending_load, should_replay, the pii marker, Warehouse Switch move-aside) behave when a run dies halfway through — see horizon-43 roadmap.md
+- [bookkeeping — likely answered by h44] 2026-12-09 | horizon 43 | For DuckDB, can a separate staging file (e.g. warehouse.heavy-<table>.duckdb) be copied into the Warehouse file in one transaction under the existing flock (warehouse_lock.py:239-256) — see horizon-43 roadmap.md
+- [bookkeeping — likely answered by h44] 2026-12-09 | horizon 43 | How should free space be measured for each Warehouse? A Postgres Warehouse may be a remote host with no filesystem access (pg_database_size against what limit?). DuckDB uses the — see horizon-43 roadmap.md
+- [bookkeeping — likely answered by h44] 2026-12-09 | horizon 43 | Does the h43 known gap still hold when batched loads start: the SQL preflight exact COUNT(*) (dlt_sync.py _source_row_count, and again in _load_table for source_rows)? Can the — see horizon-43 roadmap.md
+- [#54] 2026-12-09 | horizon 43 | For the Branch slice: how do the 100,000-row slice (oldest/newest/random) and 'skipped on Branch: partial read' fit with ADR-0013 Built-in Checks, with Defer, and with the h40 rule — see horizon-43 roadmap.md
+- [#55] 2026-12-10 | horizon 43 | Mongo cursor_indexed counts a hashed/text index led by the cursor, which cannot serve $gte, so the match count could full-scan; should only ascending/descending keys count?
+- [not a candidate — h44 measured no harm] 2026-12-10 | horizon 44 | How large is the gap between Source-statistics size and peak DuckDB disk use measured in h44; does the Free-Space multiplier give false refusals or let a disk fill?
+- [#53] 2026-12-10 | horizon 44 | What would routing light replace tables through the Staging Copy + Swap cost in time and disk, and would it change Step Fingerprints, Run Log output or test expectations?
+- [not a candidate — h44 measured no harm] 2026-12-10 | horizon 44 | Can the DuckDB Warehouse flock be released while a heavy table loads, given dlt state restore and readers (dbt, WarehouseBusy checks, Assistant) that expect the whole-run lock?
+- [not a candidate — h44 measured no harm] 2026-12-10 | horizon 44 | Can the SQL preflight exact COUNT(*) be replaced by a statistics estimate now that the Staging Copy row count is measured before the Swap, without weakening source_rows?
+- [#53] 2026-12-10 | horizon 44 | With drop-first kept, a failed heavy pii reload leaves the table missing until the next run; is that acceptable, or should pii reloads also use the Swap?
+- [#49] 2026-12-11 | horizon 45 | Loosen or rework these wall-clock asserts if they flake on CI? test_pii_redact.py:102,159; test_otel_export.py:379,428,438; test_connection_probe.py:78; test_run_command.py:2940-2945
+- [#51] 2026-12-14 | horizon 48 | A Community primary-key retype whose values cannot convert to the new type still fails the load with "load failed"; refuse or guide it in accept-schema later?
 
 ## Beyond current visibility
 
-- Whether v1 counts as done once PyAirbyte lands, or whether the hardening candidates are part of v1, is unclear. A REVISE-VISION pass after PyAirbyte would settle it.
+- Past #55, memory holds no further evidenced direction. New Warehouses, Reverse Sync to SaaS, CDC and the Analytics Agent are deferred by binding ADRs or have no user demand; the longer tail needs a fresh user goal or a REVISE-VISION pass.
+- Not candidates: DuckDB Staging File, shorter lock, Free-Space multiplier, COUNT(*) estimate (h44 measured no harm); Docker-based Airbyte connectors (ruled out by ADR-0004/ADR-0012).
 - This tail is re-derived on every MAP run and gets sharper as horizons land.
-
