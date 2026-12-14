@@ -7,8 +7,11 @@ GENERATED_SUFFIXES = (".pyc",)
 
 
 def read_project_tree(project_root: Path, relative_dir: str) -> Mapping[str, bytes]:
-    """Every file under a Project folder except what dbt or adops generate there."""
+    """Every file under a Project folder except what dbt or adops generate there, or the one
+    file at `relative_dir` when it names a file."""
     root = project_root / relative_dir
+    if root.is_file():
+        return {root.name: root.read_bytes()}
     files = {
         path.relative_to(root).as_posix(): path
         for path in root.rglob("*")

@@ -45,5 +45,6 @@ tables:
 - Warehouse backups, time travel or snapshots, and dlt's load history and load packages already loaded, are not scrubbed.
 - Values are not searched beyond the Sampled PII Warning above, which reads only the first 1,000 rows per table and reports counts, and a `redact:` column (ADR-0023), whose values are searched by the Redaction Rules its owner named.
 - dbt models, Transform outputs and Reverse Sync payloads are not masked separately: they read the already-protected raw tables.
-- PyAirbyte, REST API and CDC Sources are not built yet; they get `pii:` when they are.
+- REST API and CDC Sources are not built yet; they get `pii:` when they are.
+- `pii:` is refused on Community Source tables (ADR-0024) for now: `adops validate` rejects it there.
 - Column-level Warehouse access control, salt rotation, reversible tokenization and compliance reporting are out of scope.

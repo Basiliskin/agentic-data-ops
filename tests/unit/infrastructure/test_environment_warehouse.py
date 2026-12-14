@@ -27,6 +27,7 @@ from adops.domain.pii import PiiTreatment
 from adops.domain.schema_snapshot import TableShape
 from adops.infrastructure import environment_warehouse as module
 from adops.infrastructure.adops_store import ReadOnlySnapshotStoreError
+from adops.infrastructure.community_feed import CommunityFeed
 from adops.infrastructure.dbt_transform import PROFILE, DbtTransform, LockedTransform
 from adops.infrastructure.dlt_state_folder import IDENTITY_FILE
 from adops.infrastructure.dlt_sync import CursorRewind, DltSync
@@ -593,6 +594,13 @@ def built(monkeypatch, name: str) -> list[tuple[tuple, dict]]:
     return calls
 
 
+def community_feeds(calls: list[tuple[tuple, dict]]) -> list[Path]:
+    """Takes each call's CommunityFeed out of its kwargs and gives the Project folder it reads."""
+    feeds = [kwargs.pop("community") for _, kwargs in calls]
+    assert all(isinstance(feed, CommunityFeed) for feed in feeds)
+    return [feed._project_dir for feed in feeds]
+
+
 def transform_step(pipeline, name: str):
     return next(step for step in pipeline.steps if step.name == name)
 
@@ -610,6 +618,7 @@ def test_a_run_builds_its_sync_for_this_project_environment_and_kind(
         sync = run.sync("shop-file")
 
     assert isinstance(sync, DltSync)
+    assert community_feeds(calls) == [tmp_path]
     assert calls == [
         (
             (tmp_path, "shop-file"),
@@ -684,6 +693,7 @@ def test_a_read_builds_a_sync_with_no_rewind(duckdb_opening, tmp_path, monkeypat
     with duckdb_opening("stage").for_read() as read:
         assert isinstance(read.sync("shop_sync"), DltSync)
 
+    assert community_feeds(calls) == [tmp_path]
     assert calls == [
         (
             (tmp_path, "shop_sync"),

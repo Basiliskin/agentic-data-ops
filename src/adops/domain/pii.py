@@ -360,7 +360,7 @@ def unmarked_source_pii(
     found = []
     for table in tables:
         facts = source_facts.get(table.name)
-        if facts is None:
+        if facts is None or not facts.pii_supported:
             continue
         found += (
             name if PIN_TABLE_SEPARATOR in name else f"{table.name}{PIN_TABLE_SEPARATOR}{name}"

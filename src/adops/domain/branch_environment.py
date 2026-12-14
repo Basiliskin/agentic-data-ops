@@ -4,7 +4,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from adops.domain.environment import FINGERPRINT_ENVIRONMENTS
+from adops.domain.environment import FINGERPRINT_ENVIRONMENTS, CommunitySourceConnection
 from adops.domain.environment import STAGE as STAGE
 from adops.domain.errors import PipelineValidationError
 from adops.domain.pipeline import Step, SyncStep
@@ -112,12 +112,21 @@ def canonical_step_json(step: Step) -> str:
     return json.dumps(step.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
 
 
+def canonical_source_json(connection: CommunitySourceConnection) -> str:
+    """The Community Source's settings, with `_env` config values left as Secret Reference names."""
+    return json.dumps(
+        connection.model_dump(mode="json", exclude_none=True), sort_keys=True, separators=(",", ":")
+    )
+
+
 def step_fingerprint(
     step_json: str,
     files: Mapping[str, bytes],
     used_rules: Mapping[str, RedactionRule] | None = None,
+    source_json: str | None = None,
 ) -> str:
-    """`used_rules` are the Redaction Rules the Step names; none leaves the digest as before."""
+    """`used_rules` are the Redaction Rules the Step names and `source_json` its Community
+    Source's settings; leaving either out leaves the digest as before."""
     digest = hashlib.sha256()
 
     def add(part: bytes) -> None:
@@ -127,6 +136,8 @@ def step_fingerprint(
     add(step_json.encode())
     if used_rules:
         add(_rules_json(used_rules).encode())
+    if source_json:
+        add(source_json.encode())
     for path in sorted(files):
         add(path.encode())
         add(files[path].replace(b"\r\n", b"\n"))

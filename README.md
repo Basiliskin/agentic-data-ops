@@ -322,6 +322,48 @@ only.
 Passwords never go in `adops.yaml`. Each `*_env` setting names a variable in `.env`, so your files
 can be committed safely.
 
+### Read an API with a Community Source
+
+A Community Source (`type: airbyte`) reads an API or SaaS app through an Airbyte connector that runs
+without Docker: a connector from the Airbyte registry, or a YAML manifest you keep in the Project.
+Each needs an exact `version`: the connector's own, or for a manifest the `airbyte-cdk` version that
+runs it. In `config`, a key ending in `_env` names a variable in `.env`:
+
+```yaml
+    sources:
+      faker:
+        type: airbyte
+        connector: source-faker
+        version: 7.2.4
+        config: {count: 1000, seed: 7}
+      shop_api:
+        type: airbyte
+        manifest: connectors/shop_api.yaml
+        version: 7.51.0
+        config:
+          base_url: https://api.example.com
+          api_token_env: SHOP_API_TOKEN   # in .env: SHOP_API_TOKEN=...
+```
+
+Each stream is a table under the Step's `tables:`, synced by Full Refresh:
+
+```yaml
+        tables:
+          - name: users
+            mode: full_refresh
+            primary_key: id
+```
+
+The first run that uses a pinned version installs it from PyPI into `.adops/connectors/`, so that
+run needs internet access; later runs reuse it. `adops validate` and test-connection never install
+anything. Nested objects arrive as one JSON column. The usual Checks and Breaking Change rules apply.
+
+On a Community Source table, `adops validate` refuses `mode: incremental`, `cursor`, `pii:`,
+`heavy:`, the MongoDB settings (`columns`, `rename`, `max_depth`, `child_keys`) and skipping
+`cursor_field_present`. A missing version, or one like `7.2` or `>=7`, is refused too. The details
+are in
+[ADR-0024](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0024-community-sources-run-as-separate-connector-programs.md).
+
 ### Keep personal data out of the Warehouse
 
 Mark the columns that hold personal data with `pii:` on their Sync table. Each row is changed

@@ -1,3 +1,5 @@
+import re
+from collections.abc import Iterator
 from typing import Annotated, Any, Literal
 from zoneinfo import available_timezones
 
@@ -16,7 +18,7 @@ from adops.domain.errors import RuleViolation
 from adops.domain.heavy_read import HeavyLimit
 from adops.domain.names import IDENTIFIER
 from adops.domain.redaction import RedactionRule
-from adops.domain.secret_reference import SecretReference
+from adops.domain.secret_reference import ENV_VAR_NAME, NOT_AN_ENV_VAR_NAME, SecretReference
 
 REQUIRED_ENVIRONMENTS = ("dev",)
 STAGE = "stage"
@@ -24,17 +26,16 @@ FINGERPRINT_ENVIRONMENTS = frozenset({STAGE, "prod"})
 DEFAULT_TIMEZONE = "UTC"
 
 
+def _literal_secret_problem(key: str, what: str) -> str:
+    return (
+        f"literal {what} are not allowed; set {key}_env to the name "
+        "of the environment variable that holds it"
+    )
+
+
 def _reject_literal_secret(data: Any, key: str, what: str) -> Any:
     if isinstance(data, dict) and key in data:
-        raise RuleViolation(
-            [
-                (
-                    (key,),
-                    f"literal {what} are not allowed; set {key}_env to the name "
-                    "of the environment variable that holds it",
-                )
-            ]
-        )
+        raise RuleViolation([((key,), _literal_secret_problem(key, what))])
     return data
 
 
@@ -55,8 +56,8 @@ class _SqlConnection(BaseModel):
         return _reject_literal_secret(data, "password", "passwords")
 
     @property
-    def secret_reference(self) -> SecretReference:
-        return self.password_env
+    def secret_references(self) -> tuple[SecretReference, ...]:
+        return (self.password_env,)
 
 
 class PostgresConnection(_SqlConnection):
@@ -92,8 +93,126 @@ class MongoDbConnection(BaseModel):
         return _reject_literal_secret(data, "connection_string", "connection strings")
 
     @property
-    def secret_reference(self) -> SecretReference:
-        return self.connection_string_env
+    def secret_references(self) -> tuple[SecretReference, ...]:
+        return (self.connection_string_env,)
+
+
+COMMUNITY_SOURCE_TYPE = "airbyte"
+EXACT_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+CONNECTOR_NAME = re.compile(r"source-[a-z0-9-]+")
+VERSION_MISSING = "needs an exact connector version, like 7.2.4"
+VERSION_NOT_EXACT = "must be an exact version like 7.2.4"
+CONNECTOR_NOT_A_NAME = "must be an Airbyte connector name like source-faker"
+MANIFEST_NOT_IN_PROJECT = "must be a .yaml or .yml file inside the Project, without '..'"
+ONE_CONNECTOR_FORM = "set exactly one of connector or manifest"
+SECRET_REFERENCE_SUFFIX = "_env"
+SECRET_LOOKING_KEYS = frozenset(
+    {"password", "secret", "token", "api_key", "client_secret", "access_key"}
+)
+
+type ConfigPath = tuple[str | int, ...]
+
+
+def _config_entries(value: Any, path: ConfigPath = ()) -> Iterator[tuple[ConfigPath, Any]]:
+    """Every mapping entry in a config, depth first, in file order, with its path."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield (*path, key), item
+            yield from _config_entries(item, (*path, key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _config_entries(item, (*path, index))
+
+
+def _is_reference_key(key: str | int) -> bool:
+    return isinstance(key, str) and key.endswith(SECRET_REFERENCE_SUFFIX)
+
+
+def _is_secret_looking(key: str | int) -> bool:
+    if not isinstance(key, str):
+        return False
+    lowered = key.lower()
+    return any(lowered == name or lowered.endswith(f"_{name}") for name in SECRET_LOOKING_KEYS)
+
+
+def _config_problems(config: Any) -> list[tuple[ConfigPath, str]]:
+    problems: list[tuple[ConfigPath, str]] = []
+    for path, value in _config_entries(config):
+        key = path[-1]
+        location = ("config", *path)
+        if _is_reference_key(key):
+            if not isinstance(value, str) or not re.fullmatch(ENV_VAR_NAME, value):
+                problems.append((location, NOT_AN_ENV_VAR_NAME))
+        elif _is_secret_looking(key):
+            problems.append((location, _literal_secret_problem(str(key), "secrets")))
+    return problems
+
+
+def _version_problem(data: dict[str, Any]) -> str | None:
+    if data.get("version") is None:
+        return VERSION_MISSING
+    version = data["version"]
+    if not isinstance(version, str) or not EXACT_VERSION.fullmatch(version):
+        return VERSION_NOT_EXACT
+    return None
+
+
+def _manifest_in_project(manifest: Any) -> bool:
+    if not isinstance(manifest, str) or not manifest.endswith((".yaml", ".yml")):
+        return False
+    if manifest.startswith(("/", "\\")) or ":" in manifest:
+        return False
+    return ".." not in manifest.replace("\\", "/").split("/")
+
+
+def _connector_problems(data: dict[str, Any]) -> list[tuple[ConfigPath, str]]:
+    connector, manifest = data.get("connector"), data.get("manifest")
+    if (connector is None) == (manifest is None):
+        return [((), ONE_CONNECTOR_FORM)]
+    if connector is not None and not (
+        isinstance(connector, str) and CONNECTOR_NAME.fullmatch(connector)
+    ):
+        return [(("connector",), CONNECTOR_NOT_A_NAME)]
+    if manifest is not None and not _manifest_in_project(manifest):
+        return [(("manifest",), MANIFEST_NOT_IN_PROJECT)]
+    return []
+
+
+class CommunitySourceConnection(BaseModel):
+    """A Community Source: an Airbyte registry connector or a YAML-manifest connector, pinned to
+    one exact version. `version` is the connector's for `connector` and the Airbyte CDK's for
+    `manifest`. Every `config` key ending in `_env` names a Secret Reference."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    type: Literal["airbyte"]
+    connector: str | None = None
+    manifest: str | None = None
+    version: str
+    config: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _pinned_and_secret_free(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        problems = _connector_problems(data)
+        version_problem = _version_problem(data)
+        if version_problem is not None:
+            problems.append((("version",), version_problem))
+        problems.extend(_config_problems(data.get("config")))
+        if problems:
+            raise RuleViolation(problems)
+        return data
+
+    @property
+    def secret_references(self) -> tuple[SecretReference, ...]:
+        """Depth first, in the order the keys appear in config."""
+        return tuple(
+            SecretReference(name=value)
+            for path, value in _config_entries(self.config)
+            if _is_reference_key(path[-1])
+        )
 
 
 type SqlConnection = PostgresConnection | MySqlConnection | MsSqlConnection
@@ -125,13 +244,14 @@ WarehouseConnection = Annotated[
     ),
 ]
 
-SOURCE_TYPES = ("postgres", "mysql", "mssql", "mongodb")
+SOURCE_TYPES = ("postgres", "mysql", "mssql", "mongodb", COMMUNITY_SOURCE_TYPE)
 
 SourceConnection = Annotated[
     Annotated[PostgresConnection, Tag("postgres")]
     | Annotated[MySqlConnection, Tag("mysql")]
     | Annotated[MsSqlConnection, Tag("mssql")]
-    | Annotated[MongoDbConnection, Tag("mongodb")],
+    | Annotated[MongoDbConnection, Tag("mongodb")]
+    | Annotated[CommunitySourceConnection, Tag(COMMUNITY_SOURCE_TYPE)],
     Discriminator(
         _connection_type,
         custom_error_type="source_type",

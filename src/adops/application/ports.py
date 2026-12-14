@@ -77,7 +77,47 @@ class ResolvedMongo:
         return tuple(sorted(values, key=len, reverse=True))
 
 
-type ResolvedSource = ResolvedConnection | ResolvedMongo
+@dataclass(frozen=True)
+class ResolvedCommunitySource:
+    """A Community Source with every `<key>_env` in its config replaced by `<key>: value`.
+
+    Exactly one of `connector` and `manifest` is set; `version` pins it. The config and the
+    resolved secrets never print.
+    """
+
+    connector: str | None
+    manifest: str | None
+    version: str
+    config: Mapping[str, object] = field(repr=False)
+    secrets: tuple[str, ...] = field(default=(), repr=False)
+    kind: str = "airbyte"
+
+    @property
+    def label(self) -> str:
+        return self.connector or self.manifest or ""
+
+    def __repr__(self) -> str:
+        return (
+            f"ResolvedCommunitySource(connector={self.connector!r}, "
+            f"manifest={self.manifest!r}, version={self.version!r}, config={MASK!r}, "
+            f"kind={self.kind!r})"
+        )
+
+    def secret_values(self) -> tuple[str, ...]:
+        """Every non-empty resolved secret, longest first so no part of a longer one stays."""
+        return tuple(sorted({value for value in self.secrets if value}, key=len, reverse=True))
+
+
+type ResolvedSource = ResolvedConnection | ResolvedMongo | ResolvedCommunitySource
+
+
+class ConnectorNotInstalledError(Exception):
+    """The pinned connector has no Connector Install yet; holds only its label and version."""
+
+    def __init__(self, label: str, version: str) -> None:
+        super().__init__(label, version)
+        self.label = label
+        self.version = version
 
 
 class SourceUnreachable(Exception):
@@ -363,7 +403,8 @@ class DeployStateStore(Protocol):
 @runtime_checkable
 class ProjectFiles(Protocol):
     def read_tree(self, relative_dir: str) -> Mapping[str, bytes]:
-        """Every file under a Project folder, keyed by its POSIX path relative to that folder."""
+        """Every file under a Project folder, keyed by its POSIX path relative to that folder;
+        a file's path gives that one file, keyed by its name."""
         ...
 
 

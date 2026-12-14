@@ -42,6 +42,8 @@ from adops.application.ports import (
     LoadRecord,
     Orchestrator,
     ProjectFiles,
+    ProjectReadError,
+    ResolvedCommunitySource,
     ResolvedConnection,
     ResolvedDuckDb,
     ResolvedMongo,
@@ -82,6 +84,7 @@ from adops.domain.branch_environment import (
     STAGE,
     SchemaLayout,
     branch_environment_name,
+    canonical_source_json,
     canonical_step_json,
     first_changed_step,
     raw_schema_var,
@@ -102,7 +105,7 @@ from adops.domain.checks import (
     evaluate_reverse_sync,
     evaluate_volume_check,
 )
-from adops.domain.environment import Environment
+from adops.domain.environment import CommunitySourceConnection, Environment, SourceConnection
 from adops.domain.errors import PipelineValidationError
 from adops.domain.free_space import (
     SKIPPED_ON_POSTGRES_NOTE,
@@ -932,7 +935,7 @@ def _redact(text: str, connections: Iterable[ResolvedWarehouse | ResolvedSource]
     for connection in connections:
         if isinstance(connection, ResolvedConnection):
             text = text.replace(connection.password, MASK)
-        elif isinstance(connection, ResolvedMongo):
+        elif isinstance(connection, ResolvedMongo | ResolvedCommunitySource):
             for value in connection.secret_values():
                 text = text.replace(value, MASK)
     return URL_PATTERN.sub(MASK, text)
@@ -1113,7 +1116,7 @@ def run_pipeline(
         on_unapproved_reads=on_unapproved_reads,
     )
     if fingerprinting is not None and saves_stage_fingerprint(environment_name):
-        plan = _saving_fingerprints(plan, pipeline, fingerprinting, rules)
+        plan = _saving_fingerprints(plan, pipeline, fingerprinting, rules, environment.sources)
     times: StepTimes = {}
     history = load_history if saves_stage_fingerprint(environment_name) else None
     if history is not None:
@@ -1237,10 +1240,12 @@ def plan_branch_run(
     environment: str,
     fingerprinting: StepFingerprinting,
     rules: Mapping[str, RedactionRule],
+    stage_sources: Mapping[str, SourceConnection],
 ) -> BranchRun:
+    """`stage_sources` are stage's, since the Branch compares with stage's fingerprints."""
     pipeline = load_pipeline(pipeline_text)
     stage = fingerprinting.store.load(pipeline.name)
-    current = current_fingerprints(pipeline.steps, fingerprinting.files, rules)
+    current = current_fingerprints(pipeline.steps, fingerprinting.files, rules, stage_sources)
     first = _branch_start(first_changed_step(current, stage), first_keep_sync_index(pipeline.steps))
     if first is not None:
         _ensure_sources_parameterized(pipeline.steps[first:], fingerprinting.files)
@@ -1254,31 +1259,63 @@ def _branch_start(first_changed: int | None, first_keep: int | None) -> int | No
     return min(first_changed, first_keep)
 
 
+_NO_SOURCES: Mapping[str, SourceConnection] = {}
+
+
 def current_fingerprints(
-    steps: Sequence[Step], project_files: ProjectFiles, rules: Mapping[str, RedactionRule]
+    steps: Sequence[Step],
+    project_files: ProjectFiles,
+    rules: Mapping[str, RedactionRule],
+    sources: Mapping[str, SourceConnection] = _NO_SOURCES,
 ) -> tuple[tuple[str, str], ...]:
     """Each Step's name and fingerprint in Step order.
 
     A Transform's covers its dbt project; a Sync's covers the definitions, from the Project's
-    rule library `rules`, of the Redaction Rules it names.
+    rule library `rules`, of the Redaction Rules it names, and, when it reads a Community
+    Source in `sources`, that Source's settings and manifest file.
     """
-    return tuple(
-        (
-            step.name,
-            step_fingerprint(
-                canonical_step_json(step),
-                _step_files(step, project_files),
-                used_rules(step, rules),
-            ),
+    fingerprints = []
+    for step in steps:
+        community = _community_source(step, sources)
+        fingerprints.append(
+            (
+                step.name,
+                step_fingerprint(
+                    canonical_step_json(step),
+                    _step_files(step, community, project_files),
+                    used_rules(step, rules),
+                    None if community is None else canonical_source_json(community),
+                ),
+            )
         )
-        for step in steps
-    )
+    return tuple(fingerprints)
 
 
-def _step_files(step: Step, project_files: ProjectFiles) -> Mapping[str, bytes]:
+def _community_source(
+    step: Step, sources: Mapping[str, SourceConnection]
+) -> CommunitySourceConnection | None:
+    if not isinstance(step, SyncStep):
+        return None
+    source = sources.get(step.source)
+    return source if isinstance(source, CommunitySourceConnection) else None
+
+
+def _step_files(
+    step: Step, community: CommunitySourceConnection | None, project_files: ProjectFiles
+) -> Mapping[str, bytes]:
     if isinstance(step, TransformStep):
         return project_files.read_tree(step.project)
+    if community is not None and community.manifest is not None:
+        return {community.manifest: _manifest_bytes(community.manifest, project_files)}
     return {}
+
+
+def _manifest_bytes(manifest: str, project_files: ProjectFiles) -> bytes:
+    file_name = manifest.rpartition("/")[2]
+    found = project_files.read_tree(manifest)
+    if file_name not in found:
+        raise ProjectReadError(f"the Community Source manifest {manifest} is not in the Project")
+    return found[file_name]
 
 
 def _ensure_sources_parameterized(running: Sequence[Step], project_files: ProjectFiles) -> None:
@@ -1298,8 +1335,9 @@ def _saving_fingerprints(
     pipeline: Pipeline,
     fingerprinting: StepFingerprinting,
     rules: Mapping[str, RedactionRule],
+    sources: Mapping[str, SourceConnection],
 ) -> RunPlan:
-    fingerprints = dict(current_fingerprints(pipeline.steps, fingerprinting.files, rules))
+    fingerprints = dict(current_fingerprints(pipeline.steps, fingerprinting.files, rules, sources))
     names = [step.name for step in pipeline.steps]
     steps = tuple(
         FingerprintSavingStep(

@@ -22,6 +22,7 @@ from dlt.sources.sql_database import sql_table
 from adops.application.pii_plan import PiiPlan
 from adops.application.ports import (
     CollectionKindRefused,
+    ResolvedCommunitySource,
     ResolvedConnection,
     ResolvedDuckDb,
     ResolvedMongo,
@@ -49,6 +50,8 @@ from adops.domain.pipeline import (
 from adops.domain.redaction import RuleTimedOut
 from adops.domain.schema_snapshot import DLT_COLUMN_PREFIX, normalize_column_type
 from adops.infrastructure import staging_load
+from adops.infrastructure.airbyte_connector import ConnectorInstallFailed
+from adops.infrastructure.community_feed import CommunityFeed, CountedRead
 from adops.infrastructure.mongo_cursor import cursor_bound, cursor_path, rewind_start, saved_cursor
 from adops.infrastructure.mongo_feed import FedTable, MongoFeed, pii_key
 from adops.infrastructure.mongo_source import CursorBound
@@ -89,6 +92,10 @@ def _silence_dlt_logger() -> None:
 
 
 _silence_dlt_logger()
+
+
+class MissingCommunityFeedError(RuntimeError):
+    """A DltSync built without a CommunityFeed was given a Community Source."""
 
 
 class UnknownConnectionKindError(ValueError):
@@ -234,9 +241,11 @@ class DltSync:
         layout: SchemaLayout = DEFAULT_LAYOUT,
         rewind: CursorRewind | None = None,
         documents: MongoFeed | None = None,
+        community: CommunityFeed | None = None,
         pii: PiiPlan | None = None,
     ) -> None:
         self._project_dir = project_dir
+        self._community = community
         self._pii = PiiPlan() if pii is None else pii
         self._documents = MongoFeed() if documents is None else documents
         self._layout = layout
@@ -256,6 +265,8 @@ class DltSync:
         source: ResolvedSource,
         warehouse: ResolvedWarehouse,
     ) -> HeavyFacts:
+        if isinstance(source, ResolvedCommunitySource):
+            return HeavyFacts(not_judged=True)
         saved = self._saved_cursor(step, table, warehouse)
         rewind = self._rewind_for(table)
         start = None if rewind is None else rewind.start
@@ -294,6 +305,10 @@ class DltSync:
         """A SQL read already streams, so only a Mongo Step reads its `batched` tables apart."""
         if isinstance(source, ResolvedMongo):
             return self._preflight_documents(step, source, warehouse, batched)
+        if isinstance(source, ResolvedCommunitySource):
+            return self._guarded(
+                step, step.tables[0], "preflight failed", self._community_facts, step, source
+            )
         engine = source_engine(self._source_kind or source.kind, source)
         facts: dict[str, SourceFacts] = {}
         try:
@@ -314,6 +329,8 @@ class DltSync:
     ) -> SyncResult:
         if isinstance(source, ResolvedMongo):
             return self._sync_documents(step, warehouse, staged)
+        if isinstance(source, ResolvedCommunitySource):
+            return self._sync_community(step, source, warehouse)
         engine = source_engine(self._source_kind or source.kind, source)
         pipeline = self._warehouse_pipeline(step, warehouse)
         rows_loaded: dict[str, int] = {}
@@ -501,6 +518,39 @@ class DltSync:
         counts = tuple(count for sample in sampled for count in sample.counts())
         return SyncResult(rows_loaded, load_facts, tuple(notes), child_load_facts, counts)
 
+    def _sync_community(
+        self, step: SyncStep, source: ResolvedCommunitySource, warehouse: ResolvedWarehouse
+    ) -> SyncResult:
+        """Community tables are never heavy reads, so none is staged, and carry no pii:."""
+        pipeline = self._warehouse_pipeline(step, warehouse)
+        rows_loaded: dict[str, int] = {}
+        load_facts: dict[str, LoadFacts] = {}
+        notes: list[str] = []
+        for table in step.tables:
+            read = self._guarded(
+                step, table, "load failed", self._community_read, step, table, source
+            )
+            rows_loaded[table.name], load_facts[table.name], aborted = self._guarded(
+                step, table, "load failed", _load_stream, pipeline, table, read
+            )
+            notes += aborted
+        return SyncResult(rows_loaded, load_facts, tuple(notes))
+
+    def _community_facts(
+        self, step: SyncStep, source: ResolvedCommunitySource
+    ) -> Mapping[str, SourceFacts]:
+        return self._feed().preflight(step, source)
+
+    def _community_read(
+        self, step: SyncStep, table: SyncTable, source: ResolvedCommunitySource
+    ) -> CountedRead:
+        return self._feed().read(step, table, source)
+
+    def _feed(self) -> CommunityFeed:
+        if self._community is None:
+            raise MissingCommunityFeedError()
+        return self._community
+
     def _marker(self, step: SyncStep) -> str:
         return plan_marker({t.name: self._pii.treatments(step.name, t.name) for t in step.tables})
 
@@ -518,6 +568,8 @@ class DltSync:
             raise
         except UnsupportedFreshnessColumnError as error:
             reason = error.reason
+        except ConnectorInstallFailed:
+            reason = "its Community connector could not be installed"
         except Exception as error:
             timed_out = _rule_timed_out(error)
             reason = failed if timed_out is None else str(timed_out)
@@ -606,6 +658,20 @@ def _load_table(
     _remove_loaded_packages(pipeline)
     after = _measure_warehouse(pipeline, table, table.checks)
     facts = _load_facts(before, after, source_rows)
+    return row_counts.get(NAMING.normalize_table_identifier(table.name), 0), facts, aborted
+
+
+def _load_stream(
+    pipeline: dlt.Pipeline, table: SyncTable, read: CountedRead
+) -> tuple[int, LoadFacts, tuple[str, ...]]:
+    aborted = _finish_pending_load(pipeline, NO_PII)
+    loaded = _loaded_types(pipeline).get(NAMING.normalize_table_identifier(table.name), {})
+    before = _measure_warehouse(pipeline, table)
+    _save_marker(pipeline, NO_PII)
+    row_counts = _run(pipeline, read.resource(loaded))
+    _remove_loaded_packages(pipeline)
+    after = _measure_warehouse(pipeline, table, table.checks)
+    facts = _load_facts(before, after, read.records)
     return row_counts.get(NAMING.normalize_table_identifier(table.name), 0), facts, aborted
 
 

@@ -3,7 +3,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
 
-from adops.application.ports import ResolvedConnection, ResolvedSource, WarehouseBusy
+from adops.application.ports import (
+    ConnectorNotInstalledError,
+    ResolvedConnection,
+    ResolvedSource,
+    WarehouseBusy,
+)
 from adops.application.secrets import (
     MissingSecretError,
     resolve_connection,
@@ -24,6 +29,13 @@ WAREHOUSE_BUSY = "warehouse busy, try again later"
 
 def source_unreachable(name: str) -> str:
     return f"Source {name} is unreachable"
+
+
+def connector_not_installed(name: str, error: ConnectorNotInstalledError) -> str:
+    return (
+        f"Source {name}: connector {error.label} {error.version} is not installed yet; "
+        "it installs on the first run"
+    )
 
 
 def target_unreachable(name: str) -> str:
@@ -47,7 +59,8 @@ class ConnectionResult:
 class ConnectionProbe(Protocol):
     """Connects and disconnects only; answers whether it could, never with driver text.
 
-    `duckdb` raises WarehouseBusy while another holder has the file.
+    `duckdb` raises WarehouseBusy while another holder has the file; `source` raises
+    ConnectorNotInstalledError for a Community Source whose connector is not installed yet.
     """
 
     def postgres(self, connection: ResolvedConnection) -> bool: ...
@@ -105,10 +118,15 @@ def _check_source(
     probe: ConnectionProbe,
 ) -> ConnectionResult:
     try:
-        secrets = resolve_secret_references(env_values, [connection.secret_reference])
+        secrets = resolve_secret_references(env_values, connection.secret_references)
     except MissingSecretError as missing:
         return ConnectionResult(ConnectionKind.SOURCE, name, False, str(missing))
-    ok = probe.source(resolve_source(connection, secrets))
+    try:
+        ok = probe.source(resolve_source(connection, secrets))
+    except ConnectorNotInstalledError as not_installed:
+        return ConnectionResult(
+            ConnectionKind.SOURCE, name, False, connector_not_installed(name, not_installed)
+        )
     return _result(ConnectionKind.SOURCE, name, ok, unreachable)
 
 

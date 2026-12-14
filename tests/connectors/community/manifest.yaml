@@ -1,0 +1,76 @@
+version: 6.44.0
+type: DeclarativeSource
+
+check:
+  type: CheckStream
+  stream_names:
+    - customers
+
+streams:
+  - type: DeclarativeStream
+    name: customers
+    primary_key:
+      - id
+    retriever:
+      type: SimpleRetriever
+      requester:
+        type: HttpRequester
+        url_base: "{{ config['base_url'] }}"
+        path: /customers
+        http_method: GET
+        request_parameters:
+          per_page: "{{ config.get('page_size', 2) }}"
+        authenticator:
+          type: BearerAuthenticator
+          api_token: "{{ config['api_token'] }}"
+      record_selector:
+        type: RecordSelector
+        extractor:
+          type: DpathExtractor
+          field_path:
+            - data
+      paginator:
+        type: DefaultPaginator
+        page_token_option:
+          type: RequestOption
+          inject_into: request_parameter
+          field_name: page
+        pagination_strategy:
+          type: CursorPagination
+          cursor_value: "{{ response.next_page }}"
+          stop_condition: "{{ response.next_page is none }}"
+    schema_loader:
+      type: InlineSchemaLoader
+      schema:
+        type: object
+        properties:
+          id:
+            type: integer
+          name:
+            type:
+              - "null"
+              - string
+          amount:
+            type:
+              - "null"
+              - integer
+          address:
+            type:
+              - "null"
+              - object
+
+spec:
+  type: Spec
+  connection_specification:
+    type: object
+    required:
+      - base_url
+      - api_token
+    properties:
+      base_url:
+        type: string
+      api_token:
+        type: string
+        airbyte_secret: true
+      page_size:
+        type: integer

@@ -350,3 +350,14 @@
 - 2026-12-12 | horizon 47 | A heavy: reason that is exactly `<why it may be read whole>` or `...` makes the Pipeline file invalid in every Environment; reason quality is not judged — user choice
 - 2026-12-12 | horizon 47 | One invalid Pipeline file keeps stopping the whole Server; upgrade docs say to deploy real reasons while still on 0.10.0 — confirmed by user
 - 2026-12-12 | horizon 47 | Release h46 + the placeholder rule as adops 0.11.0 straight on main; proof bar as h45; ask the user before the push to main and again before the tag — confirmed by user
+- 2026-12-13 | horizon 48 | Community Sources do not use the PyAirbyte library: its pins (duckdb==1.4.3, otel 1.39.1, rich<14) cannot share uv.lock; adops runs each pinned connector directly over the Airbyte protocol — user choice
+- 2026-12-13 | horizon 48 | Each Community connector installs into its own venv at .adops/connectors/<package>-<version>-py<major>.<minor>/ on first run (needs PyPI); never in validate or test-connection; no extra, no new dependency
+- 2026-12-13 | horizon 48 | Community Source connectors need an exact version pin (registry connector package, or airbyte-cdk for YAML manifests); the pin, connector, non-secret config and manifest bytes are in the Step Fingerprint
+- 2026-12-13 | horizon 48 | Community tables are Full Refresh only in h48; validate refuses Incremental, pii: and heavy: on them; they are never judged as heavy reads and get no likely-PII note — user choice
+- 2026-12-13 | horizon 48 | Connector Installs are pruned lock-safe: runs hold a shared flock; prune skips locked folders and removes only installs unused for 30 days — user choice after candid review
+- 2026-12-13 | horizon 48 | h48 is done on 100% unit coverage plus a connector-community CI job with real source-faker 7.2.4 and an airbyte-cdk manifest against a local test HTTP server; ends in a PR, no release — user choice
+- 2026-12-14 | horizon 48 | An accepted Community retype renames both the dlt hint and the record key to the variant column (Mongo's rule); never just drop the hint, which splits one retype across two columns row by row
+- 2026-12-14 | horizon 48 | Community Source entries are left out of the Settings Marker (their Sync Steps' fingerprints cover them); narrows h18 'any adops.yaml change → every Pipeline' — user choice
+- 2026-12-14 | horizon 48 | A Community check that times out or errors at run preflight raises SourceUnreachable in CommunityFeed.preflight; discover/read errors and DltSync._guarded stay as they are — user choice
+- 2026-12-14 | horizon 48 | rethink-overruled: phase 6 bundles three first-run fixes despite the critic's blast-radius blocker, to keep h48 at 7 phases; each fix is a few lines with its own rubric dimension — user choice
+- 2026-12-14 | horizon 48 | An accepted Community retype of the primary key keeps the key column (new type hint, no variant); only non-key columns move to <col>__v_<type> — user choice

@@ -854,3 +854,86 @@ def test_adding_changing_or_removing_a_heavy_approval_keeps_the_step_fingerprint
     assert step_fingerprint(canonical_step_json(with_heavy), {}) == step_fingerprint(
         canonical_step_json(without), {}
     )
+
+
+FULL_REFRESH_ONLY = "Community Sources sync Full Refresh only"
+PLAIN_TABLE = {"name": "users", "mode": "full_refresh", "primary_key": "id"}
+
+
+def community_step(**second_table: object) -> SyncStep:
+    settings = {"name": "products", "mode": "full_refresh", "primary_key": "id"}
+    settings.update(second_table)
+    return SyncStep(
+        name="sync_faker",
+        source="faker",
+        tables=[SyncTable(**PLAIN_TABLE), SyncTable(**settings)],
+    )
+
+
+def test_a_full_refresh_community_table_with_a_key_and_checks_has_no_source_problems():
+    step = community_step(
+        checks=[{"type": "not_null", "column": "name"}],
+        skip_checks={"checks": ["source_not_empty"], "reason": "r"},
+        stale_after="6h",
+    )
+
+    assert step.source_type_problems("airbyte") == []
+
+
+@pytest.mark.parametrize(
+    ("table", "location", "problem"),
+    [
+        ({"mode": "full_refresh", "cursor": "updated_at"}, "cursor", FULL_REFRESH_ONLY),
+        ({"pii": {"email": "keep"}}, "pii", "pii: is not supported on Community Source tables"),
+        ({"pii": {"email": "drop"}}, "pii", "pii: is not supported on Community Source tables"),
+        (
+            {"heavy": {"reason": "nightly copy", "approved_at_size": "2M rows"}},
+            "heavy",
+            "Community Source tables are not judged as heavy reads; remove heavy:",
+        ),
+        ({"columns": {"price": "numeric"}}, "columns", "only for mongodb Sources"),
+        ({"rename": {"a": "b"}}, "rename", "only for mongodb Sources"),
+        ({"max_depth": 1}, "max_depth", "only for mongodb Sources"),
+        ({"child_keys": {"products__tags": ["id"]}}, "child_keys", "only for mongodb Sources"),
+    ],
+)
+def test_each_setting_a_community_table_cannot_have_is_refused_once_at_its_place(
+    table, location, problem
+):
+    ((found_location, found),) = community_step(**table).source_type_problems("airbyte")
+
+    assert found_location == ("tables", 1, location)
+    assert found.startswith(problem)
+
+
+def test_a_mongodb_setting_on_a_community_table_names_the_source_and_its_type():
+    assert community_step(max_depth=1).source_type_problems("airbyte") == [
+        (("tables", 1, "max_depth"), "only for mongodb Sources; Source faker is airbyte")
+    ]
+
+
+def test_an_incremental_community_table_is_refused_for_its_mode_and_its_cursor():
+    step = community_step(mode="incremental", cursor="updated_at")
+
+    assert step.source_type_problems("airbyte") == [
+        (("tables", 1, "mode"), f"{FULL_REFRESH_ONLY}; use mode full_refresh"),
+        (("tables", 1, "cursor"), f"{FULL_REFRESH_ONLY}, so a table has no cursor"),
+    ]
+
+
+def test_skipping_cursor_field_present_on_a_community_table_is_refused_at_its_position():
+    step = community_step(
+        mode="incremental",
+        cursor="updated_at",
+        primary_key="id",
+        skip_checks={"checks": ["no_row_loss", "cursor_field_present"], "reason": "r"},
+    )
+
+    problems = step.source_type_problems("airbyte")
+
+    assert (("tables", 1, "skip_checks", "checks", 1), FULL_REFRESH_ONLY) in problems
+    assert [location for location, _ in problems] == [
+        ("tables", 1, "mode"),
+        ("tables", 1, "cursor"),
+        ("tables", 1, "skip_checks", "checks", 1),
+    ]

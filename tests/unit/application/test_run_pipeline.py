@@ -1,5 +1,5 @@
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -62,6 +62,8 @@ from adops.application.ports import (
     LoadRecord,
     Orchestrator,
     ProjectFiles,
+    ProjectReadError,
+    ResolvedCommunitySource,
     ResolvedConnection,
     ResolvedDuckDb,
     ResolvedMongo,
@@ -118,6 +120,12 @@ from adops.domain.accepted_change_record import AcceptedChangeRecord, parse_chan
 from adops.domain.branch_environment import STAGE, SchemaLayout, read_layout
 from adops.domain.checks import CheckName, CheckResult, CheckStatus, SourceFacts
 from adops.domain.document_shape import ChildLoadFacts
+from adops.domain.environment import (
+    CommunitySourceConnection,
+    MongoDbConnection,
+    PostgresConnection,
+    SourceConnection,
+)
 from adops.domain.errors import PipelineValidationError
 from adops.domain.heavy_read import HeavyFacts, ReadKind, judge_heavy_read
 from adops.domain.loader import load_pipeline, load_project_settings
@@ -1292,6 +1300,104 @@ def test_a_resolved_mongodb_source_never_prints_its_connection_string():
     assert MONGO_SENTINEL not in repr(planned_mongo_step())
 
 
+COMMUNITY_TOKEN = "tok-S3NTINEL-AAAA"
+COMMUNITY_KEY = "key-S3NTINEL-BB"
+
+
+def community_source(*secrets: str) -> ResolvedCommunitySource:
+    return ResolvedCommunitySource(
+        connector="source-faker",
+        manifest=None,
+        version="7.2.4",
+        config={"count": 5, "auth": {"token": COMMUNITY_TOKEN}, "keys": [{"key": COMMUNITY_KEY}]},
+        secrets=secrets or (COMMUNITY_TOKEN, COMMUNITY_KEY),
+    )
+
+
+def planned_community_step(
+    source: ResolvedCommunitySource | None = None, store=None, records=()
+) -> PlannedStep:
+    return PlannedStep(
+        load_pipeline(PIPELINE).steps[0],
+        community_source() if source is None else source,
+        ResolvedConnection("h", 1, "d", "u", WAREHOUSE_PASSWORD),
+        "shop",
+        FakeSnapshotStore() if store is None else store,
+        FixedClock(),
+        "dev",
+        tuple(records),
+    )
+
+
+def test_every_community_config_secret_is_masked_in_a_step_error_before_urls():
+    leak = Exception(
+        f"token {COMMUNITY_TOKEN} rejected; key {COMMUNITY_KEY} at "
+        f"https://api.example/v1?key={COMMUNITY_KEY}"
+    )
+    sync = RecordingSync(fail_preflight_of={"customers": leak})
+
+    with pytest.raises(SyncFailedError) as raised:
+        planned_community_step()(sync)
+
+    assert str(raised.value) == "Step customers: Exception: token *** rejected; key *** at ***"
+    assert "S3NTINEL" not in repr(planned_community_step())
+
+
+def test_an_empty_community_secret_does_not_mask_every_gap_in_a_step_error():
+    sync = RecordingSync(fail_preflight_of={"customers": Exception(f"bad {COMMUNITY_TOKEN}")})
+
+    with pytest.raises(SyncFailedError) as raised:
+        planned_community_step(community_source("", COMMUNITY_TOKEN))(sync)
+
+    assert str(raised.value) == "Step customers: Exception: bad ***"
+
+
+def test_a_community_step_takes_the_sql_path_not_the_document_path():
+    store = FakeSnapshotStore()
+    step = planned_community_step(store=store)
+
+    outcome = step(RecordingSync())
+
+    assert outcome.checks
+    assert all(check.status is CheckStatus.PASS for check in outcome.checks)
+    assert step._document_tables({"customers": SourceFacts(True, frozenset({"id"}))}) is None
+    assert store.saves == [("shop", "shop", "customers")]
+
+
+def test_the_plan_gives_a_community_step_only_records_of_its_own_tables():
+    settings = SETTINGS.replace(
+        "    sources:\n",
+        "    sources:\n      faker: {type: airbyte, connector: source-faker, version: 7.2.4,"
+        " config: {auth: {token_env: FAKER_TOKEN}}}\n",
+        1,
+    )
+    pipeline = (
+        "name: shop\nsteps:\n  - name: people\n    source: faker\n    tables:\n"
+        "      - {name: users, mode: full_refresh, primary_key: id}\n"
+    )
+    records = [
+        AcceptedChangeRecord("r-users", "faker", "users", ()),
+        AcceptedChangeRecord("r-child", "faker", "users__emails", ()),
+    ]
+
+    plan = _build_plan(
+        load_pipeline(pipeline),
+        "dev",
+        load_project_settings(settings).environments["dev"],
+        {**ENV, "FAKER_TOKEN": COMMUNITY_TOKEN},
+        FakeSnapshotStore(),
+        FixedClock(),
+        None,
+        None,
+        records=records,
+    )
+
+    [step] = plan.steps
+    assert isinstance(step.source, ResolvedCommunitySource)
+    assert step.source.config == {"auth": {"token": COMMUNITY_TOKEN}}
+    assert [record.id for record in step.records] == ["r-users"]
+
+
 def test_a_duckdb_run_leaves_error_text_without_secrets_unchanged():
     sync = RecordingSync(fail_sync_of={"customers": RuntimeError("disk full")})
 
@@ -1703,7 +1809,7 @@ def run_branch(
     env=BRANCH_ENV,
 ) -> RunResult:
     fingerprinting = StepFingerprinting(store, files)
-    branch = plan_branch_run(BRANCH_PIPELINE, BRANCH, fingerprinting, BUILTIN_RULES)
+    branch = plan_branch_run(BRANCH_PIPELINE, BRANCH, fingerprinting, BUILTIN_RULES, {})
     return run_pipeline(
         BRANCH_PIPELINE,
         settings,
@@ -1777,7 +1883,7 @@ def test_the_fingerprint_stage_saves_is_the_one_a_branch_compares():
     run_with_fingerprints(store, files)
 
     branch = plan_branch_run(
-        BRANCH_PIPELINE, BRANCH, StepFingerprinting(store, files), BUILTIN_RULES
+        BRANCH_PIPELINE, BRANCH, StepFingerprinting(store, files), BUILTIN_RULES, {}
     )
 
     assert branch == BranchRun(BRANCH, fingerprints_of(files), None)
@@ -1789,7 +1895,7 @@ def test_a_changed_dbt_file_changes_only_the_transform_steps_fingerprint():
 
     edited = dbt_files(model=b"select 2")
     branch = plan_branch_run(
-        BRANCH_PIPELINE, BRANCH, StepFingerprinting(store, edited), BUILTIN_RULES
+        BRANCH_PIPELINE, BRANCH, StepFingerprinting(store, edited), BUILTIN_RULES, {}
     )
 
     assert branch.first_changed == 1
@@ -1852,7 +1958,7 @@ def test_a_branch_before_any_stage_run_rebuilds_every_step_from_the_real_source(
     sync, orchestrator, engine = RecordingSync(), CountingOrchestrator(), FakeReverseSync()
 
     branch = plan_branch_run(
-        BRANCH_PIPELINE, BRANCH, StepFingerprinting(store, files), BUILTIN_RULES
+        BRANCH_PIPELINE, BRANCH, StepFingerprinting(store, files), BUILTIN_RULES, {}
     )
     result = run_branch(store, files, sync, orchestrator, engine)
 
@@ -2716,7 +2822,7 @@ def test_a_branch_run_after_a_failed_stage_run_forgets_nothing_and_rebuilds_from
     stage_calls = list(store.calls)
 
     fingerprinting = StepFingerprinting(store, files)
-    branch = plan_branch_run(FOUR_STEP_PIPELINE, BRANCH, fingerprinting, BUILTIN_RULES)
+    branch = plan_branch_run(FOUR_STEP_PIPELINE, BRANCH, fingerprinting, BUILTIN_RULES, {})
     result = run_four_steps(store, files, BRANCH, branch=branch)
 
     assert branch.first_changed == 2
@@ -2972,7 +3078,7 @@ def test_branch_runs_record_no_load():
         FakeTransform(),
         FakeReverseSync(),
         fingerprinting,
-        plan_branch_run(BRANCH_PIPELINE, BRANCH, fingerprinting, BUILTIN_RULES),
+        plan_branch_run(BRANCH_PIPELINE, BRANCH, fingerprinting, BUILTIN_RULES, {}),
         load_history=history,
     )
 
@@ -3055,7 +3161,7 @@ def test_a_branch_run_exports_no_telemetry_and_has_no_run_id():
         FakeTransform(),
         FakeReverseSync(),
         fingerprinting,
-        plan_branch_run(BRANCH_PIPELINE, BRANCH, fingerprinting, BUILTIN_RULES),
+        plan_branch_run(BRANCH_PIPELINE, BRANCH, fingerprinting, BUILTIN_RULES, {}),
         load_history=FakeLoadHistory(),
         telemetry=telemetry,
     )
@@ -4246,7 +4352,9 @@ def plan_keep_branch(
     pipeline_text = keep_pipeline(keep_in)
     current = dict(current_fingerprints(load_pipeline(pipeline_text).steps, files, BUILTIN_RULES))
     store = FakeFingerprintStore({"shop": {**current, **changed}})
-    return plan_branch_run(pipeline_text, BRANCH, StepFingerprinting(store, files), BUILTIN_RULES)
+    return plan_branch_run(
+        pipeline_text, BRANCH, StepFingerprinting(store, files), BUILTIN_RULES, {}
+    )
 
 
 @pytest.mark.parametrize(
@@ -4275,7 +4383,9 @@ def test_a_hash_only_pii_setting_does_not_make_a_branch_re_sync():
     current = dict(current_fingerprints(load_pipeline(pipeline_text).steps, files, BUILTIN_RULES))
     store = FakeFingerprintStore({"shop": {**current, "report": "old"}})
 
-    branch = plan_branch_run(pipeline_text, BRANCH, StepFingerprinting(store, files), BUILTIN_RULES)
+    branch = plan_branch_run(
+        pipeline_text, BRANCH, StepFingerprinting(store, files), BUILTIN_RULES, {}
+    )
 
     assert branch.first_changed == 3
 
@@ -5351,3 +5461,178 @@ def test_an_approved_reload_relaxes_dropped_columns_and_then_drops_the_table():
         "sync",
     ]
     assert sync.nullable == [("orders", "orders", ("old",))]
+
+
+FAKER_TOKEN_SOURCE = (
+    "      faker: {{type: airbyte, connector: source-faker, version: {version},"
+    " config: {{count: 100, api_token_env: FAKER_TOKEN}}}}\n"
+)
+FAKER_PIPELINE = (
+    "name: shop\nsteps:\n  - name: people\n    source: faker\n    tables:\n"
+    "      - {name: customers, mode: full_refresh, primary_key: id}\n"
+)
+
+
+def faker_stage_settings(version: str = "7.2.4") -> str:
+    stage = BRANCH_SETTINGS.split("  stage:")[1]
+    with_faker = stage.replace(
+        "    sources:",
+        "    sources:\n" + FAKER_TOKEN_SOURCE.format(version=version).rstrip("\n"),
+        1,
+    )
+    return BRANCH_SETTINGS.split("  stage:")[0] + "  stage:" + with_faker
+
+
+def saved_faker_fingerprint(version: str = "7.2.4", token: str = COMMUNITY_TOKEN) -> str:
+    store = FakeFingerprintStore()
+    result = run_pipeline(
+        FAKER_PIPELINE,
+        faker_stage_settings(version),
+        STAGE,
+        {**BRANCH_ENV, "FAKER_TOKEN": token},
+        RecordingSync(),
+        FakeSnapshotStore(),
+        FixedClock(),
+        fingerprinting=StepFingerprinting(store, FakeProjectFiles()),
+    )
+    assert result.succeeded
+    return store.fingerprints["shop"]["people"]
+
+
+def test_a_stage_run_saves_a_community_steps_fingerprint_with_stages_source_settings():
+    settings = load_project_settings(faker_stage_settings())
+    [(_, expected)] = current_fingerprints(
+        load_pipeline(FAKER_PIPELINE).steps,
+        FakeProjectFiles(),
+        BUILTIN_RULES,
+        settings.environments[STAGE].sources,
+    )
+
+    assert saved_faker_fingerprint() == expected
+    assert saved_faker_fingerprint(version="7.2.5") != expected
+
+
+def test_a_new_secret_value_behind_the_same_reference_keeps_the_saved_fingerprint():
+    assert saved_faker_fingerprint(token="a-rotated-token") == saved_faker_fingerprint()
+
+
+def community_connection(**settings: object) -> CommunitySourceConnection:
+    return CommunitySourceConnection.model_validate(
+        {
+            "type": "airbyte",
+            "connector": "source-faker",
+            "version": "7.2.4",
+            "config": {"count": 100, "api_token_env": "FAKER_TOKEN"},
+            **settings,
+        }
+    )
+
+
+def manifest_connection(manifest: str) -> CommunitySourceConnection:
+    return CommunitySourceConnection.model_validate(
+        {"type": "airbyte", "manifest": manifest, "version": "6.48.0"}
+    )
+
+
+def faker_fingerprint(connection: SourceConnection, files: FakeProjectFiles | None = None) -> str:
+    [(_, fingerprint)] = current_fingerprints(
+        load_pipeline(FAKER_PIPELINE).steps,
+        files or FakeProjectFiles(),
+        BUILTIN_RULES,
+        {"faker": connection},
+    )
+    return fingerprint
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"version": "7.2.5"},
+        {"config": {"count": 200, "api_token_env": "FAKER_TOKEN"}},
+        {"config": {"count": 100, "api_token_env": "OTHER_TOKEN"}},
+    ],
+)
+def test_a_community_setting_change_changes_its_sync_steps_fingerprint(change):
+    assert faker_fingerprint(community_connection(**change)) != faker_fingerprint(
+        community_connection()
+    )
+
+
+def test_a_community_step_without_its_source_in_the_mapping_keeps_its_plain_fingerprint():
+    steps = load_pipeline(FAKER_PIPELINE).steps
+
+    assert current_fingerprints(steps, FakeProjectFiles(), BUILTIN_RULES, {}) == (
+        current_fingerprints(steps, FakeProjectFiles(), BUILTIN_RULES)
+    )
+
+
+def test_postgres_and_mongo_steps_keep_their_fingerprints_with_the_sources_given():
+    pipeline = load_pipeline(
+        "name: shop\nsteps:\n"
+        "  - name: customers\n    source: shop\n    tables:\n"
+        "      - {name: customers, mode: full_refresh, primary_key: id}\n"
+        "  - name: events\n    source: events\n    tables:\n"
+        "      - {name: events, mode: full_refresh, primary_key: _id}\n"
+    )
+    sources: dict[str, SourceConnection] = {
+        "shop": PostgresConnection.model_validate(
+            {
+                "type": "postgres",
+                "host": "localhost",
+                "port": 5432,
+                "database": "shop",
+                "user": "shop",
+                "password_env": "SHOP_DB_PASSWORD",
+            }
+        ),
+        "events": MongoDbConnection.model_validate(
+            {"type": "mongodb", "connection_string_env": "EVENTS_URL", "database": "events"}
+        ),
+    }
+
+    assert current_fingerprints(pipeline.steps, FakeProjectFiles(), BUILTIN_RULES, sources) == (
+        current_fingerprints(pipeline.steps, FakeProjectFiles(), BUILTIN_RULES)
+    )
+
+
+MANIFEST = "connectors/api.yaml"
+
+
+def manifest_files(content: bytes = b"version: 1\n") -> FakeProjectFiles:
+    return FakeProjectFiles({MANIFEST: {"api.yaml": content}})
+
+
+def test_only_the_manifest_file_is_read_and_keyed_by_its_project_path(monkeypatch):
+    files = manifest_files()
+    seen: list[Mapping[str, bytes]] = []
+
+    def recording(step_json, step_files, rules=None, source_json=None):
+        seen.append(dict(step_files))
+        return "digest"
+
+    monkeypatch.setattr(run_pipeline_module, "step_fingerprint", recording)
+    faker_fingerprint(manifest_connection(MANIFEST), files)
+
+    assert files.reads == [MANIFEST]
+    assert seen == [{MANIFEST: b"version: 1\n"}]
+
+
+def test_a_one_byte_manifest_edit_changes_the_fingerprint():
+    connection = manifest_connection(MANIFEST)
+
+    assert faker_fingerprint(connection, manifest_files(b"version: 2\n")) != faker_fingerprint(
+        connection, manifest_files()
+    )
+
+
+def test_a_root_level_manifest_reads_only_that_file():
+    files = FakeProjectFiles({"api.yaml": {"api.yaml": b"version: 1\n"}})
+
+    faker_fingerprint(manifest_connection("api.yaml"), files)
+
+    assert files.reads == ["api.yaml"]
+
+
+def test_a_manifest_missing_from_the_project_is_a_project_read_error_naming_it():
+    with pytest.raises(ProjectReadError, match="connectors/api.yaml"):
+        faker_fingerprint(manifest_connection(MANIFEST), FakeProjectFiles())

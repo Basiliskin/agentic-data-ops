@@ -34,7 +34,7 @@ The original text named a single `env_<branch>` schema created by CI and dropped
 ## Clarification (2026-11-27)
 
 - **prod saves fingerprints too.** stage and prod both save a Step's Step Fingerprint in their own `adops._adops_step_fingerprints` after its Checks pass, so a deploy to either can rerun only its Changed Steps (ADR-0014 clarification of 2026-11-27). Branch Environments still compare against stage's fingerprints only and still never write them.
-- **Each deploy also saves a Deploy State** in that Environment's `adops._adops_deploy_state`: a Settings Marker (a hash of that Environment's block in `adops.yaml`, the time zone and the alert webhook setting) and the Accepted-Change Record ids it has already run with. Fingerprint rows of Steps that no longer exist are ignored, not deleted.
+- **Each deploy also saves a Deploy State** in that Environment's `adops._adops_deploy_state`: a Settings Marker (a hash of that Environment's block in `adops.yaml`, the time zone and the alert webhook setting) and the Accepted-Change Record ids it has already run with. Community Source entries are not in the Settings Marker, because the Step Fingerprints of the Sync Steps that read them cover them (ADR-0024). Fingerprint rows of Steps that no longer exist are ignored, not deleted.
 
 ## Clarification (2026-11-28)
 

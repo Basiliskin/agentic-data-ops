@@ -25,11 +25,12 @@ class HeavyAction(StrEnum):
 
 WARN_ONLY_KINDS = frozenset({EnvironmentKind.STAGE, EnvironmentKind.PROD})
 UNAPPROVED_OUTCOMES = frozenset({HeavyOutcome.UNAPPROVED, HeavyOutcome.STALE})
+QUIET_OUTCOMES = frozenset({HeavyOutcome.LIGHT, HeavyOutcome.APPROVED, HeavyOutcome.NOT_JUDGED})
 
 
 def heavy_action(verdict: HeavyVerdict, kind: EnvironmentKind) -> HeavyAction | None:
     """What a read does about its verdict; None when there is nothing to say."""
-    if verdict.outcome in (HeavyOutcome.LIGHT, HeavyOutcome.APPROVED):
+    if verdict.outcome in QUIET_OUTCOMES:
         return None
     if verdict.outcome in UNAPPROVED_OUTCOMES and kind not in WARN_ONLY_KINDS:
         return HeavyAction.STOP

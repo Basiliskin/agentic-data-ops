@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from adops.domain.errors import RuleViolation
 
 ENV_VAR_NAME = r"^[A-Z][A-Z0-9_]*$"
+NOT_AN_ENV_VAR_NAME = "must be an environment variable name in UPPER_SNAKE_CASE"
 
 
 class SecretReference(BaseModel):
@@ -21,5 +22,5 @@ class SecretReference(BaseModel):
         if isinstance(data, dict):
             return data
         if not isinstance(data, str) or not re.fullmatch(ENV_VAR_NAME, data):
-            raise RuleViolation([((), "must be an environment variable name in UPPER_SNAKE_CASE")])
+            raise RuleViolation([((), NOT_AN_ENV_VAR_NAME)])
         return {"name": data}

@@ -34,6 +34,7 @@ STAGE, PROD, DEV, BRANCH, OTHER = EnvironmentKind
 EXPECTED = {
     HeavyOutcome.LIGHT: {STAGE: None, PROD: None, DEV: None, BRANCH: None, OTHER: None},
     HeavyOutcome.APPROVED: {STAGE: None, PROD: None, DEV: None, BRANCH: None, OTHER: None},
+    HeavyOutcome.NOT_JUDGED: {STAGE: None, PROD: None, DEV: None, BRANCH: None, OTHER: None},
     HeavyOutcome.UNAPPROVED: {STAGE: WARN, PROD: WARN, DEV: STOP, BRANCH: STOP, OTHER: STOP},
     HeavyOutcome.STALE: {STAGE: WARN, PROD: WARN, DEV: STOP, BRANCH: STOP, OTHER: STOP},
     HeavyOutcome.SIZE_UNKNOWN: {STAGE: WARN, PROD: WARN, DEV: WARN, BRANCH: WARN, OTHER: WARN},
