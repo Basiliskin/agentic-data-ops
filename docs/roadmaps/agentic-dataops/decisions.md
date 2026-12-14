@@ -361,3 +361,4 @@
 - 2026-12-14 | horizon 48 | A Community check that times out or errors at run preflight raises SourceUnreachable in CommunityFeed.preflight; discover/read errors and DltSync._guarded stay as they are — user choice
 - 2026-12-14 | horizon 48 | rethink-overruled: phase 6 bundles three first-run fixes despite the critic's blast-radius blocker, to keep h48 at 7 phases; each fix is a few lines with its own rubric dimension — user choice
 - 2026-12-14 | horizon 48 | An accepted Community retype of the primary key keeps the key column (new type hint, no variant); only non-key columns move to <col>__v_<type> — user choice
+- 2026-12-14 | horizon 48 | v1 is reached at horizon 48; later horizons extend and harden existing capabilities without changing the twelve v1 success items — user choice at REVISE-VISION
