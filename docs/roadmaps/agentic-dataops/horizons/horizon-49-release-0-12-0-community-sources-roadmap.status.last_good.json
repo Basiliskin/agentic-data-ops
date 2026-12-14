@@ -1,0 +1,140 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-49-release-0-12-0-community-sources-roadmap.json",
+  "roadmapTask": "Ship Community Sources as 0.12.0 and steady the flaky timing tests.",
+  "createdAt": "2026-12-14T10:39:18Z",
+  "updatedAt": "2026-12-14T12:59:37Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "steady-heavy-read-slot-waiter-test",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-14T10:39:18Z",
+      "baseRef": "9b4c94e9582d0df174948e88d84414e01e2144ef",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/{decisions,discoveries,state}.md and the horizon-49 roadmap json/md (planning output). Changed: tests/unit/infrastructure/test_heavy_read_slot.py (commit 9643031, local, not pushed). Adds wait_until_slot_lock_is_gone (polls SLOT_LOCKS, real time.sleep 0.05, 10 s monotonic deadline, pytest.fail); used after close in the waiter test (on_sleep fn, fires only at clock.now == 2*POLL), session-ends, connects-only-when-held, and second-holder tests (all four, since hold() releases by closing the connection). No assert changed.",
+      "unplannedFiles": [],
+      "gateRun": "20x loop: uv run pytest tests/unit/infrastructure/test_heavy_read_slot.py -k postgres -q || break (20/20, 5 tests each); uv run ruff check; uv run python scripts/identifier_guard.py; uv run pytest tests/unit --cov --cov-report=term-missing (5633 passed, 1 skipped, 100%)",
+      "completedAt": "2026-12-14T11:02:13Z",
+      "gradeResult": {
+        "phaseId": "steady-heavy-read-slot-waiter-test",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "waits-on-server-state-not-time",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "asserts-and-markers-unchanged",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "close-then-wait-at-every-racing-point",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "repeat-run-proof",
+            "score": 10,
+            "pass": true
+          }
+        ]
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "Helper waits for SLOT_LOCKS to be empty (any advisory lock in the db, not only the slot key); safe because each test gets its own database, but a future test holding another advisory lock there would fail after 10 s.",
+        "sizeChecks": []
+      }
+    },
+    {
+      "phaseId": "bump-version-and-0-12-community-wording",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-14T11:50:51Z",
+      "baseRef": "9643031382df570fd484deb51b1319137ef8e6c6",
+      "baseDirty": true,
+      "notes": "pre-dirty: decisions.md, discoveries.md, state.md, horizon-49 roadmap files (untracked) | Commit ce486aa (local, not pushed). Files: src/adops/__init__.py, README.md, site/index.html, site/llms-summary.md, GLOSSARY.md, docs/adr/0024-community-sources-run-as-separate-connector-programs.md, docs/playbooks/upgrade-a-server.md. Version 0.12.0; Community Sources described from 0.12.0; Connectors score kept 2/5 with a dated 0.12 re-check; upgrade notes in README + playbook. Gates run before commit: ruff, Identifier Guard, build_site (0 broken links, softwareVersion 0.12.0), unit 5633 passed 100% cov.",
+      "gateRun": [
+        {
+          "name": "uv-sync-reinstall",
+          "command": "uv sync --reinstall-package adops",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "unit (g1)",
+          "command": "ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "site-build",
+          "command": "uv run python scripts/build_site.py",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "bump-version-and-0-12-community-wording",
+        "dimensionScores": [
+          {
+            "dimensionId": "version-agrees-everywhere",
+            "score": 10,
+            "pass": true,
+            "evidence": "0.12.0 in __init__, metadata, built site JSON-LD, README status; re-checked on committed state; no test edited"
+          },
+          {
+            "dimensionId": "claims-match-what-ships",
+            "score": 9,
+            "pass": true,
+            "evidence": "no stale 'no SaaS API Sources'; .adops/connectors/ matches CONNECTORS_FOLDER; claims match ADR-0024; scorecard says 'pinned' not 'exact pin'"
+          },
+          {
+            "dimensionId": "upgrade-notes-are-actionable",
+            "score": 9,
+            "pass": true,
+            "evidence": "README + playbook give all four facts; no mention of PIP_*/proxy for restricted egress"
+          },
+          {
+            "dimensionId": "site-files-stay-in-step",
+            "score": 10,
+            "pass": true,
+            "evidence": "both files carry dated 0.12 re-check with stated reason; connectors 2/5 in both; competitor cells untouched; no llms.txt committed"
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "GLOSSARY '(from 0.12.0)' sits after the refusal clause, so it may read as the date of the pii:/heavy: refusal; cosmetic.",
+        "sizeChecks": [],
+        "simplerPath": ""
+      },
+      "completedAt": "2026-12-14T12:11:33Z"
+    },
+    {
+      "phaseId": "publish-adops-0-12-0",
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "startedAt": "2026-12-14T12:25:10Z",
+      "baseRef": "ce486aac12eaaae6ebf3407cfb8adc7935f585dc",
+      "baseDirty": true,
+      "notes": "pre-dirty: decisions.md, discoveries.md, state.md, horizon-49 roadmap files (untracked) | No source files changed. Local gates on ce486aa before push: ruff 0, identifier_guard 0, unit 5633 passed 100% cov (Postgres 55432). origin/main was 9b4c94e (ci 49263562320 + pages 49263562378 green). Asked the user (AskUserQuestion) before push; yes -> git push origin main 9b4c94e..ce486aa. ci 49287659412 all 8 jobs green on ce486aac12ea, first run, no rerun (e2e DuckDB 16m04s, e2e Postgres 17m04s, unit 12m59s); pages 49287659419 green. git show ce486aa:src/adops/__init__.py = 0.12.0. Second separate AskUserQuestion after CI green; yes -> git tag v0.12.0 ce486aac + git push origin v0.12.0. release.yml 49291561986 success (Tag matches package version, Build, Publish). Clean install: scratchpad venv Python 3.13.2, uv pip install --no-cache adops==0.12.0, adops --version 0.12.0, adops init --no-git + faker Source (type airbyte, source-faker 7.2.4) + faker_sync Pipeline, adops validate exit 0, no .adops/ folder afterwards. Live site: softwareVersion 0.12.0, Community x3 on home, llms.txt Community x5, no SaaS API Sources x0. Pending at closure: state.md line + commit.",
+      "unplannedFiles": []
+    }
+  ]
+}

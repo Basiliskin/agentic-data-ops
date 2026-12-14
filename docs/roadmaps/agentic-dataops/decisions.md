@@ -362,3 +362,5 @@
 - 2026-12-14 | horizon 48 | rethink-overruled: phase 6 bundles three first-run fixes despite the critic's blast-radius blocker, to keep h48 at 7 phases; each fix is a few lines with its own rubric dimension — user choice
 - 2026-12-14 | horizon 48 | An accepted Community retype of the primary key keeps the key column (new type hint, no variant); only non-key columns move to <col>__v_<type> — user choice
 - 2026-12-14 | horizon 48 | v1 is reached at horizon 48; later horizons extend and harden existing capabilities without changing the twelve v1 success items — user choice at REVISE-VISION
+- 2026-12-14 | horizon 49 | Release h48 Community Sources as adops 0.12.0 straight on main; proof bar = 0.11.0's (20 local passes, all 8 ci.yml runs + pages green on the tagged SHA, publish, clean 3.13 install validating a pinned Community Source) — user choice
+- 2026-12-14 | horizon 49 | Steady only the Heavy Read Slot Postgres tests (waiter + 2 siblings) by waiting until pg_locks shows the advisory lock gone; h45 wall-clock asserts and the community < 11 s assert stay — user choice

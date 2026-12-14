@@ -246,3 +246,6 @@
 - [landed] 2026-12-14 | horizon 48 | CommunityFeed builds ConnectorProgram with the fixed 10 s CHECK_LIMIT_SECONDS default; a test needs a CommunityFeed argument for a shorter limit (monkeypatching the constant does nothing)
 - [landed] 2026-12-14 | horizon 48 | missed-prereq: a retyped primary key under the variant rule leaves the key column empty and fails primary_key_not_null every run — the replan never asked about key columns [community_feed.py]
 - [landed] 2026-12-14 | horizon 48 | unit flake | test_heavy_read_slot.py postgres waiter test fails about 1 in 4 (sleeps [5,5,5] != [5,5]) at HEAD too [tests/unit/infrastructure/test_heavy_read_slot.py] → fix before relying on CI
+- 2026-12-14 | horizon 49 | Heavy Read Slot waiter flake: psycopg close() does not wait for Postgres to drop the session advisory lock, so the next pg_try_advisory_lock can fail once more; product code is correct
+- 2026-12-14 | horizon 49 | settings_marker() hashes are identical under v0.11.0 and HEAD for the demo and plain templates: upgrading a Project without Community Sources forces no full rerun
+- 2026-12-14 | horizon 49 | site/index.html:131 and site/llms-summary.md:46 still say 'no SaaS API Sources'; README and upgrade playbook lack 0.11.0->0.12.0 notes

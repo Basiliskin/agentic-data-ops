@@ -104,3 +104,5 @@
 - 2026-12-14 | horizon 48 | completed | 7 phases, 2 amendments, 0 overrides; connector-community suite green on draft PR #11 (8bc5f6c)
 - 2026-12-14 | horizon 48 | merged | PR #11 merged to main as 637010a
 - 2026-12-14 | horizon 48 | vision-revised | widened: Community Sources run pinned Airbyte connectors directly, not PyAirbyte; v1 reached at h48, later horizons extend and harden
+- 2026-12-14 | horizon 49 | planned | 3 phases (steady Heavy Read Slot Postgres tests, 0.12.0 bump + Community wording, publish 0.12.0) | gate passed, 1 major healed in place
+- 2026-12-14 | horizon 49 | completed | 3 phases, 0 amendments, 0 overrides; adops 0.12.0 on PyPI from tag v0.12.0 on ce486aa (ci 49287659412, pages 49287659419, release 49291561986 green)
