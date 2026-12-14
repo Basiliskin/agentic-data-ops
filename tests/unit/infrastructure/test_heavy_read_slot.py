@@ -1,3 +1,4 @@
+import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
@@ -267,6 +268,16 @@ SLOT_LOCKS = (
 )
 
 
+def wait_until_slot_lock_is_gone(postgres_warehouse) -> None:
+    """psycopg's close() returns before Postgres has dropped the session's advisory lock."""
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if postgres_warehouse.rows(SLOT_LOCKS) == []:
+            return
+        time.sleep(0.05)
+    pytest.fail("the Heavy Read Slot advisory lock was still held 10 s after its session closed")
+
+
 def test_postgres_slot_connects_only_when_held_and_holds_a_session_lock_on_its_key(
     postgres_warehouse, connections
 ) -> None:
@@ -281,6 +292,7 @@ def test_postgres_slot_connects_only_when_held_and_holds_a_session_lock_on_its_k
         ]
 
     assert connection.closed
+    wait_until_slot_lock_is_gone(postgres_warehouse)
     assert postgres_warehouse.rows(SLOT_LOCKS) == []
 
 
@@ -292,6 +304,7 @@ def test_postgres_second_holder_is_busy_until_the_first_exits(postgres_warehouse
         with pytest.raises(HeavyReadBusy):
             with slot.hold(0, Waits(), aside):
                 pytest.fail("two holders at once")
+    wait_until_slot_lock_is_gone(postgres_warehouse)
 
     with slot.hold(0, Waits(), aside):
         pass
@@ -309,6 +322,7 @@ def test_postgres_slot_is_freed_when_its_holders_session_ends(
         with slot.hold(0, Waits(), aside):
             pytest.fail("two holders at once")
     first_connection.close()
+    wait_until_slot_lock_is_gone(postgres_warehouse)
 
     with slot.hold(0, Waits(), aside):
         pass
@@ -321,7 +335,13 @@ def test_postgres_waiter_polls_inside_step_aside_and_takes_the_slot_once_freed(
     aside = StandAside()
     first = holding(postgres_slot(postgres_warehouse, FakeClock(aside)))
     clock = FakeClock(aside)
-    clock.on_sleep = lambda: clock.now >= 2 * POLL and first.close()
+
+    def free_the_slot_on_the_second_poll() -> None:
+        if clock.now == 2 * POLL:
+            first.close()
+            wait_until_slot_lock_is_gone(postgres_warehouse)
+
+    clock.on_sleep = free_the_slot_on_the_second_poll
     waits = Waits()
 
     with postgres_slot(postgres_warehouse, clock).hold(60, waits, aside):
