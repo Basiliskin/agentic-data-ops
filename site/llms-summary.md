@@ -1,7 +1,8 @@
 # adops
 
 > adops is an open-source, self-hosted ELT tool: it copies data from an app's database (Postgres,
-> MySQL/MariaDB, SQL Server or MongoDB) into a Postgres or DuckDB warehouse, transforms it with dbt, runs
+> MySQL/MariaDB, SQL Server or MongoDB), or from an API through a pinned Airbyte connector (from
+> 0.12.0), into a Postgres or DuckDB warehouse, transforms it with dbt, runs
 > data quality checks, schedules runs on Dagster and syncs results back (reverse ETL). Pipelines are
 > YAML files in Git, promoted dev → stage → prod through pull requests, and an AI assistant (such as
 > Claude Code, over MCP) builds and tests them in dev only.
@@ -15,6 +16,11 @@
   before it is loaded, and `redact:` rules (built-in email, phone, card, ip, iban, or your own
   regex) replace personal data inside free text. Unmarked columns get a warning when their names
   or a sample of their first 1,000 values look like personal data (counts only, never values).
+- Community Sources (from 0.12.0): `type: airbyte` reads an API through an Airbyte registry
+  connector that runs without Docker, or a YAML manifest in the Project, at an exact pinned
+  version, Full Refresh only; `pii:`, `heavy:` and Incremental are refused on its tables. The first
+  run of each pin installs it from PyPI into its own virtual environment under `.adops/connectors/`;
+  `adops validate` and test-connection never install anything.
 - Heavy Reads: a table read over `heavy_limit` (default 1 million rows or 1 GB) needs a `heavy:`
   approval on the table in its Pipeline file, such as
   `heavy: {reason: finance needs the full history, approved_at_size: 3M rows}`, agreed by a person
@@ -33,7 +39,9 @@
   for 0.9, scores kept; re-checked 2026-12-11 for 0.10, scores kept: reliability for Heavy Reads,
   which keep Yesterday's Table on a failed heavy Full Refresh but still run on one VM, and data
   privacy for PII protection before load; re-checked 2026-12-13 for 0.11, scores kept: reliability
-  for the Heavy Read Stop and the Heavy Read Alert, but still one VM and no failover) against
+  for the Heavy Read Stop and the Heavy Read Alert, but still one VM and no failover; re-checked
+  2026-12-14 for 0.12, score kept: connectors, as Community Sources read APIs through pinned
+  Airbyte connectors but Full Refresh only and only connectors that run without Docker) against
   mature SaaS taken together, then
   a feature table against Fivetran, dbt Cloud, Dagster+, Hightouch, Monte Carlo and DIY Airbyte +
   Airflow.
@@ -43,7 +51,8 @@
   small startup 5/3, large enterprise 2/5.
 - Where adops is behind: self-hosted only with community support and no SLA; 4 database
   Sources (Postgres, MySQL/MariaDB, SQL Server, MongoDB) and a Postgres or DuckDB warehouse only;
-  no SaaS API Sources; volume checks cover synced tables in stage and prod only, with no
+  APIs only through Community Sources: Full Refresh only, an exact pinned version, and only Airbyte
+  connectors that run without Docker (no PII rules or Heavy Approvals on their tables); volume checks cover synced tables in stage and prod only, with no
   lineage-wide incident view; no web app of its own (CLI, Dagster UI, Claude Code); no SSO or user roles.
 - Prices as of 2026-12-04, from each vendor's public pricing page: Fivetran Free $0 up to 500,000
   MAR, paid plans quote only; dbt Cloud Developer free, Starter $100 per user per month; Dagster+

@@ -8,7 +8,8 @@
 ![adops overview: Sources flow through dlt extract and load, dbt transform, Dagster orchestration, data quality checks and reverse ETL, with an AI assistant on top](https://raw.githubusercontent.com/Basiliskin/agentic-data-ops/main/assets/agentic-dataops-platform-overview.png)
 
 **adops** is an open-source **ELT / ETL tool** for data engineering that you run on your own
-machines. It copies data from your app's database (Postgres, MySQL/MariaDB, SQL Server or MongoDB) into a
+machines. It copies data from your app's database (Postgres, MySQL/MariaDB, SQL Server or MongoDB), or
+from an API through a pinned Airbyte connector (a Community Source, from 0.12.0), into a
 **data warehouse** (Postgres or DuckDB), transforms it with **dbt**, runs **data quality checks**
 that stop bad data before it spreads, and sends the results back into your app (**reverse ETL**).
 Pipelines are YAML files in Git, scheduled by **Dagster**, promoted from dev to stage to prod through
@@ -18,7 +19,7 @@ One `uv tool install adops` gives you the whole data pipeline: extract and load,
 schedule, deploy and reverse sync, already wired together. You don't have to connect a loader (such
 as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yourself.
 
-> **Status: 0.11.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
+> **Status: 0.12.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
 > through GitHub (pull request → stage → release → prod) is proven on real self-hosted runners.
 > `adops init` starts your own Project with a working Starter Pipeline, and `adops upgrade` keeps
 > it current. Docs and a comparison with SaaS tools: https://basiliskin.github.io/agentic-data-ops/
@@ -324,7 +325,7 @@ can be committed safely.
 
 ### Read an API with a Community Source
 
-A Community Source (`type: airbyte`) reads an API or SaaS app through an Airbyte connector that runs
+From 0.12.0, a Community Source (`type: airbyte`) reads an API or SaaS app through an Airbyte connector that runs
 without Docker: a connector from the Airbyte registry, or a YAML manifest you keep in the Project.
 Each needs an exact `version`: the connector's own, or for a manifest the `airbyte-cdk` version that
 runs it. In `config`, a key ending in `_env` names a variable in `.env`:
@@ -475,6 +476,19 @@ before each such read, on every run until the table is approved. The exact rules
 [ADR-0018](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md).
 
 ## Upgrade a Project to a new adops release
+
+### Upgrading from 0.11.0: Community Sources need PyPI once per pin
+
+0.12.0 adds [Community Sources](#read-an-api-with-a-community-source). Nothing changes for a Project
+that has none: upgrading it forces no extra full rerun.
+
+If you add one, the first run of each pinned connector version installs it from PyPI into its own
+virtual environment under `.adops/connectors/`. The machine doing that run (your laptop, the GitHub
+runner, or the stage and prod Server) needs access to PyPI for that first run only; later runs of the
+same pin reuse the install. `adops validate` and test-connection never install anything.
+
+Community Source entries are not part of the Settings Marker, the digest of `adops.yaml` whose change
+reruns every Pipeline. Editing one reruns only the Steps that read that Source, not the whole Project.
 
 ### Upgrading from 0.10.0: fix sample reasons first
 

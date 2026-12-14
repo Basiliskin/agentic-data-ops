@@ -1,5 +1,7 @@
 # Community Sources run pinned Airbyte connectors as separate programs, without PyAirbyte
 
+Ships in 0.12.0.
+
 ADR-0012 planned Community Sources (Airbyte connectors that run without Docker: Python connectors and YAML-manifest connectors) through the PyAirbyte library. That library cannot share adops's lock file: PyAirbyte 0.71.3 pins `duckdb==1.4.3`, `opentelemetry-sdk==1.39.1`, `rich<14`, `sqlalchemy==2.0.43` and `uv<0.9`, while adops's lock holds duckdb 1.5.6, opentelemetry-sdk 1.45.2, rich 15 and sqlalchemy 2.1.9, and its CI runs uv 0.11. An optional extra does not help, because uv locks every extra together. So adops does not import PyAirbyte. It installs each pinned connector into its own virtual environment and runs it as a separate program over the Airbyte protocol (`check`, `discover`, `read`, one JSON message per line), behind the same Sync port as dlt.
 
 ```yaml

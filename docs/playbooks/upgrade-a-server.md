@@ -27,6 +27,12 @@ rebuild.
   [If the upgrade is merged and the Server's version breaks the new rules](#if-the-upgrade-is-merged-and-the-servers-version-breaks-the-new-rules).
   Next time, [fix them before the upgrade](https://github.com/Basiliskin/agentic-data-ops#upgrading-from-0100-fix-sample-reasons-first)
   and the rebuild needs no detour.
+- For 0.11.0 to 0.12.0 there is nothing to fix first. A Project without Community Sources gets no
+  extra full rerun from the upgrade. If the Project has Community Sources (`type: airbyte`), the
+  Server container needs access to PyPI the first time it runs each pinned connector version: that
+  run installs it into its own virtual environment under `.adops/connectors/`, and later runs of the
+  same pin reuse it. Editing a Community Source entry reruns only the Steps that read it, because
+  those entries are not part of the Settings Marker.
 
 ## Rebuild the Server at the merged commit
 

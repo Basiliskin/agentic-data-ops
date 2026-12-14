@@ -55,11 +55,11 @@ A CI job that runs the Connector Test Suite for one Source type against a real d
 _Avoid_: e2e job, matrix entry
 
 **Community Source**:
-A Source read by an Airbyte connector that runs without Docker (a registry connector such as `source-faker`, or a YAML manifest in the Project), installed by adops at a Connector Version Pin and run as a separate program. Full Refresh only; `pii:` and `heavy:` are refused on its tables.
+A Source read by an Airbyte connector that runs without Docker (a registry connector such as `source-faker`, or a YAML manifest in the Project), installed by adops at a Connector Version Pin and run as a separate program. Full Refresh only; `pii:` and `heavy:` are refused on its tables (from 0.12.0).
 _Avoid_: unsupported, experimental, beta, PyAirbyte source
 
 **Connector Version Pin**:
-The exact `version` a Community Source must name: the connector's version, or the `airbyte-cdk` version for a YAML manifest. Each pin gets its own Connector Install under `.adops/connectors/`, built on the first run that needs it.
+The exact `version` a Community Source must name: the connector's version, or the `airbyte-cdk` version for a YAML manifest. Each pin gets its own Connector Install under `.adops/connectors/`, built on the first run that needs it (from 0.12.0).
 _Avoid_: connector version range, latest
 
 **Connector Install**:
