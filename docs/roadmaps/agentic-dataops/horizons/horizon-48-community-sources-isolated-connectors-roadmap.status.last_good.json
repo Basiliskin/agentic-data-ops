@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-48-community-sources-isolated-connectors-roadmap.json",
   "roadmapTask": "Docker-free Community Sources (MAP #48): Sync Full Refresh tables from a version-pinned, Docker-free Airbyte Community Source (Python or YAML-manifest connector) run directly by adops in an isolated Connector Install, behind the same Sync port, with the same Checks, Breaking Change rules, test-connection reply and secret sanitizing; validate refuses pii:, heavy:, Incremental and missing/non-exact versions; proven with real source-faker and a local YAML manifest in its own CI job.",
   "createdAt": "2026-12-13T14:45:56Z",
-  "updatedAt": "2026-12-14T08:36:31Z",
+  "updatedAt": "2026-12-14T08:58:29Z",
   "roadmapRevision": 2,
   "phases": [
     {
@@ -456,12 +456,12 @@
     },
     {
       "phaseId": "community-connector-suite",
-      "status": "awaiting-verification",
+      "status": "done",
       "attempts": 2,
       "startedAt": "2026-12-14T08:31:22Z",
       "baseRef": "7d5694fed140c6d8cfe5f80b1310f823081d9616",
       "baseDirty": true,
-      "notes": "Already dirty at start: h48 phases 1-5 uncommitted changes and memory docs. Snapshot before this phase: git stash create 1fef253 (diff against it for this phase only). Done so far (kept on disk for the retry): tests/connectors/test_community_sources.py (9 community tests: faker 25 users/products seed 7, manifest Checks, duplicate id, type change in stage + record, test-connection ok/unreachable<11s/not installed, token search over CLI/Run Logs/MCP replies/errors/caplog, pin-bump prune), tests/connectors/community/{http_server.py,manifest.yaml}, ci.yml connector-community job, ADR-0024 (new), ADR-0012 status note, ADR-0022 line, GLOSSARY (Community Source, Connector Version Pin, Connector Install, Sync, Connector Test Suite/Job), README Community Source section (examples pass adops validate; refusals checked against validate output). 8/9 pass locally; the type-change test fails on the bug and is the regression test for the fix phase. Selections: -k mongodb/mysql/mssql identical with and without the new file. Also found (blockers.md): a run with the Source server down says 'preflight failed', not 'Source is unreachable'. | REPLAN rev 1 (2026-12-14): blocked after attempt 1 on REPLAN_REQUIRED; returned to not-started behind new phase community-retype-variant-columns. Previous blockedReason: REPLAN_REQUIRED: the real manifest connector shows an accepted Breaking Change (amount bigint -> text, values like '10 EUR') fails every later load ('load failed', DuckDB cannot convert to INT64): community_feed.column_hints passes the new type as a dlt hint, overriding the stored column, so dlt never adds the amount__v_text variant ADR-0017 promises. Fixing src code is outside this tests+docs phase; user chose to add a small fix phase before it. | REPLAN rev 2 (2026-12-14): contract replaced. Adds a required stage deploy case (config change reruns from the shop Sync Step), asserts the down-Source run says 'Source is unreachable', fixes ADR-0024 line 36 and ADR-0006 Deploy State bullet. | Attempt 2 (2026-12-14): files: tests/connectors/test_community_sources.py (10 community tests; new: down-Source run error asserted 'Pipeline shop, Step sync_customers, table customers: Source is unreachable'; stage deploy case deploy_to_stage changed=True + save_settings_marker: page_size 2->3 reruns only sync_customers, sync_faker UNCHANGED), tests/connectors/community/manifest.yaml (optional page_size config sent as per_page), tests/connectors/community/http_server.py (honours per_page), docs/adr/0024 (Step Fingerprint paragraph: Community entries out of the Settings Marker), docs/adr/0006 (Deploy State bullet line); attempt-1 files unchanged (ci.yml, ADR-0012, ADR-0022, GLOSSARY, README). src/ and tests/unit diffs since snapshot 1fef253 are phase 6's. All 10 community tests pass locally (attempt-1 9 + deploy case).",
+      "notes": "Already dirty at start: h48 phases 1-5 uncommitted changes and memory docs. Snapshot before this phase: git stash create 1fef253 (diff against it for this phase only). Done so far (kept on disk for the retry): tests/connectors/test_community_sources.py (9 community tests: faker 25 users/products seed 7, manifest Checks, duplicate id, type change in stage + record, test-connection ok/unreachable<11s/not installed, token search over CLI/Run Logs/MCP replies/errors/caplog, pin-bump prune), tests/connectors/community/{http_server.py,manifest.yaml}, ci.yml connector-community job, ADR-0024 (new), ADR-0012 status note, ADR-0022 line, GLOSSARY (Community Source, Connector Version Pin, Connector Install, Sync, Connector Test Suite/Job), README Community Source section (examples pass adops validate; refusals checked against validate output). 8/9 pass locally; the type-change test fails on the bug and is the regression test for the fix phase. Selections: -k mongodb/mysql/mssql identical with and without the new file. Also found (blockers.md): a run with the Source server down says 'preflight failed', not 'Source is unreachable'. | REPLAN rev 1 (2026-12-14): blocked after attempt 1 on REPLAN_REQUIRED; returned to not-started behind new phase community-retype-variant-columns. Previous blockedReason: REPLAN_REQUIRED: the real manifest connector shows an accepted Breaking Change (amount bigint -> text, values like '10 EUR') fails every later load ('load failed', DuckDB cannot convert to INT64): community_feed.column_hints passes the new type as a dlt hint, overriding the stored column, so dlt never adds the amount__v_text variant ADR-0017 promises. Fixing src code is outside this tests+docs phase; user chose to add a small fix phase before it. | REPLAN rev 2 (2026-12-14): contract replaced. Adds a required stage deploy case (config change reruns from the shop Sync Step), asserts the down-Source run says 'Source is unreachable', fixes ADR-0024 line 36 and ADR-0006 Deploy State bullet. | Attempt 2 (2026-12-14): files: tests/connectors/test_community_sources.py (10 community tests; new: down-Source run error asserted 'Pipeline shop, Step sync_customers, table customers: Source is unreachable'; stage deploy case deploy_to_stage changed=True + save_settings_marker: page_size 2->3 reruns only sync_customers, sync_faker UNCHANGED), tests/connectors/community/manifest.yaml (optional page_size config sent as per_page), tests/connectors/community/http_server.py (honours per_page), docs/adr/0024 (Step Fingerprint paragraph: Community entries out of the Settings Marker), docs/adr/0006 (Deploy State bullet line); attempt-1 files unchanged (ci.yml, ADR-0012, ADR-0022, GLOSSARY, README). src/ and tests/unit diffs since snapshot 1fef253 are phase 6's. All 10 community tests pass locally (attempt-1 9 + deploy case). | Stage V: graded 9/8/9/9, candid Go; CI not yet run (no push/PR); compensation: delete the connector-community job from ci.yml.",
       "failures": [
         {
           "at": "2026-12-14T07:10:58Z",
@@ -471,9 +471,76 @@
           "detail": "accepted Community retype bigint->text with non-numeric values: Step fails 'load failed' (DuckDB Conversion Error to INT64); column_hints override the stored type, no variant column",
           "resolvedBy": "replan",
           "resolution": "REPLAN rev 1 added phase community-retype-variant-columns (variant columns for an accepted retype) before this suite; the suite now depends on it"
+        },
+        {
+          "at": "2026-12-14T08:58:29Z",
+          "attempt": 2,
+          "by": "execute",
+          "kind": "gate",
+          "gate": "uv run pytest tests/unit --cov",
+          "detail": "test_heavy_read_slot.py::test_postgres_waiter_polls_inside_step_aside_and_takes_the_slot_once_freed: sleeps [5,5,5] != [5,5] (pre-existing flake, about 1 in 4 at HEAD 7d5694f)",
+          "resolvedBy": "retry",
+          "resolution": "Rerun green (5633 passed, 100% coverage); file unchanged since h43, not this phase's code"
         }
       ],
-      "unplannedFiles": []
+      "unplannedFiles": [],
+      "completedAt": "2026-12-14T08:58:29Z",
+      "gradeResult": {
+        "phaseId": "community-connector-suite",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "real-connectors-fail-never-skip",
+            "score": 9,
+            "pass": true,
+            "evidence": "No skip calls; session fixture installs faker 7.2.4 and cdk 7.51.0 with no try/except; seed 7 count 25 asserted on rows_loaded and Warehouse counts; 10 passed locally in 139 s. Not 10: the install-once check depends on test order."
+          },
+          {
+            "dimensionId": "own-ci-job-own-selection",
+            "score": 8,
+            "pass": true,
+            "evidence": "-k community collects exactly 10; mysql/mssql/mongodb collect 37/35/43, identical with and without the new file; ci.yml diff only adds connector-community; tests/e2e untouched. Green on the PR not shown: nothing pushed yet."
+          },
+          {
+            "dimensionId": "end-to-end-guarantees",
+            "score": 9,
+            "pass": true,
+            "evidence": "Duplicate id, Breaking Change then record, fresh-folder message, token search over CLI/Run Logs/MCP/errors/caplog, prune, down-run Source is unreachable text, stage deploy page_size 2->3 reruns only customers. Not 10: unreachable bound is < 11 s, not < 10."
+          },
+          {
+            "dimensionId": "docs-match-behaviour",
+            "score": 9,
+            "pass": true,
+            "evidence": "README examples pass adops validate; refusals match pipeline.py:341-360; time limits match airbyte_connector.py:43-47; GLOSSARY drops PyAirbyte engine wording; identifier guard passes; vision unchanged; ADR-0024 and ADR-0006 agree on the Settings Marker. Minor: ADR-0024 Proof paragraph omits the two new cases."
+          }
+        ]
+      },
+      "gateRun": "uv sync --locked: pass; ruff check: pass; identifier_guard: pass; unit+coverage: fail then pass on rerun (pre-existing heavy-read-slot flake); connectors -k community: pass (10); collect-only selections: pass",
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "Two assertions may break on CI: the unreachable bound elapsed < 11 s on a shared runner, and the install-once check relies on file order so it proves nothing when run alone.",
+        "answers": {
+          "rightProblem": "Only real faker 7.2.4 and the cdk manifest prove install, protocol and catalog handling; the suite drives run_and_record and the CLI.",
+          "simplest": "Three small test files plus one 13-line CI job; one helper class.",
+          "reliable": "Installs fail, never skip; random ports; 142 s locally vs a 900 s limit; the < 11 s timing may be tight on CI.",
+          "fitsRepo": "The job copies the other connector jobs; tests use run_context/run_and_record and save_settings_marker as the CLI does."
+        },
+        "sizeChecks": [
+          {
+            "what": "connector-community CI job wall time",
+            "math": "142 s measured locally x 2-3 for a cold runner = ~300-430 s",
+            "limit": "timeout-minutes 15 = 900 s",
+            "ok": true
+          }
+        ],
+        "lessonsApplied": [],
+        "evidence": [
+          "tests/connectors/test_community_sources.py",
+          "collect-only counts 10/37/35/43",
+          "src/adops/domain/pipeline.py:341-360",
+          "src/adops/infrastructure/airbyte_connector.py:43-47"
+        ]
+      }
     }
   ]
 }

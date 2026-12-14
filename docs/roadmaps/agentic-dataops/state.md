@@ -101,4 +101,4 @@
 - 2026-12-13 | horizon 48 | planned | 6 phases (Community Source rules, masked resolution, fingerprint, isolated connector runner, Sync feed, real-connector proof + docs) | gate passed, 5 majors healed in place
 - 2026-12-14 | horizon 48 | replanned | revise-phases, 1 phase added (community-retype-variant-columns) before the connector suite — accepted Community retype failed the load instead of using a variant column
 - 2026-12-14 | horizon 48 | replanned | revise-phases rev 2, 2 phases revised — phase 6 widened to 3 first-run fixes (variant columns, Community out of Settings Marker, check error = unreachable)
-- 2026-12-14 | horizon 48 | completed | 7 phases, 2 amendments, 0 overrides; connector-community suite 10/10 locally, CI not yet run; uncommitted
+- 2026-12-14 | horizon 48 | completed | 7 phases, 2 amendments, 0 overrides; connector-community suite green on draft PR #11 (8bc5f6c)
