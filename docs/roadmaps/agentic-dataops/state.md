@@ -108,3 +108,5 @@
 - 2026-12-14 | horizon 49 | completed | 3 phases, 0 amendments, 0 overrides; adops 0.12.0 on PyPI from tag v0.12.0 on ce486aa (ci 49287659412, pages 49287659419, release 49291561986 green)
 - 2026-12-18 | horizon 50 | planned | 4 phases (treat Community rows before load, allow pii: in validate, likely-PII + Sampled PII notes, real-connector proof + docs) | gate passed, 2 majors healed in place
 - 2026-12-18 | horizon 50 | completed — Community pii protection: 4 phases, 0 amendments, 0 overrides; uncommitted
+- 2026-12-18 | horizon 51 | planned — release 0.13.0 (Community pii), 2 phases, template of horizon 49
+- 2026-12-18 | horizon 51 | completed — adops 0.13.0 published: tag v0.13.0 on 7c2e0c1, ci 50339064232 + pages 50339064211 green, release 50342566986; 2 phases, 0 amendments, 0 overrides

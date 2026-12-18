@@ -1,0 +1,66 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-51-release-0-13-0-community-pii-roadmap.json",
+  "roadmapTask": "Ship Community pii protection (horizon 50) as adops 0.13.0.",
+  "createdAt": "2026-12-18T15:49:59Z",
+  "updatedAt": "2026-12-18T16:52:43Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "bump-version-and-0-13-community-pii-wording",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-18T15:49:59Z",
+      "baseRef": "7d24aae2e2325c7aa0eeabd7d1f640c280363fdb",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/state.md, horizon-51 roadmap .json/.md. Commit 6c7d8c2 on main (local, not pushed): 9 planned files — __version__ 0.13.0; README status 0.13.x, (from 0.13.0) on Community pii sentences :388/:403, new Upgrading from 0.12.0 section; site re-check 2026-12-18 for 0.13 + Connectors row pii:; llms-summary :55 rewritten; GLOSSARY, ADR-0022/0023/0024 from-0.13.0 lines; playbook 0.12->0.13 bullet. README has no Proof paragraph; the from-0.13.0 tag went on the two Community pii sentences instead. Local gates: ruff, unit 5704 passed 100%, identifier guard, build_site 0 broken links, softwareVersion 0.13.0. Follow-up by user choice after the candid worry: local commit 7c2e0c1 fixes README + playbook to say drop/hash/redact: lines reload and keep reloads only outside stage and prod (environment.py:25, pii.py:131); ruff, identifier guard, build_site green; wording only, not re-graded.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-18T16:10:58Z",
+      "gateRun": "uv run ruff check; ADOPS_TEST_POSTGRES_DSN=… uv run pytest tests/unit --cov; uv run python scripts/identifier_guard.py; uv run python scripts/build_site.py; installed metadata 0.13.0 — all green",
+      "gradeResult": {
+        "phaseId": "bump-version-and-0-13-community-pii-wording",
+        "dimensionScores": [
+          {
+            "dimensionId": "version-agrees-everywhere",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "only-the-version-line-changes-in-src",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "claims-match-what-ships",
+            "score": 8,
+            "pass": true
+          },
+          {
+            "dimensionId": "upgrade-notes-give-the-order",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "site-files-stay-in-step",
+            "score": 10,
+            "pass": true
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "README upgrade section and playbook bullet say any new pii: line reloads a Community table in every Environment, but keep is raw in stage/prod (pii.py:131) and only tightening/redaction changes reload (pii_cleanup.py:35-110).",
+        "sizeChecks": []
+      }
+    },
+    {
+      "phaseId": "publish-adops-0-13-0",
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "startedAt": "2026-12-18T16:21:16Z",
+      "baseRef": "7c2e0c138d82d693bea191dd3aa184e1d5a76eda",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/state.md and the horizon-51 roadmap/ledger files. No repo files changed by this phase (release actions only). Local gates on 7c2e0c1 green (uv sync --locked, ruff, identifier_guard, unit 5704 passed 100% branch coverage). User said yes (AskUserQuestion) -> git push origin main 7d24aae..7c2e0c1. ci.yml run 50339064232 success, all 8 jobs green on 7c2e0c1 (e2e DuckDB 17m02s, e2e Postgres 17m01s of 30; connector-community 2m41s of 15); pages.yml 50339064211 success. Second separate yes -> git tag v0.13.0 7c2e0c1 + git push origin v0.13.0; release.yml 50342566986 success (Tag matches package version, Build, Publish). Clean py3.13 venv in scratchpad, uv pip install --no-cache adops==0.13.0: adops --version 0.13.0; adops validate on faker 7.2.4 Community Source with pii: {email: hash} + pii_salt_env exit 0, no .adops/connectors; adops 0.12.0 refuses same Project ('pii: is not supported on Community Source tables yet'). Live site softwareVersion 0.13.0 + Community pii wording; llms.txt 5 pii lines, no 'no PII rules'."
+    }
+  ]
+}

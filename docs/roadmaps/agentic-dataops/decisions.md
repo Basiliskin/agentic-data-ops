@@ -370,3 +370,4 @@
 - 2026-12-18 | horizon 50 | Community pii reloads need no heavy: approval and add no heavy note: Community tables are NOT_JUDGED and every run already reads the whole stream — user choice
 - 2026-12-18 | horizon 50 | Community pii reloads are drop-first like SQL and Mongo; a failed reload leaves the table missing until the next good run — user choice
 - 2026-12-18 | horizon 50 | pii: keys on a Community table name the dlt-normalized column names (firstName is written first_name); nested Airbyte fields are not addressable
+- 2026-12-18 | horizon 51 | 0.13.0 released from 7c2e0c1 after a yes before the push and before the tag; site/llms-summary.md:21 still says pii: refused on Community tables (open)
