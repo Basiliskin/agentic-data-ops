@@ -1013,3 +1013,46 @@ def test_a_bad_heavy_limit_is_reported_against_adops_yaml(project, heavy_limit, 
 
     assert result.exit_code == 1
     assert result.output.splitlines() == [f"adops.yaml: {problem}"]
+
+
+COMMUNITY_SETTINGS = (
+    SETTINGS + "      faker: {type: airbyte, connector: source-faker, version: 7.2.4}\n"
+)
+
+
+def community_project(project, table):
+    (project / "adops.yaml").write_text(COMMUNITY_SETTINGS)
+    write_pipeline(project, "faker_sync", pipeline_yaml("faker_sync", table, source="faker"))
+
+
+def test_an_unmarked_likely_pii_column_of_a_community_table_warns_and_passes(project):
+    community_project(project, email_check_table())
+
+    result = validate("--project", str(project))
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr == pii_warning("faker_sync", "customers", "email") + "\n"
+
+
+def test_each_pii_setting_on_a_community_table_validates_without_a_warning(project):
+    pii = "        pii: {email: {redact: [email]}, phone: drop, first_name: hash, city: keep}\n"
+    community_project(project, email_check_table(extra=pii))
+
+    result = validate("--project", str(project))
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""
+
+
+def test_an_unknown_redaction_rule_on_a_community_table_fails_validate(project):
+    community_project(
+        project, table_yaml("customers", "        pii: {notes: {redact: [tax_id]}}\n")
+    )
+
+    result = validate("--project", str(project))
+
+    assert result.exit_code == 1
+    assert result.stderr.splitlines() == [
+        "pipelines/faker_sync.yaml: Step sync, table customers: notes: tax_id "
+        "is not a Built-in Rule or a pii_rules entry in adops.yaml"
+    ]

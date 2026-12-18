@@ -521,20 +521,26 @@ class DltSync:
     def _sync_community(
         self, step: SyncStep, source: ResolvedCommunitySource, warehouse: ResolvedWarehouse
     ) -> SyncResult:
-        """Community tables are never heavy reads, so none is staged, and carry no pii:."""
+        """Community tables are never heavy reads, so none is staged."""
         pipeline = self._warehouse_pipeline(step, warehouse)
         rows_loaded: dict[str, int] = {}
         load_facts: dict[str, LoadFacts] = {}
         notes: list[str] = []
+        sampled: list[PiiSampleCounter] = []
+        marker = self._marker(step)
         for table in step.tables:
+            pii = _TablePii(self._pii.treatments(step.name, table.name), self._pii.salt, marker)
+            sample = sample_counter(table)
+            sampled.append(sample)
             read = self._guarded(
                 step, table, "load failed", self._community_read, step, table, source
             )
             rows_loaded[table.name], load_facts[table.name], aborted = self._guarded(
-                step, table, "load failed", _load_stream, pipeline, table, read
+                step, table, "load failed", _load_stream, pipeline, table, read, pii, sample
             )
             notes += aborted
-        return SyncResult(rows_loaded, load_facts, tuple(notes))
+        counts = tuple(count for sample in sampled for count in sample.counts())
+        return SyncResult(rows_loaded, load_facts, tuple(notes), sampled_pii=counts)
 
     def _community_facts(
         self, step: SyncStep, source: ResolvedCommunitySource
@@ -662,13 +668,17 @@ def _load_table(
 
 
 def _load_stream(
-    pipeline: dlt.Pipeline, table: SyncTable, read: CountedRead
+    pipeline: dlt.Pipeline,
+    table: SyncTable,
+    read: CountedRead,
+    pii: _TablePii,
+    sample: PiiSampleCounter,
 ) -> tuple[int, LoadFacts, tuple[str, ...]]:
-    aborted = _finish_pending_load(pipeline, NO_PII)
+    aborted = _finish_pending_load(pipeline, pii.marker)
     loaded = _loaded_types(pipeline).get(NAMING.normalize_table_identifier(table.name), {})
     before = _measure_warehouse(pipeline, table)
-    _save_marker(pipeline, NO_PII)
-    row_counts = _run(pipeline, read.resource(loaded))
+    _save_marker(pipeline, pii.marker)
+    row_counts = _run(pipeline, read.resource(loaded, pii.columns, pii.salt, sample))
     _remove_loaded_packages(pipeline)
     after = _measure_warehouse(pipeline, table, table.checks)
     facts = _load_facts(before, after, read.records)

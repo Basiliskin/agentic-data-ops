@@ -359,7 +359,7 @@ The first run that uses a pinned version installs it from PyPI into `.adops/conn
 run needs internet access; later runs reuse it. `adops validate` and test-connection never install
 anything. Nested objects arrive as one JSON column. The usual Checks and Breaking Change rules apply.
 
-On a Community Source table, `adops validate` refuses `mode: incremental`, `cursor`, `pii:`,
+On a Community Source table, `adops validate` refuses `mode: incremental`, `cursor`,
 `heavy:`, the MongoDB settings (`columns`, `rename`, `max_depth`, `child_keys`) and skipping
 `cursor_field_present`. A missing version, or one like `7.2` or `>=7`, is refused too. The details
 are in
@@ -385,7 +385,9 @@ before it is loaded, so the raw value never reaches the Warehouse:
 Hashing needs a salt. Name its variable once in `adops.yaml` with `pii_salt_env: PII_SALT` and put
 a long random value in `.env` (`PII_SALT=...`); a run that hashes without it stops before writing
 anything. `pii:` cannot be set on the primary key, the cursor or a MongoDB `_id`. A MongoDB
-Child-table column is written `orders__items.card_number: hash`. `adops validate` and each Sync run
+Child-table column is written `orders__items.card_number: hash`. On a Community Source table,
+`pii:` names top-level columns as they land in the Warehouse (`firstName` is written `first_name`);
+fields inside a nested JSON column cannot be named. `adops validate` and each Sync run
 warn about columns whose names look like personal data (`email`, `phone`, `birth_date`, ...) and
 have no `pii:` entry.
 
@@ -398,7 +400,9 @@ touched are not scrubbed. The details are in
 [ADR-0022](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0022-pii-column-protection-before-load.md).
 
 Every such reload, a redaction change below included, reads the whole table. When the table is a
-Heavy Read, the reload needs [an approval](#approve-a-heavy-read) like any other.
+Heavy Read, the reload needs [an approval](#approve-a-heavy-read) like any other. A Community
+Source table reloads with no approval, since each of its runs already reads the whole stream; a
+column it reloads after a `hash` comes back as text, with no second column beside it.
 
 A free-text column (a support note, a comment) can keep its text and lose only the personal data
 inside it. `redact:` names the Redaction Rules to run on it, in order; each match is replaced before

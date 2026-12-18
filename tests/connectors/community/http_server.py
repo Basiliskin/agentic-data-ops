@@ -16,12 +16,17 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 PAGE_SIZE = 2
-CUSTOMERS = (
-    {"id": 1, "name": "Ada", "amount": 10, "address": {"city": "Haifa"}},
-    {"id": 2, "name": "Bo", "amount": 20, "address": {"city": "Lyon"}},
-    {"id": 3, "name": "Cy", "amount": 30, "address": {"city": "Oslo"}},
-    {"id": 4, "name": "Di", "amount": 40, "address": {"city": "Kyiv"}},
-    {"id": 5, "name": "Ed", "amount": 50, "address": {"city": "Lima"}},
+CUSTOMERS = tuple(
+    {
+        "id": number,
+        "name": name,
+        "amount": number * 10,
+        "address": {"city": city},
+        "note": f"write to {name.lower()}@example.com",
+    }
+    for number, (name, city) in enumerate(
+        [("Ada", "Haifa"), ("Bo", "Lyon"), ("Cy", "Oslo"), ("Di", "Kyiv"), ("Ed", "Lima")], 1
+    )
 )
 
 

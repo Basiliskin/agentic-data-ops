@@ -523,3 +523,41 @@ def test_a_heavy_line_on_a_community_table_is_refused_by_the_sources_cross_check
         "steps[0].tables[0].heavy: "
         "Community Source tables are not judged as heavy reads; remove heavy:",
     )
+
+
+COMMUNITY_PII_PIPELINE = (
+    "name: fake\nsteps:\n  - name: sync_faker\n    source: faker\n    tables:\n"
+    "      - {name: users, mode: full_refresh, primary_key: id, pii: {%s}}\n"
+)
+
+
+def test_pii_on_a_community_table_passes_the_sources_cross_check():
+    environment = load_project_settings(AIRBYTE_SETTINGS % "7.2.4").environments["dev"]
+    pipeline = load_pipeline(
+        COMMUNITY_PII_PIPELINE
+        % "email: {redact: [email]}, phone: drop, first_name: hash, last_name: keep"
+    )
+
+    assert ensure_sources_defined(pipeline, environment) is None
+
+
+@pytest.mark.parametrize("key", ["child.column", "users__addresses.city"])
+def test_a_dotted_pii_key_on_a_community_table_is_refused_before_a_run(key):
+    environment = load_project_settings(AIRBYTE_SETTINGS % "7.2.4").environments["dev"]
+
+    def load_and_check(text):
+        ensure_sources_defined(load_pipeline(text), environment)
+
+    error = raised_by(load_and_check, COMMUNITY_PII_PIPELINE % f"{key}: drop")
+
+    assert len(error.problems) == 1
+    assert error.problems[0].startswith(f"steps[0].tables[0].pii.{key}: ")
+
+
+def test_pii_on_the_primary_key_of_a_community_table_is_still_refused():
+    error = raised_by(load_pipeline, COMMUNITY_PII_PIPELINE % "id: hash")
+
+    assert error.problems == (
+        "steps[0].tables[0].pii.id: "
+        "is the primary key; merge loads need it as it is, so pii cannot be set on it",
+    )

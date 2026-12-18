@@ -51,6 +51,28 @@ PURCHASES = {
         {"id": 3, "amount": 4.0, "paid": True, "day": "2026-01-04"},
     ],
 }
+PEOPLE = {
+    "schema": {
+        "type": "object",
+        "properties": {
+            "id": {"type": "integer"},
+            "firstName": {"type": ["null", "string"]},
+            "phone": {"type": ["null", "string"]},
+            "notes": {"type": ["null", "string"]},
+            "age": {"type": ["null", "integer"]},
+        },
+    },
+    "records": [
+        {
+            "id": 1,
+            "firstName": "Ada",
+            "phone": "+972-50-000-0001",
+            "notes": "mail ada@example.com now",
+            "age": 36,
+        },
+        {"id": 2, "firstName": None, "phone": None, "notes": None, "age": None},
+    ],
+}
 STREAMS = {"users": USERS, "purchases": PURCHASES}
 
 
@@ -66,10 +88,11 @@ def faker(streams=STREAMS, **config) -> ResolvedCommunitySource:
 
 
 class FakePyPI:
-    """Counts the pip installs it serves."""
+    """Counts the pip installs it serves and the connector reads it runs."""
 
     def __init__(self, pip_error: Exception | None = None) -> None:
         self.installs = 0
+        self.reads = 0
         self.pip_error = pip_error
 
     def __call__(self, call: ProgramCall) -> Iterator[str]:
@@ -80,6 +103,7 @@ class FakePyPI:
             return iter(())
         if call.argv[1:3] == ("-m", "pip"):
             return self._pip(call)
+        self.reads += call.argv[2:3] == ("read",)
         return popen_runner(call)
 
     def _pip(self, call: ProgramCall) -> Iterator[str]:

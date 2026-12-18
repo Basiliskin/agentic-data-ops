@@ -5,8 +5,11 @@ Every test name holds "community" and no other Source kind, so the job that sele
 `-k community` runs exactly these and the database jobs run none of them.
 """
 
+import hashlib
+import hmac
 import logging
 import os
+import re
 import shutil
 import sys
 import time
@@ -49,6 +52,8 @@ PIPELINE = "shop"
 STAGE = "stage"
 TOKEN_ENV = "SHOP_API_TOKEN"
 TOKEN = "community-sentinel-token-5d1f9a"
+PII_SALT_ENV = "SHOP_PII_SALT"
+PII_SALT = "placeholder-pii-salt"
 PYTHON = f"py{sys.version_info.major}.{sys.version_info.minor}"
 DAY = 24 * 60 * 60
 
@@ -142,13 +147,14 @@ class CommunityProject:
             "faker": faker_source(),
         }
         settings = {
+            "pii_salt_env": PII_SALT_ENV,
             "environments": {
                 name: {
                     "warehouse": {"type": "duckdb", "path": f"{name}.duckdb"},
                     "sources": sources,
                 }
                 for name in ("dev", "stage")
-            }
+            },
         }
         (self.directory / "adops.yaml").write_text(yaml.safe_dump(settings))
         pipelines = self.directory / "pipelines"
@@ -157,7 +163,7 @@ class CommunityProject:
         if schedule is not None:
             pipeline["schedule"] = schedule
         (pipelines / f"{PIPELINE}.yaml").write_text(yaml.safe_dump(pipeline))
-        (self.directory / ".env").write_text(f"{TOKEN_ENV}={TOKEN}\n")
+        (self.directory / ".env").write_text(f"{TOKEN_ENV}={TOKEN}\n{PII_SALT_ENV}={PII_SALT}\n")
 
     def run(self, *steps: dict[str, Any], environment: str = "dev") -> RunResult:
         self.write(list(steps))
@@ -202,6 +208,14 @@ class CommunityProject:
             environment,
         )
         return found
+
+    def columns(self, schema: str, table: str, environment: str = "dev") -> dict[str, str]:
+        found = self.query(
+            "SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = "
+            f"'{schema}' AND table_name = '{table}'",
+            environment,
+        )
+        return dict(found)
 
     def check_connections(self) -> list[Any]:
         environment = load_project_settings((self.directory / "adops.yaml").read_text())
@@ -443,3 +457,79 @@ def test_community_config_change_reruns_a_stage_deploy_only_from_its_sync_step(
     assert customers.status is StepStatus.PASSED
     assert customers.rows_loaded == {"customers": 5}
     assert community_project.count("raw_shop", "customers", STAGE) == 5
+
+
+def digest(value: Any) -> str:
+    return hmac.new(PII_SALT.encode(), str(value).encode(), hashlib.sha256).hexdigest()
+
+
+def sync_customers(**pii: Any) -> dict[str, Any]:
+    table: dict[str, Any] = {"name": "customers", "mode": "full_refresh", "primary_key": "id"}
+    if pii:
+        table["pii"] = pii
+    return {"name": "sync_customers", "source": "shop", "tables": [table]}
+
+
+def test_community_pii_drops_hashes_and_redacts_before_load(community_project):
+    step = sync_customers(address="drop", name="hash", note={"redact": ["email"]})
+
+    result = community_project.run(step, environment=STAGE)
+
+    assert result.succeeded, result
+    assert result.steps[0].rows_loaded == {"customers": 5}
+    columns = community_project.columns("raw_shop", "customers", STAGE)
+    assert "address" not in columns
+    assert columns["name"] == columns["note"] == "VARCHAR"
+    loaded = community_project.query("SELECT name, note FROM raw_shop.customers ORDER BY id", STAGE)
+    names = ["Ada", "Bo", "Cy", "Di", "Ed"]
+    assert loaded == [(digest(name), "write to <email>") for name in names]
+    assert not [row for row in loaded if any(name in cell for name in names for cell in row)]
+
+
+RELOADED = "customers: reloaded from the Source because a pii change was accepted"
+
+
+def test_community_hash_on_a_loaded_number_halts_then_reloads_with_no_variant_column(
+    community_project,
+):
+    assert community_project.run(SYNC_CUSTOMERS, environment=STAGE).succeeded
+    hashed = sync_customers(amount="hash")
+
+    halted = community_project.run(hashed, environment=STAGE)
+    community_project.record("hash-amount", "customers", "amount retyped (bigint -> text)")
+    reloaded = community_project.run(hashed, environment=STAGE)
+    again = community_project.run(hashed, environment=STAGE)
+
+    [halted_report] = halted.steps
+    assert halted_report.status is StepStatus.FAILED
+    assert "Breaking Change in customers: amount retyped (bigint -> text)" in (
+        halted_report.error or ""
+    )
+    assert reloaded.succeeded, reloaded
+    assert RELOADED in reloaded.steps[0].notes
+    assert reloaded.steps[0].rows_loaded == {"customers": 5}
+    assert again.succeeded, again
+    assert not any(RELOADED in note for note in again.steps[0].notes)
+    columns = community_project.columns("raw_shop", "customers", STAGE)
+    assert columns["amount"] == "VARCHAR"
+    assert [name for name in columns if name.startswith("amount__v_")] == []
+    assert community_project.query("SELECT amount FROM raw_shop.customers ORDER BY id", STAGE) == [
+        (digest(amount),) for amount in (10, 20, 30, 40, 50)
+    ]
+
+
+def test_community_faker_users_email_gets_counts_only_sampled_and_likely_pii_notes(
+    community_project,
+):
+    result = community_project.run(SYNC_FAKER)
+
+    assert result.succeeded, result
+    notes = result.steps[0].notes
+    [sampled] = [note for note in notes if note.startswith("Sampled values")]
+    [count] = re.findall(r"users\.email email (\d+) of (\d+)", sampled)
+    assert 0 < int(count[0]) <= int(count[1]) <= FAKER_COUNT
+    [likely] = [note for note in notes if note.startswith("Columns that look like personal")]
+    assert "users.email" in likely
+    emails = [email for (email,) in community_project.query("SELECT email FROM raw_faker.users")]
+    assert len(emails) == FAKER_COUNT
+    assert not [email for email in emails if any(email in note for note in notes)]

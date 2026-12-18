@@ -6,6 +6,7 @@ from pydantic import ValidationError
 
 from adops.domain import heavy_read
 from adops.domain.errors import RuleViolation
+from adops.domain.heavy_policy import heavy_action, unapproved_reads
 from adops.domain.heavy_read import (
     APPROVED_AT_SIZE_REQUIRED,
     APPROVED_AT_SIZE_SHAPE,
@@ -35,6 +36,7 @@ from adops.domain.heavy_read import (
     needs_heavy_slot,
     needs_staging_load,
 )
+from adops.domain.pii import EnvironmentKind
 from adops.domain.pipeline import SyncTable
 
 GB = 10**9
@@ -641,3 +643,23 @@ def test_not_judged_is_no_staged_outcome():
 
 def test_facts_are_judged_unless_marked_otherwise():
     assert HeavyFacts().not_judged is False
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        ReadKind.RELOAD_PII_TIGHTENING,
+        ReadKind.RELOAD_REDACTION_CHANGE,
+        ReadKind.RELOAD_PII_CLEANUP,
+    ],
+)
+@pytest.mark.parametrize("environment", list(EnvironmentKind))
+def test_a_pii_reload_of_a_not_judged_table_needs_no_approval_anywhere(kind, environment):
+    verdict = judge_heavy_read(UNJUDGED_HUGE, kind, None, LIMIT)
+
+    assert verdict.outcome is HeavyOutcome.NOT_JUDGED
+    assert heavy_action(verdict, environment) is None
+    assert unapproved_reads({"customers": verdict}) == ()
+    assert not needs_heavy_slot(verdict)
+    assert not needs_staging_load(verdict)
+    assert heavy_note("customers", verdict) is None

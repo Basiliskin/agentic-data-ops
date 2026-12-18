@@ -884,8 +884,6 @@ def test_a_full_refresh_community_table_with_a_key_and_checks_has_no_source_prob
     ("table", "location", "problem"),
     [
         ({"mode": "full_refresh", "cursor": "updated_at"}, "cursor", FULL_REFRESH_ONLY),
-        ({"pii": {"email": "keep"}}, "pii", "pii: is not supported on Community Source tables"),
-        ({"pii": {"email": "drop"}}, "pii", "pii: is not supported on Community Source tables"),
         (
             {"heavy": {"reason": "nightly copy", "approved_at_size": "2M rows"}},
             "heavy",
@@ -904,6 +902,24 @@ def test_each_setting_a_community_table_cannot_have_is_refused_once_at_its_place
 
     assert found_location == ("tables", 1, location)
     assert found.startswith(problem)
+
+
+@pytest.mark.parametrize("setting", ["drop", "hash", "keep", {"redact": ["email"]}])
+def test_each_pii_setting_on_a_community_table_has_no_source_problem(setting):
+    step = community_step(pii={"email": setting, "first_name": "hash"})
+
+    assert step.source_type_problems("airbyte") == []
+
+
+def test_a_dotted_pii_key_on_a_community_table_is_refused_at_its_key():
+    step = community_step(pii={"products__tags.name": "drop", "email": "hash"})
+
+    assert step.source_type_problems("airbyte") == [
+        (
+            ("tables", 1, "pii", "products__tags.name"),
+            "only for mongodb Sources; Source faker is airbyte",
+        )
+    ]
 
 
 def test_a_mongodb_setting_on_a_community_table_names_the_source_and_its_type():

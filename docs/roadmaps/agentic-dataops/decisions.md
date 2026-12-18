@@ -362,5 +362,11 @@
 - 2026-12-14 | horizon 48 | rethink-overruled: phase 6 bundles three first-run fixes despite the critic's blast-radius blocker, to keep h48 at 7 phases; each fix is a few lines with its own rubric dimension — user choice
 - 2026-12-14 | horizon 48 | An accepted Community retype of the primary key keeps the key column (new type hint, no variant); only non-key columns move to <col>__v_<type> — user choice
 - 2026-12-14 | horizon 48 | v1 is reached at horizon 48; later horizons extend and harden existing capabilities without changing the twelve v1 success items — user choice at REVISE-VISION
-- 2026-12-14 | horizon 49 | Release h48 Community Sources as adops 0.12.0 straight on main; proof bar = 0.11.0's (20 local passes, all 8 ci.yml runs + pages green on the tagged SHA, publish, clean 3.13 install validating a pinned Community Source) — user choice
+- 2026-12-14 | horizon 49 | Release h48 Community Sources as adops 0.12.0 straight on main; proof bar = 0.11.0's (20 local passes, all 8 ci.yml runs + pages green on the tagged SHA, publish, clean 3.13 install — see horizon-49 roadmap.md
 - 2026-12-14 | horizon 49 | Steady only the Heavy Read Slot Postgres tests (waiter + 2 siblings) by waiting until pg_locks shows the advisory lock gone; h45 wall-clock asserts and the community < 11 s assert stay — user choice
+- 2026-12-18 | horizon 50 | Supersedes the h48 line for its pii: and likely-PII parts only: Community tables accept pii: drop/hash/keep/redact and get the likely-PII and Sampled PII warnings; Incremental, cursor and heavy: stay refused
+- 2026-12-18 | horizon 50 | A pii change that changes a Community column's loaded type reloads the table (hash on a loaded number halts until a record is accepted); the variant column is only for accepted Source retypes — user choice
+- 2026-12-18 | horizon 50 | The Community variant check compares against the type after this Environment's resolved pii treatment (loaded_shape), never the YAML pii: value
+- 2026-12-18 | horizon 50 | Community pii reloads need no heavy: approval and add no heavy note: Community tables are NOT_JUDGED and every run already reads the whole stream — user choice
+- 2026-12-18 | horizon 50 | Community pii reloads are drop-first like SQL and Mongo; a failed reload leaves the table missing until the next good run — user choice
+- 2026-12-18 | horizon 50 | pii: keys on a Community table name the dlt-normalized column names (firstName is written first_name); nested Airbyte fields are not addressable
