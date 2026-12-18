@@ -495,12 +495,13 @@ Do it in this order:
    A 0.12.0 Server refuses `pii:` on a Community table.
 2. Then add the `pii:` lines in a pull request.
 
-A Community table loaded by 0.12.0 counts as untreated. So in each Environment, stage and prod included,
-the first run with a new `pii:` line on it drops the table and its dlt state and reads the whole stream again, with no
-`heavy:` approval. If that reload fails, the table stays missing until the next good run, so add the
-line at a quiet hour. A `hash` on a column that was loaded as a number halts the run as a Breaking
-Change until you run `adops accept-schema`; the next run then reloads the column as text, with no
-second column beside it.
+A Community table loaded by 0.12.0 counts as untreated. So in each Environment, the first run with a
+new `drop`, `hash` or `redact:` line on it drops the table and its dlt state and reads the whole
+stream again, with no `heavy:` approval. A `keep` line reloads the table outside stage and prod,
+where `keep` means a hash, but not in stage or prod, where the column stays raw. If that reload
+fails, the table stays missing until the next good run, so add the line at a quiet hour. A `hash` on
+a column that was loaded as a number halts the run as a Breaking Change until you run `adops
+accept-schema`; the next run then reloads the column as text, with no second column beside it.
 
 The limits: `pii:` names top-level columns as dlt writes them (`firstName` is written
 `first_name`); a field inside a nested JSON column cannot be named, and `redact:` does not search
