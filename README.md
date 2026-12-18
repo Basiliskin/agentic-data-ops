@@ -19,7 +19,7 @@ One `uv tool install adops` gives you the whole data pipeline: extract and load,
 schedule, deploy and reverse sync, already wired together. You don't have to connect a loader (such
 as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yourself.
 
-> **Status: 0.12.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
+> **Status: 0.13.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
 > through GitHub (pull request → stage → release → prod) is proven on real self-hosted runners.
 > `adops init` starts your own Project with a working Starter Pipeline, and `adops upgrade` keeps
 > it current. Docs and a comparison with SaaS tools: https://basiliskin.github.io/agentic-data-ops/
@@ -385,8 +385,8 @@ before it is loaded, so the raw value never reaches the Warehouse:
 Hashing needs a salt. Name its variable once in `adops.yaml` with `pii_salt_env: PII_SALT` and put
 a long random value in `.env` (`PII_SALT=...`); a run that hashes without it stops before writing
 anything. `pii:` cannot be set on the primary key, the cursor or a MongoDB `_id`. A MongoDB
-Child-table column is written `orders__items.card_number: hash`. On a Community Source table,
-`pii:` names top-level columns as they land in the Warehouse (`firstName` is written `first_name`);
+Child-table column is written `orders__items.card_number: hash`. On a Community Source table
+(from 0.13.0), `pii:` names top-level columns as they land in the Warehouse (`firstName` is written `first_name`);
 fields inside a nested JSON column cannot be named. `adops validate` and each Sync run
 warn about columns whose names look like personal data (`email`, `phone`, `birth_date`, ...) and
 have no `pii:` entry.
@@ -401,7 +401,7 @@ touched are not scrubbed. The details are in
 
 Every such reload, a redaction change below included, reads the whole table. When the table is a
 Heavy Read, the reload needs [an approval](#approve-a-heavy-read) like any other. A Community
-Source table reloads with no approval, since each of its runs already reads the whole stream; a
+Source table (from 0.13.0) reloads with no approval, since each of its runs already reads the whole stream; a
 column it reloads after a `hash` comes back as text, with no second column beside it.
 
 A free-text column (a support note, a comment) can keep its text and lose only the personal data
@@ -480,6 +480,33 @@ before each such read, on every run until the table is approved. The exact rules
 [ADR-0018](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md).
 
 ## Upgrade a Project to a new adops release
+
+### Upgrading from 0.12.0: pii: on Community tables
+
+0.13.0 lets a [Community Source](#read-an-api-with-a-community-source) table take
+[`pii:`](#keep-personal-data-out-of-the-warehouse) (`drop`, `hash`, `keep` and `redact:`) like a
+SQL table. A Project with no `pii:` on Community tables gets no reload from the upgrade, and nothing
+needs fixing before it.
+
+Do it in this order:
+
+1. Upgrade the Server first: rebuild it for 0.13.0 as in
+   [Upgrade a Server](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/playbooks/upgrade-a-server.md).
+   A 0.12.0 Server refuses `pii:` on a Community table.
+2. Then add the `pii:` lines in a pull request.
+
+A Community table loaded by 0.12.0 counts as untreated. So in each Environment, stage and prod included,
+the first run with a new `pii:` line on it drops the table and its dlt state and reads the whole stream again, with no
+`heavy:` approval. If that reload fails, the table stays missing until the next good run, so add the
+line at a quiet hour. A `hash` on a column that was loaded as a number halts the run as a Breaking
+Change until you run `adops accept-schema`; the next run then reloads the column as text, with no
+second column beside it.
+
+The limits: `pii:` names top-level columns as dlt writes them (`firstName` is written
+`first_name`); a field inside a nested JSON column cannot be named, and `redact:` does not search
+one. A hash is taken of the value's text, so a Community number `10.0` hashes differently from a
+SQL decimal `10.00`: those hashed columns do not join. Community tables still take no
+`mode: incremental`, `cursor` or `heavy:`.
 
 ### Upgrading from 0.11.0: Community Sources need PyPI once per pin
 

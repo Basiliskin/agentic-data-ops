@@ -41,7 +41,9 @@
   privacy for PII protection before load; re-checked 2026-12-13 for 0.11, scores kept: reliability
   for the Heavy Read Stop and the Heavy Read Alert, but still one VM and no failover; re-checked
   2026-12-14 for 0.12, score kept: connectors, as Community Sources read APIs through pinned
-  Airbyte connectors but Full Refresh only and only connectors that run without Docker) against
+  Airbyte connectors but Full Refresh only and only connectors that run without Docker;
+  re-checked 2026-12-18 for 0.13, scores kept: data privacy, as pii: now also covers Community
+  Source tables, and connectors, as Community Sources are still Full Refresh only) against
   mature SaaS taken together, then
   a feature table against Fivetran, dbt Cloud, Dagster+, Hightouch, Monte Carlo and DIY Airbyte +
   Airflow.
@@ -52,7 +54,7 @@
 - Where adops is behind: self-hosted only with community support and no SLA; 4 database
   Sources (Postgres, MySQL/MariaDB, SQL Server, MongoDB) and a Postgres or DuckDB warehouse only;
   APIs only through Community Sources: Full Refresh only, an exact pinned version, and only Airbyte
-  connectors that run without Docker (no PII rules or Heavy Approvals on their tables); volume checks cover synced tables in stage and prod only, with no
+  connectors that run without Docker (pii: works on their tables from 0.13.0; no Heavy Approvals, Incremental or cursor); volume checks cover synced tables in stage and prod only, with no
   lineage-wide incident view; no web app of its own (CLI, Dagster UI, Claude Code); no SSO or user roles.
 - Prices as of 2026-12-04, from each vendor's public pricing page: Fivetran Free $0 up to 500,000
   MAR, paid plans quote only; dbt Cloud Developer free, Starter $100 per user per month; Dagster+

@@ -46,6 +46,7 @@ tables:
 - Values are not searched beyond the Sampled PII Warning above, which reads only the first 1,000 rows per table and reports counts, and a `redact:` column (ADR-0023), whose values are searched by the Redaction Rules its owner named.
 - dbt models, Transform outputs and Reverse Sync payloads are not masked separately: they read the already-protected raw tables.
 - REST API and CDC Sources are not built yet; they get `pii:` when they are.
+- Community Source tables take `pii:` from 0.13.0.
 - On a Community Source table (ADR-0024) `pii:` names top-level columns only, as dlt writes them; a field inside a nested object is not addressable.
 - A hash is taken of the value's text. An Airbyte connector sends numbers as JSON, so a Community `number` column holding `10.0` hashes differently from a SQL `DECIMAL` column holding `10.00`: hashed decimals from a Community Source and a SQL Source do not join. Integers and text hash the same.
 - Column-level Warehouse access control, salt rotation, reversible tokenization and compliance reporting are out of scope.

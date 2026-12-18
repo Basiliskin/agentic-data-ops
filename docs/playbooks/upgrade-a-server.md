@@ -33,6 +33,14 @@ rebuild.
   run installs it into its own virtual environment under `.adops/connectors/`, and later runs of the
   same pin reuse it. Editing a Community Source entry reruns only the Steps that read it, because
   those entries are not part of the Settings Marker.
+- For 0.12.0 to 0.13.0 there is nothing to fix first, and a Project with no `pii:` on Community
+  Source tables gets no reload from the upgrade. Add `pii:` lines on Community tables only after this
+  rebuild, in a pull request: a 0.12.0 Server refuses them. In each Environment, the first run with a
+  new `pii:` line on a Community table drops that table and its dlt state and reads the whole stream
+  again, with no `heavy:` approval; if that reload fails, the table stays missing until the next good
+  run. A `hash` on a column loaded as a number halts the run until `adops accept-schema` writes a
+  record, then the table reloads with that column as text. The details are in the README's
+  [Upgrading from 0.12.0](https://github.com/Basiliskin/agentic-data-ops#upgrading-from-0120-pii-on-community-tables).
 
 ## Rebuild the Server at the merged commit
 
