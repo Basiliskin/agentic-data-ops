@@ -5636,3 +5636,186 @@ def test_a_root_level_manifest_reads_only_that_file():
 def test_a_manifest_missing_from_the_project_is_a_project_read_error_naming_it():
     with pytest.raises(ProjectReadError, match="connectors/api.yaml"):
         faker_fingerprint(manifest_connection(MANIFEST), FakeProjectFiles())
+
+
+# Community Steps take the same pii reload path as SQL Steps
+
+COMMUNITY_PII_SETTINGS = PII_SETTINGS.replace(
+    "    sources:\n",
+    "    sources:\n      faker: {type: airbyte, connector: source-faker, version: 7.2.4}\n",
+)
+FAKER_CUSTOMERS = ("shop", "faker", "customers")
+NUMBER_CUSTOMERS = {"id": "integer", "amount": "bigint"}
+UNJUDGED = HeavyFacts(not_judged=True)
+
+
+def faker_pii_pipeline(pii: str | None = None, name: str = "customers") -> str:
+    table = f"      - name: {name}\n        mode: full_refresh\n        primary_key: id\n"
+    if pii is not None:
+        table += f"        pii: {pii}\n"
+    return "name: shop\nsteps:\n  - name: people\n    source: faker\n    tables:\n" + table
+
+
+def community_store(shape=TEXT_CUSTOMERS, recorded=None, *, has_record=True) -> FakeSnapshotStore:
+    store = FakeSnapshotStore()
+    store.shapes[FAKER_CUSTOMERS] = TableShape(shape)
+    if has_record:
+        store.treatments[FAKER_CUSTOMERS] = recorded or {}
+    return store
+
+
+def community_sync(types=TEXT_CUSTOMERS, **fields) -> RecordingSync:
+    return RecordingSync(
+        source_facts={"customers": facts_with_types(types)},
+        heavy={"customers": UNJUDGED},
+        **fields,
+    )
+
+
+def run_community(sync, pii, store, records=(), environment=STAGE, **options):
+    return run_pii_with(
+        sync,
+        faker_pii_pipeline(pii),
+        store,
+        records,
+        environment,
+        settings=COMMUNITY_PII_SETTINGS,
+        **options,
+    )
+
+
+def test_hashing_a_community_text_column_drops_the_table_before_reading_it_again():
+    store = community_store()
+    sync = community_sync()
+
+    result = run_community(sync, "{email: hash}", store)
+
+    assert result.succeeded
+    assert sync.events == [
+        ("heavy_facts", "customers"),
+        ("preflight", "people"),
+        ("drop_tables_for_reload", "people"),
+        ("preflight", "people"),
+        ("sync", "people"),
+    ]
+    assert sync.reloaded == [("people", ("customers",))]
+    assert result.steps[0].notes == (RELOADED_CUSTOMERS,)
+    assert store.treatments[FAKER_CUSTOMERS] == {"email": PiiTreatment.HASH}
+    assert store.saved_record_ids == {}
+
+
+def test_changing_a_community_columns_redaction_reloads_it_without_a_record():
+    store = community_store()
+    run_community(community_sync(), "{email: {redact: [email]}}", store)
+    sync = community_sync()
+
+    result = run_community(sync, "{email: {redact: [email, phone]}}", store)
+
+    assert result.succeeded
+    assert sync.reloaded == [("people", ("customers",))]
+    assert result.steps[0].notes == (RELOADED_CUSTOMERS,)
+
+
+@pytest.mark.parametrize(
+    ("recorded", "pii"),
+    [({"email": PiiTreatment.HASH}, "{email: keep}"), ({"email": PiiTreatment.HASH}, None)],
+    ids=["hash-to-keep", "hash-removed"],
+)
+def test_loosening_a_community_column_never_reloads(recorded, pii):
+    sync = community_sync()
+
+    result = run_community(sync, pii, community_store(recorded=recorded))
+
+    assert result.succeeded
+    assert sync.reloaded == []
+    assert RELOADED_CUSTOMERS not in result.steps[0].notes
+
+
+def test_a_community_snapshot_saved_without_pii_counts_as_no_treatment_and_reloads():
+    store = community_store(has_record=False)
+    sync = community_sync()
+
+    result = run_community(sync, "{email: hash}", store)
+
+    assert result.succeeded
+    assert sync.reloaded == [("people", ("customers",))]
+    assert store.treatments[FAKER_CUSTOMERS] == {"email": PiiTreatment.HASH}
+
+
+def test_hashing_a_loaded_community_number_halts_until_a_record_then_reloads_in_place():
+    store = community_store(NUMBER_CUSTOMERS)
+
+    halted = run_community(community_sync(NUMBER_CUSTOMERS), "{amount: hash}", store)
+
+    assert halted.steps[0].error == (
+        "Step people: Breaking Change in customers: amount retyped (bigint -> text)"
+        " — add an accepted-change record for customers to the PR"
+    )
+    assert store.shapes[FAKER_CUSTOMERS] == TableShape(NUMBER_CUSTOMERS)
+    sync = community_sync(NUMBER_CUSTOMERS)
+    accepted = run_community(
+        sync,
+        "{amount: hash}",
+        store,
+        [record("r1", "customers", "amount retyped (bigint -> text)")],
+    )
+
+    assert accepted.succeeded
+    assert calls_of(sync, "people") == [
+        "preflight",
+        "drop_tables_for_reload",
+        "preflight",
+        "sync",
+    ]
+    assert accepted.steps[0].notes == (
+        "Applied accepted-change record r1 in stage",
+        RELOADED_CUSTOMERS,
+    )
+    assert store.shapes[FAKER_CUSTOMERS] == TableShape({"id": "integer", "amount": "text"})
+
+
+def test_a_community_pii_reload_is_quiet_unslotted_and_unstaged(monkeypatch):
+    sync = community_sync()
+    judging_into(monkeypatch, sync)
+    slot = RecordingHeavyReadSlot(events=sync.events)
+
+    result = run_community(sync, "{email: hash}", community_store(), heavy_slot=holding(slot))
+
+    assert result.succeeded
+    assert ("judge", ReadKind.RELOAD_PII_TIGHTENING) in sync.events
+    assert slot.count("enter") == 0
+    assert all(not staged for _, staged in sync.staged)
+    assert ("swap", "people") not in sync.events
+    assert result.steps[0].notes == (RELOADED_CUSTOMERS,)
+
+
+def test_a_pii_edit_changes_only_the_community_steps_fingerprint():
+    sources = load_project_settings(COMMUNITY_PII_SETTINGS).environments[STAGE].sources
+    shop_step = "  - name: orders\n    source: shop\n    tables:\n" + (
+        "      - {name: orders, mode: full_refresh, primary_key: id}\n"
+    )
+
+    def fingerprints(pii: str | None) -> dict[str, str]:
+        steps = load_pipeline(faker_pii_pipeline(pii) + shop_step).steps
+        return dict(current_fingerprints(steps, FakeProjectFiles(), BUILTIN_RULES, sources))
+
+    before, after = fingerprints(None), fingerprints("{email: hash}")
+
+    assert before["people"] != after["people"]
+    assert before["orders"] == after["orders"]
+
+
+@pytest.mark.parametrize(("pii", "first"), [("{email: keep}", 0), ("{email: hash}", 1)])
+def test_a_branch_re_syncs_a_community_step_with_a_keep_column(pii, first):
+    sources = load_project_settings(COMMUNITY_PII_SETTINGS).environments[STAGE].sources
+    pipeline_text = faker_pii_pipeline(pii) + "  - {name: build, type: transform, project: dbt}\n"
+    files = dbt_files(PARAMETERIZED_SOURCES.replace(b"shop", b"faker"))
+    steps = load_pipeline(pipeline_text).steps
+    current = dict(current_fingerprints(steps, files, BUILTIN_RULES, sources))
+    store = FakeFingerprintStore({"shop": {**current, "build": "old"}})
+
+    branch = plan_branch_run(
+        pipeline_text, BRANCH, StepFingerprinting(store, files), BUILTIN_RULES, sources
+    )
+
+    assert branch.first_changed == first

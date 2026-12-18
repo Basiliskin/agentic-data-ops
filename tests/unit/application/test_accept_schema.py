@@ -1118,3 +1118,77 @@ def test_an_environment_that_is_only_read_measures_and_refuses_nothing(environme
     assert list(found.reload_causes) == ["customers"]
     assert found.refused_reloads == ()
     assert sync.events == [("preflight", "customers")]
+
+
+# Community tables accept pii changes through the same reload path
+
+FAKER_SOURCE = "      faker: {type: airbyte, connector: source-faker, version: 7.2.4}\n"
+FAKER_CUSTOMERS = ("shop", "faker", "customers")
+NUMBER_CUSTOMERS = {"id": "integer", "amount": "bigint"}
+UNJUDGED_HUGE = HeavyFacts(rows=10**12, bytes=None, not_judged=True)
+
+
+def with_faker(settings: str) -> str:
+    return settings.replace("    sources:\n", "    sources:\n" + FAKER_SOURCE)
+
+
+def faker_pipeline(pii: str) -> str:
+    return (
+        "name: shop\nsteps:\n  - name: people\n    source: faker\n    tables:\n"
+        f"      - {{name: customers, mode: full_refresh, primary_key: id, pii: {pii}}}\n"
+    )
+
+
+def community_customers(types, **sync_options) -> tuple[FakeSnapshotStore, RecordingSync]:
+    store = FakeSnapshotStore({FAKER_CUSTOMERS: TableShape(types)})
+    store.treatments[FAKER_CUSTOMERS] = {}
+    facts = {"customers": facts_with_types(types)}
+    return store, RecordingSync(source_facts=facts, **sync_options)
+
+
+def test_dev_accepts_a_hashed_community_number_then_reloads_and_the_next_run_passes():
+    pipeline, settings = faker_pipeline("{amount: hash}"), with_faker(SETTINGS)
+    store, sync = community_customers(NUMBER_CUSTOMERS)
+
+    def rerun():
+        return run_pipeline(pipeline, settings, "dev", ENV, sync, store, FixedClock())
+
+    halted = rerun()
+    accepted = accept("customers", pipeline, sync=sync, store=store, settings=settings)
+    passed = rerun()
+
+    assert halted.steps[0].error == (
+        "Step people: Breaking Change in customers: amount retyped (bigint -> text)"
+    )
+    assert accepted.changes == (
+        BreakingChange("amount", BreakingChangeKind.RETYPED, "bigint", "text"),
+    )
+    assert accepted.reloaded_tables == ("customers",)
+    assert sync.reloaded == [("people", ("customers",))]
+    assert store.shapes[FAKER_CUSTOMERS] == TableShape({"id": "integer", "amount": "text"})
+    assert store.treatments[FAKER_CUSTOMERS] == {"amount": PiiTreatment.HASH}
+    assert passed.succeeded
+
+
+@pytest.mark.parametrize(("environment", "branch"), CHANGES_DIRECTLY)
+@pytest.mark.parametrize(
+    ("pii", "types"),
+    [
+        ("{email: hash}", TEXT_CUSTOMERS),
+        ("{email: {redact: [email]}}", TEXT_CUSTOMERS),
+        ("{email: keep}", CUSTOMERS_BEFORE),
+    ],
+    ids=["tightening", "redaction", "keep-hashed"],
+)
+def test_a_community_pii_reload_of_any_size_is_never_refused_as_heavy(
+    pii, types, environment, branch
+):
+    store, sync = community_customers(types, heavy={"customers": UNJUDGED_HUGE})
+
+    accepted = accept_customers(
+        faker_pipeline(pii), sync, store, environment, branch, with_faker(STAGE_SETTINGS)
+    )
+
+    assert accepted.reloaded_tables == ("customers",)
+    assert sync.reloaded == [("people", ("customers",))]
+    assert store.saves == [FAKER_CUSTOMERS]

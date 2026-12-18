@@ -4,11 +4,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+import dlt
 import duckdb
 import pytest
-from community_fakes import PURCHASES, SECRET, STREAMS, USERS, FakePyPI, faker
+from community_fakes import PEOPLE, PURCHASES, SECRET, STREAMS, USERS, FakePyPI, faker
 
 from adops.application.accept_schema import accept_schema, find_schema_changes
+from adops.application.pii_plan import PiiPlan, build_pii_plan
 from adops.application.ports import (
     ResolvedCommunitySource,
     ResolvedConnection,
@@ -24,13 +26,17 @@ from adops.application.run_pipeline import (
 )
 from adops.domain.checks import CheckName, CheckStatus
 from adops.domain.heavy_read import HeavyFacts
+from adops.domain.pii import SampledPiiCount
 from adops.domain.pipeline import SyncStep
+from adops.domain.redaction import RuleTimedOut
 from adops.domain.schema_snapshot import BreakingChange, BreakingChangeKind, normalize_column_type
+from adops.domain.secret_reference import SecretReference
 from adops.infrastructure import dlt_sync
 from adops.infrastructure.adops_store import WarehouseSnapshotStore
 from adops.infrastructure.airbyte_connector import ProgramFailed
 from adops.infrastructure.community_feed import CommunityFeed
 from adops.infrastructure.dlt_sync import DltSync
+from adops.infrastructure.pii_redact import Match, hash_value
 
 RAW = "raw_faker"
 WAREHOUSE_FILE = "warehouse.duckdb"
@@ -79,18 +85,24 @@ class CommunityShop:
     rows: Callable[[str], list[tuple]]
     pypi: FakePyPI
 
-    def adapter(self) -> DltSync:
+    def adapter(self, pii: PiiPlan | None = None) -> DltSync:
         return DltSync(
             self.project,
             "shop",
             environment="dev",
             warehouse_kind=self.kind,
             community=CommunityFeed(self.project, self.pypi),
+            pii=pii,
         )
 
-    def run(self, sync_step: SyncStep, source: ResolvedCommunitySource | None = None):
+    def run(
+        self,
+        sync_step: SyncStep,
+        source: ResolvedCommunitySource | None = None,
+        pii: PiiPlan | None = None,
+    ):
         source = source or faker()
-        adapter = self.adapter()
+        adapter = self.adapter(pii)
         facts = adapter.preflight(sync_step, source, self.warehouse)
         return facts, adapter.sync(sync_step, source, self.warehouse)
 
@@ -357,3 +369,222 @@ def test_a_discover_that_crashes_still_fails_preflight(duckdb_shop):
         duckdb_shop.run(step("users"), faker(discover_mode="crash"))
 
     assert str(raised.value) == "Pipeline shop, Step faker, table users: preflight failed"
+
+
+PII_SALT = "community-salt"
+PEOPLE_PII = {"first_name": "hash", "phone": "drop", "notes": {"redact": ["email"]}, "age": "keep"}
+
+
+def pii_step(table: str, pii: dict) -> SyncStep:
+    return SyncStep.model_validate(
+        {
+            "name": "faker",
+            "source": "faker",
+            "tables": [{"name": table, "mode": "full_refresh", "primary_key": "id", "pii": pii}],
+        }
+    )
+
+
+def plan_for(sync_step: SyncStep, environment: str = "dev") -> PiiPlan:
+    salt_env = SecretReference(name="PII_SALT")
+    return build_pii_plan([sync_step], environment, False, salt_env, {"PII_SALT": PII_SALT})
+
+
+def people(*records: dict) -> dict[str, dict]:
+    return {"people": {**PEOPLE, "records": list(records) or PEOPLE["records"]}}
+
+
+def test_treated_columns_load_dropped_hashed_and_redacted_and_keep_hashes_in_dev(shop):
+    sync_step = pii_step("people", PEOPLE_PII)
+
+    _, result = shop.run(sync_step, faker(people()), plan_for(sync_step))
+
+    assert result.rows_loaded == {"people": 2}
+    types = shop.column_types("people")
+    assert "phone" not in types
+    assert (types["first_name"], types["age"]) == (types["notes"], types["notes"])
+    assert shop.rows(f"SELECT id, first_name, notes, age FROM {RAW}.people ORDER BY id") == [
+        (1, hash_value(PII_SALT, "Ada"), "mail <email> now", hash_value(PII_SALT, "36")),
+        (2, None, None, None),
+    ]
+
+
+def test_keep_loads_raw_in_prod_while_the_other_treatments_still_apply(shop):
+    sync_step = pii_step("people", PEOPLE_PII)
+
+    shop.run(sync_step, faker(people()), plan_for(sync_step, "prod"))
+
+    assert shop.column_types("people")["age"] == "bigint"
+    assert shop.rows(f"SELECT first_name, age FROM {RAW}.people WHERE id = 1") == [
+        (hash_value(PII_SALT, "Ada"), 36)
+    ]
+
+
+@pytest.mark.parametrize("setting", ["hash", "keep"])
+def test_a_number_column_hashed_in_dev_makes_no_variant_on_a_later_run(shop, setting):
+    sync_step = pii_step("people", {"age": setting})
+    plan = plan_for(sync_step)
+    shop.run(sync_step, faker(people()), plan)
+
+    shop.run(sync_step, faker(people()), plan)
+
+    assert not [c for c in shop.column_types("people") if "__v_" in c]
+    assert shop.rows(f"SELECT age FROM {RAW}.people WHERE id = 1") == [
+        (hash_value(PII_SALT, "36"),)
+    ]
+
+
+def leave_an_unfinished_load(shop: CommunityShop, sync_step: SyncStep, plan: PiiPlan) -> None:
+    """A killed run's package, extracted under `plan` with its marker saved."""
+    source = faker(people())
+    adapter = shop.adapter(plan)
+    adapter.preflight(sync_step, source, shop.warehouse)
+    pipeline = adapter._warehouse_pipeline(sync_step, shop.warehouse)
+    table = sync_step.tables[0]
+    read = adapter._community_read(sync_step, table, source)
+    dlt_sync._save_marker(pipeline, adapter._marker(sync_step))
+    treatments = plan.treatments(sync_step.name, table.name)
+    pipeline.extract(read.resource({}, treatments, plan.salt))
+    pipeline.normalize()
+    assert pipeline.has_pending_data
+
+
+def test_a_pending_raw_load_is_dropped_before_a_run_that_hashes(shop):
+    sync_step = pii_step("people", {"first_name": "hash"})
+    shop.run(sync_step, faker(people()))
+    leave_an_unfinished_load(shop, sync_step, PiiPlan())
+
+    _, result = shop.run(sync_step, faker(people()), plan_for(sync_step))
+
+    assert result.notes == (
+        "Dropped an unfinished load: it was read under different pii: settings; "
+        "the rows will be read again",
+    )
+    assert shop.rows(f"SELECT first_name FROM {RAW}.people WHERE id = 1") == [
+        (hash_value(PII_SALT, "Ada"),)
+    ]
+
+
+def test_a_pending_load_under_the_same_pii_plan_is_replayed(duckdb_shop, monkeypatch):
+    sync_step = pii_step("people", {"first_name": "hash"})
+    plan = plan_for(sync_step)
+    duckdb_shop.run(sync_step, faker(people()), plan)
+    leave_an_unfinished_load(duckdb_shop, sync_step, plan)
+    aborted = []
+    real_abort = dlt.Pipeline.abort_packages
+    monkeypatch.setattr(
+        dlt.Pipeline, "abort_packages", lambda self: aborted.append(1) or real_abort(self)
+    )
+
+    _, result = duckdb_shop.run(sync_step, faker(people()), plan)
+
+    assert result.notes == ()
+    assert aborted == []
+    assert duckdb_shop.count("people") == 2
+
+
+def test_a_rule_timeout_fails_the_sync_naming_the_rule_and_loads_no_row(duckdb_shop, monkeypatch):
+    def slow(value, rules, salt):
+        raise RuleTimedOut(rules[0][0])
+
+    monkeypatch.setattr("adops.infrastructure.pii_rows.redact", slow)
+    sync_step = pii_step("people", {"notes": {"redact": ["email"]}})
+
+    with pytest.raises(SyncFailedError) as raised:
+        duckdb_shop.run(sync_step, faker(people()), plan_for(sync_step))
+
+    assert str(raised.value) == (
+        "Pipeline shop, Step faker, table people: "
+        "Redaction Rule email ran past its time limit on one value"
+    )
+    chained: BaseException | None = raised.value
+    while chained is not None:
+        assert "ada@example.com" not in str(chained)
+        chained = chained.__cause__ or chained.__context__
+    assert "people" not in duckdb_shop.tables()
+
+
+CONTACTS = {
+    "schema": {
+        "type": "object",
+        "properties": {
+            "id": {"type": "string"},
+            "emailAddress": {"type": ["null", "string"]},
+            "backupEmail": {"type": ["null", "string"]},
+            "city": {"type": ["null", "string"]},
+        },
+    },
+    "records": [
+        {"id": "a@example.com", "emailAddress": "b@example.com", "backupEmail": "c@x.io"},
+        {"id": "d@example.com", "emailAddress": "e@example.com", "backupEmail": None},
+        {"id": "f@example.com", "emailAddress": None, "backupEmail": "g@x.io", "city": "Haifa"},
+    ],
+}
+CONTACTS_STEP = pii_step("contacts", {"backup_email": "hash"})
+
+
+def contacts() -> ResolvedCommunitySource:
+    return faker({"contacts": CONTACTS, "users": USERS})
+
+
+def test_a_run_counts_unmarked_matches_and_loads_every_row_from_one_read(shop):
+    _, result = shop.run(CONTACTS_STEP, contacts(), plan_for(CONTACTS_STEP))
+
+    assert result.sampled_pii == (
+        SampledPiiCount("contacts", "email_address", "email", 2, 3, False),
+    )
+    assert result.rows_loaded == {"contacts": 3} and shop.count("contacts") == 3
+    assert shop.pypi.reads == 1
+
+
+def test_a_two_table_step_reads_each_stream_once_and_samples_each_table(duckdb_shop):
+    sync_step = SyncStep.model_validate(
+        {
+            "name": "faker",
+            "source": "faker",
+            "tables": [
+                {"name": "contacts", "mode": "full_refresh", "primary_key": "id"},
+                {"name": "users", "mode": "full_refresh", "primary_key": "id"},
+            ],
+        }
+    )
+
+    _, result = duckdb_shop.run(sync_step, contacts())
+
+    assert {(c.table, c.column) for c in result.sampled_pii} == {
+        ("contacts", "email_address"),
+        ("contacts", "backup_email"),
+    }
+    assert result.rows_loaded == {"contacts": 3, "users": 2}
+    assert duckdb_shop.pypi.reads == 2
+
+
+def test_a_run_reports_the_likely_pii_and_sampled_notes_and_still_passes(duckdb_shop):
+    plan = plan_for(CONTACTS_STEP)
+
+    report = run_step(duckdb_shop.planned(CONTACTS_STEP, contacts()), duckdb_shop.adapter(plan))
+
+    assert report.status is StepStatus.PASSED
+    assert report.rows_loaded == {"contacts": 3}
+    (likely,) = [n for n in report.notes if n.startswith(LIKELY_PII_PREFIX)]
+    assert "contacts.email_address" in likely
+    assert "backup_email" not in likely
+    assert "contacts.email_address email 2 of 3" in " ".join(report.notes)
+
+
+LIKELY_PII_PREFIX = "Columns that look like personal data have no pii: setting"
+
+
+def test_a_sample_rule_that_times_out_is_reported_and_every_row_still_loads(
+    duckdb_shop, monkeypatch
+):
+    monkeypatch.setattr(
+        "adops.infrastructure.pii_sample.has_match", lambda _rule, _value: Match.TIMED_OUT
+    )
+
+    _, result = duckdb_shop.run(CONTACTS_STEP, contacts(), plan_for(CONTACTS_STEP))
+
+    assert result.rows_loaded == {"contacts": 3} and duckdb_shop.count("contacts") == 3
+    assert result.sampled_pii
+    assert all(count.timed_out and count.hits == 0 for count in result.sampled_pii)
+    assert {count.column for count in result.sampled_pii} == {"email_address", "city"}

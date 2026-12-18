@@ -344,8 +344,9 @@ def _community_table_problems(table: SyncTable, not_mongodb: str) -> Problems:
         problems.append((("mode",), f"{FULL_REFRESH_ONLY}; use mode full_refresh"))
     if table.cursor is not None:
         problems.append((("cursor",), f"{FULL_REFRESH_ONLY}, so a table has no cursor"))
-    if table.pii is not None:
-        problems.append((("pii",), "pii: is not supported on Community Source tables yet"))
+    problems.extend(
+        (("pii", key), not_mongodb) for key in table.pii or {} if PIN_TABLE_SEPARATOR in key
+    )
     if table.heavy is not None:
         problems.append(
             (("heavy",), "Community Source tables are not judged as heavy reads; remove heavy:")

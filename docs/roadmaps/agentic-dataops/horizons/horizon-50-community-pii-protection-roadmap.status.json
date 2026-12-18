@@ -1,0 +1,318 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-50-community-pii-protection-roadmap.json",
+  "roadmapTask": "Horizon 50 — Personal-data protection for Community tables: Community Sources (Full Refresh only, horizon 48) get the same per-column pii: drop | hash | keep | {redact: [rules]} treatment before load, reload-on-pii-change, the likely-PII name warning and the counts-only Sampled PII Warning that SQL and Mongo already have (horizons 40-42).",
+  "createdAt": "2026-12-18T08:07:23Z",
+  "updatedAt": "2026-12-18T10:11:27Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "treat-community-rows-before-load",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-18T08:07:23Z",
+      "baseRef": "bf6d0c400a6cb35b80a752cdc1595b20d684df5a",
+      "baseDirty": true,
+      "notes": "already dirty at start (roadmap memory files only): docs/roadmaps/agentic-dataops/{MAP,blockers,decisions,discoveries,next-horizon-brief,state}.md + horizon-50 roadmap json/md. Changed: src/adops/infrastructure/community_feed.py, src/adops/infrastructure/dlt_sync.py, tests/unit/infrastructure/community_fakes.py, tests/unit/infrastructure/test_community_feed.py, tests/unit/infrastructure/test_dlt_sync_community.py. CountedRead keys each record by dlt column name, runs an empty sample hook, applies pii_rows.apply_row, then the variant rename; hints drop dropped columns and take text_hints; _variants compares against the type after the Environment's treatments; _sync_community builds _TablePii per table and _load_stream uses the Step marker instead of NO_PII. Local gates: ruff clean, unit 5654 passed, 100% coverage (Postgres DSN set).",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-18T08:31:45Z",
+      "gateRun": "g1 unit+100% coverage: pass; g2 ruff: pass; g3 identifier guard: pass; g6 community connector suite (10 passed): pass; g11 strict markers: pass; g4/g5/g7-g10: not applicable (paths untouched)",
+      "gradeResult": {
+        "phaseId": "treat-community-rows-before-load",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "no-raw-value-reaches-warehouse",
+            "score": 10,
+            "pass": true,
+            "evidence": "DuckDB+Postgres test: phone absent, hashes match hash_value incl. int as str, redact gives <email>, keep raw only in prod; camelCase firstName pinned (the 10 criterion)."
+          },
+          {
+            "dimensionId": "variant-decision-uses-treated-type",
+            "score": 10,
+            "pass": true,
+            "evidence": "_variants uses treated type (loaded_shape rule) on resolved treatments; hash and dev keep two-run tests show no __v_ column; catalog-retyped hash column stays hashed in place (the 10 criterion)."
+          },
+          {
+            "dimensionId": "pending-package-uses-step-marker",
+            "score": 9,
+            "pass": true,
+            "evidence": "_load_stream passes pii.marker to _finish_pending_load and _save_marker; raw pending package aborted with note; same-marker package replayed without abort."
+          },
+          {
+            "dimensionId": "rule-timeout-and-errors-hide-values",
+            "score": 9,
+            "pass": true,
+            "evidence": "Exact rule-naming message, value absent from whole exception chain, table never created; timeout faked via monkeypatch, notes/Run Log not captured."
+          },
+          {
+            "dimensionId": "feed-owns-record-work",
+            "score": 9,
+            "pass": true,
+            "evidence": "dlt_sync.py +8/-6; one loop in CountedRead._read: normalize, sample hook, apply_row, variant rename; no hmac/re.compile; no new domain imports."
+          }
+        ]
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "Adding hash to a column already loaded as bigint sends hashed values to amount__v_text while the base column keeps its old raw values. Safe only once phase 2 reload on pii change lands.",
+        "answers": {
+          "rightProblem": "Rows treated before dlt extracts; variant check uses treated type; marker fix closes replay hole.",
+          "simplest": "Reuses pii_rows helpers; dlt_sync stays pass-through.",
+          "reliable": "Pending package aborted/replayed by Step marker; rule timeout commits nothing; _names cache bounded by schema.",
+          "fitsRepo": "Mirrors SQL _TablePii, text_hints and excluded dropped columns."
+        },
+        "sizeChecks": [
+          {
+            "what": "CountedRead._names cache per read",
+            "math": "~60 B x up to a few hundred catalog properties = <50 KB",
+            "limit": "process memory",
+            "ok": true
+          }
+        ],
+        "lessonsApplied": [],
+        "evidence": [
+          "git diff baseRef -- src",
+          "pii.py:187-199",
+          "unit 5654 passed 100% coverage",
+          "connectors -k community 10 passed"
+        ]
+      }
+    },
+    {
+      "phaseId": "accept-pii-on-community-tables",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-18T08:57:14Z",
+      "baseRef": "bf6d0c400a6cb35b80a752cdc1595b20d684df5a",
+      "baseDirty": true,
+      "notes": "already dirty at start: phase 1 changes (community_feed.py, dlt_sync.py, community tests) + roadmap memory files + horizon-50 roadmap files. Changed: src/adops/domain/pipeline.py (Community pii: refusal removed; dotted pii keys refused with the SQL not_mongodb message), tests/unit/domain/test_pipeline.py, tests/unit/domain/test_loader.py, tests/unit/domain/test_heavy_read.py, tests/unit/application/test_run_pipeline.py, tests/unit/application/test_accept_schema.py, tests/unit/interface/test_validate_command.py. Production edit is one rule; the rest are tests pinning validate (4 forms, PK, dotted, unknown rule, likely-PII warning), drop-first reload/tightening/redaction/loosening/NULL pii_json, hash-on-bigint halt+record+reload in run and accept-schema, NOT_JUDGED reloads (no slot, no staging, no note, not refused), per-Step fingerprint and Branch keep re-sync on Community Steps.",
+      "unplannedFiles": [
+        "tests/unit/domain/test_loader.py"
+      ],
+      "completedAt": "2026-12-18T09:17:30Z",
+      "gateRun": "g1 unit+100% coverage (5696 passed): pass; g2 ruff: pass; g3 identifier guard: pass; g11 strict markers: pass; g4-g10 not applicable (paths untouched)",
+      "gradeResult": {
+        "phaseId": "accept-pii-on-community-tables",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "validate-rules-exact",
+            "score": 10,
+            "pass": true,
+            "evidence": "Refusal text gone; 4 forms validate; dotted key refused in source_type_problems and at run level (child.column, users__addresses.city); PK refused; unknown rule tax_id gives the exact message on a Community table (the 10 criterion)."
+          },
+          {
+            "dimensionId": "reload-not-variant",
+            "score": 10,
+            "pass": true,
+            "evidence": "Full event order heavy_facts, preflight, drop, preflight, sync pins drop-before-read (the 10 criterion); redaction change, loosening, NULL pii_json, hash-on-bigint halt+record+reload in run and accept-schema covered."
+          },
+          {
+            "dimensionId": "no-heavy-approval",
+            "score": 9,
+            "pass": true,
+            "evidence": "NOT_JUDGED across 3 RELOAD_PII kinds x every EnvironmentKind; run test: no slot, no staging, no swap, only the reload note; accept-schema 10^12 rows not refused. refused_reloads not asserted directly."
+          },
+          {
+            "dimensionId": "fingerprint-and-branch",
+            "score": 9,
+            "pass": true,
+            "evidence": "pii edit changes only the Community Step's fingerprint; Branch keep -> start 0 (re-sync), hash -> 1."
+          },
+          {
+            "dimensionId": "domain-layer-only",
+            "score": 9,
+            "pass": true,
+            "evidence": "src change only domain/pipeline.py (+3/-2); no outer-layer imports; likely-PII warning pinned by a validate test."
+          }
+        ]
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "pipeline.py:347-349 copies the SQL dotted-pii-key comprehension (pipeline.py:327-331) word for word, so the two copies can drift; a shared helper would keep one rule.",
+        "answers": {
+          "rightProblem": "Unlocking pii: needs only the refusal removed; existing reload, fingerprint and Branch paths already apply, as the tests show.",
+          "simplest": "3-line production change; tests reuse existing fakes.",
+          "reliable": "Pure validation; reload drop-first pinned; NULL pii_json treated as tightening.",
+          "fitsRepo": "Reuses the SQL dotted-key rule, not_mongodb message and PIN_TABLE_SEPARATOR."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "evidence": [
+          "git diff bf6d0c4 -- src/adops/domain/pipeline.py (+3/-2)",
+          "unit 5696 passed, 1 skipped, 100.00% coverage",
+          "ruff clean",
+          "identifier guard clean"
+        ]
+      }
+    },
+    {
+      "phaseId": "warn-unmarked-pii-in-community-runs",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-18T09:29:38Z",
+      "baseRef": "bf6d0c400a6cb35b80a752cdc1595b20d684df5a",
+      "baseDirty": true,
+      "notes": "already dirty at start: phases 1-2 changes (src/adops/domain/pipeline.py, src/adops/infrastructure/{community_feed,dlt_sync}.py, tests under tests/unit/{application,domain,infrastructure,interface}) + roadmap memory + horizon-50 roadmap files. Pre-phase copies in scratch for diffing. Changed (on top of the pre-phase copies): src/adops/infrastructure/community_feed.py, src/adops/infrastructure/dlt_sync.py, tests/unit/infrastructure/test_community_feed.py, tests/unit/infrastructure/test_dlt_sync_community.py, tests/unit/infrastructure/community_fakes.py. stream_facts pii_supported=True (NOT_IN_CATALOG stays False); CountedRead.resource takes a PiiSampleCounter, fed each raw record by dlt name before treatment, primary key (by dlt name) skipped; _sync_community builds one sample_counter per table and returns SyncResult.sampled_pii; FakePyPI counts connector reads. Graded 9/10/9/9 (10 earned: raw-before-treatment test). Unit gate 5704 passed, 1 skipped, 100% coverage; connector/e2e gates not run (no paths touched).",
+      "unplannedFiles": [
+        "tests/unit/infrastructure/community_fakes.py"
+      ],
+      "completedAt": "2026-12-18T09:42:39Z",
+      "gateRun": [
+        {
+          "name": "ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "unit+coverage",
+          "command": "ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov --cov-report=term-missing",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g11 strict-markers",
+          "command": "pytest addopts --strict-markers (inside unit gate)",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "warn-unmarked-pii-in-community-runs",
+        "dimensionScores": [
+          {
+            "dimensionId": "run-note-present",
+            "score": 9,
+            "pass": true,
+            "evidence": "stream_facts pii_supported=True, NOT_IN_CATALOG False still asserted; run_step test finds the likely-PII note naming contacts.email_address, not hash: backup_email."
+          },
+          {
+            "dimensionId": "sample-counts-only-first-1000",
+            "score": 10,
+            "pass": true,
+            "evidence": "1,200 rows -> exactly 1000 of 1000; PK and hash: column not sampled; emailAddress reports as email_address; sampled_pii on SyncResult. 10: test proves counter sees raw 'Ada' for a hashed column (hook before treatment), plus camelCase PK skipped by dlt name."
+          },
+          {
+            "dimensionId": "never-fails-never-rereads",
+            "score": 9,
+            "pass": true,
+            "evidence": "FakePyPI.reads==1 (one table) and ==2 (two tables); run PASSED with all rows; TIMED_OUT sample still loads all rows."
+          },
+          {
+            "dimensionId": "infra-boundary",
+            "score": 9,
+            "pass": true,
+            "evidence": "This phase changed only community_feed.py and dlt_sync.py in src; notes come from existing run_pipeline builders; no new note string."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The primary key is excluded in two places (CountedRead._observe by dlt name, is_unmarked_column by raw Step spelling); a future change could update one and miss the other.",
+        "sizeChecks": [
+          {
+            "what": "PiiSampleCounter maps per table per run",
+            "math": "~100 columns x 5 built-in rules = ~500 small entries, tens of KB",
+            "limit": "process memory, GBs",
+            "ok": true
+          },
+          {
+            "what": "CountedRead._names cache",
+            "math": "~100 names x ~100 B = ~10 KB",
+            "limit": "process memory",
+            "ok": true
+          }
+        ],
+        "simplerPath": ""
+      }
+    },
+    {
+      "phaseId": "prove-community-pii-on-real-connectors",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-18T10:02:46Z",
+      "baseRef": "bf6d0c400a6cb35b80a752cdc1595b20d684df5a",
+      "baseDirty": true,
+      "notes": "already dirty at start (phases 1-3 + memory): docs/roadmaps/agentic-dataops/MAP.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/next-horizon-brief.md,docs/roadmaps/agentic-dataops/state.md,src/adops/domain/pipeline.py,src/adops/infrastructure/community_feed.py,src/adops/infrastructure/dlt_sync.py,tests/unit/application/test_accept_schema.py,tests/unit/application/test_run_pipeline.py,tests/unit/domain/test_heavy_read.py,tests/unit/domain/test_loader.py,tests/unit/domain/test_pipeline.py,tests/unit/infrastructure/community_fakes.py,tests/unit/infrastructure/test_community_feed.py,tests/unit/infrastructure/test_dlt_sync_community.py,tests/unit/interface/test_validate_command.py,docs/roadmaps/agentic-dataops/horizons/horizon-50-community-pii-protection-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-50-community-pii-protection-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-50-community-pii-protection-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-50-community-pii-protection-roadmap.status.last_good.json | changed: tests/connectors/test_community_sources.py, tests/connectors/community/manifest.yaml, tests/connectors/community/http_server.py, docs/adr/0022/0023/0024, README.md, GLOSSARY.md. Adds 3 community connector tests (drop/hash/redact on shop customers incl. a new note field; hash on bigint amount halts, accepted, reloads as text with no amount__v_ column, third run no reload; faker users.email Sampled+likely-PII notes counts only); docs now describe pii on Community tables + float-hash limit. Local -k community: 13 passed in 2:44. decisions superseding line already present from planning, not duplicated.",
+      "unplannedFiles": [
+        "tests/connectors/community/http_server.py"
+      ],
+      "completedAt": "2026-12-18T10:11:27Z",
+      "gateRun": [
+        {
+          "name": "ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "connector-community",
+          "command": "uv run pytest tests/connectors -k community --durations=0",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "other-connector-jobs-select-no-community-test",
+          "command": "uv run pytest tests/connectors -k 'mysql or mssql or mongodb' --collect-only -q",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "prove-community-pii-on-real-connectors",
+        "dimensionScores": [
+          {
+            "dimensionId": "real-connector-treatment",
+            "score": 9,
+            "pass": true,
+            "evidence": "Real CDK manifest run: address absent, name/note VARCHAR, exact HMAC digests and write to <email>, no raw name in any cell; keep not exercised"
+          },
+          {
+            "dimensionId": "hash-on-number-reload",
+            "score": 10,
+            "pass": true,
+            "evidence": "Halt with Breaking Change, record, reload note, a further run with no reload, amount VARCHAR, no amount__v_*, values equal exact digests of 10..50"
+          },
+          {
+            "dimensionId": "sampled-warning-real",
+            "score": 9,
+            "pass": true,
+            "evidence": "One Sampled note users.email email N of M <= 25, likely-PII note names users.email, all 25 loaded emails absent from notes"
+          },
+          {
+            "dimensionId": "time-budget",
+            "score": 9,
+            "pass": true,
+            "evidence": "FAKER_COUNT 25, shared installs, -k community 13 passed in 167 s"
+          },
+          {
+            "dimensionId": "docs-match-behaviour",
+            "score": 9,
+            "pass": true,
+            "evidence": "ADR-0024/0022/0023, README, GLOSSARY updated; no refusal sentence left; identifier guard exit 0"
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The hash-on-number test does not assert the halted run left raw_shop.customers untouched (amount still bigint, 5 rows); keep is untested on a real connector.",
+        "sizeChecks": []
+      }
+    }
+  ]
+}

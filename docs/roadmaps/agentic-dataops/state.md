@@ -106,3 +106,5 @@
 - 2026-12-14 | horizon 48 | vision-revised | widened: Community Sources run pinned Airbyte connectors directly, not PyAirbyte; v1 reached at h48, later horizons extend and harden
 - 2026-12-14 | horizon 49 | planned | 3 phases (steady Heavy Read Slot Postgres tests, 0.12.0 bump + Community wording, publish 0.12.0) | gate passed, 1 major healed in place
 - 2026-12-14 | horizon 49 | completed | 3 phases, 0 amendments, 0 overrides; adops 0.12.0 on PyPI from tag v0.12.0 on ce486aa (ci 49287659412, pages 49287659419, release 49291561986 green)
+- 2026-12-18 | horizon 50 | planned | 4 phases (treat Community rows before load, allow pii: in validate, likely-PII + Sampled PII notes, real-connector proof + docs) | gate passed, 2 majors healed in place
+- 2026-12-18 | horizon 50 | completed — Community pii protection: 4 phases, 0 amendments, 0 overrides; uncommitted

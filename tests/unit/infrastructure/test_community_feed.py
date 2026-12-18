@@ -7,6 +7,7 @@ from community_fakes import STREAMS, FakePyPI, faker
 
 from adops.application.ports import ResolvedCommunitySource, SourceUnreachable
 from adops.domain.checks import CheckStatus, evaluate_preflight_checks
+from adops.domain.pii import PII_SAMPLE_ROWS, PiiTreatment, SampledPiiCount
 from adops.domain.pipeline import SyncStep
 from adops.infrastructure.airbyte_connector import ConnectorInstall, ConnectorRunError
 from adops.infrastructure.community_feed import (
@@ -16,6 +17,9 @@ from adops.infrastructure.community_feed import (
     column_type,
     stream_facts,
 )
+from adops.infrastructure.dlt_sync import sample_counter
+from adops.infrastructure.pii_redact import hash_value
+from adops.infrastructure.pii_sample import PiiSampleCounter
 
 
 def step(*tables: str, name: str = "faker") -> SyncStep:
@@ -66,7 +70,7 @@ def test_stream_facts_use_dlt_names_and_leave_rows_unmeasured():
     }
     assert facts.columns == frozenset(facts.column_types)
     assert facts.row_count is None
-    assert facts.pii_supported is False
+    assert facts.pii_supported is True
 
 
 def test_a_stream_without_properties_or_with_a_malformed_one_has_only_its_typed_columns():
@@ -89,7 +93,7 @@ def test_preflight_installs_then_reads_facts_from_the_catalog(tmp_path):
         "paid": "bool",
         "day": "date",
     }
-    assert all(f.row_count is None and f.pii_supported is False for f in facts.values())
+    assert all(f.row_count is None and f.pii_supported is True for f in facts.values())
 
 
 def test_preflight_on_an_installed_connector_installs_nothing(tmp_path):
@@ -253,3 +257,168 @@ def test_a_retyped_primary_key_keeps_its_column_and_new_type_hint():
     assert hints["id"]["data_type"] == "text"
     assert "id__v_text" not in hints
     assert rows == [{"id": "1", "amount__v_text": "x"}]
+
+
+SALT = "feed-salt"
+HASH, DROP = PiiTreatment.HASH, PiiTreatment.DROP
+
+
+def treated(
+    stream_: dict[str, Any],
+    loaded_types: Mapping[str, str],
+    treatments: Mapping[str, PiiTreatment],
+    *records: dict[str, Any],
+):
+    read = CountedRead(Records(*records), stream_, "orders", "id")
+    resource = read.resource(loaded_types, treatments, SALT)
+    return resource.columns, list(resource)
+
+
+def test_a_camel_case_property_is_treated_by_its_dlt_column_name():
+    orders = stream(id={"type": "integer"}, firstName={"type": "string"})
+
+    hints, rows = treated(orders, {}, {"first_name": HASH}, {"id": 1, "firstName": "Ada"})
+
+    assert rows == [{"id": 1, "first_name": hash_value(SALT, "Ada")}]
+    assert hints["first_name"]["data_type"] == "text"
+    assert "firstName" not in hints
+
+
+def test_a_dropped_column_leaves_both_the_record_and_the_column_hints():
+    orders = stream(id={"type": "integer"}, phone={"type": "string"})
+
+    hints, rows = treated(orders, {}, {"phone": DROP}, {"id": 1, "phone": "+972"})
+
+    assert rows == [{"id": 1}]
+    assert set(hints) == {"id"}
+
+
+def test_a_hashed_number_column_gets_a_text_hint_and_hashes_like_the_sql_text_form():
+    orders = stream(id={"type": "integer"}, amount={"type": "integer"})
+
+    hints, rows = treated(orders, {}, {"amount": HASH}, {"id": 1, "amount": 10})
+
+    assert hints["amount"]["data_type"] == "text"
+    assert rows == [{"id": 1, "amount": hash_value(SALT, "10")}]
+
+
+def test_a_pii_entry_for_a_column_the_catalog_lacks_adds_no_hint():
+    orders = stream(id={"type": "integer"})
+
+    hints, _ = treated(orders, {}, {"email": HASH})
+
+    assert set(hints) == {"id"}
+
+
+def test_a_hashed_number_column_already_loaded_as_text_makes_no_variant():
+    orders = stream(id={"type": "integer"}, amount={"type": "integer"})
+
+    hints, rows = treated(orders, {"amount": "text"}, {"amount": HASH}, {"id": 1, "amount": 10})
+
+    assert set(hints) == {"id", "amount"}
+    assert rows == [{"id": 1, "amount": hash_value(SALT, "10")}]
+
+
+def test_a_hashed_column_whose_catalog_type_changed_still_loads_hashed_in_place():
+    orders = stream(id={"type": "integer"}, amount={"type": "string"})
+
+    hints, rows = treated(orders, {"amount": "text"}, {"amount": HASH}, {"id": 1, "amount": "x"})
+
+    assert "amount__v_text" not in hints
+    assert rows == [{"id": 1, "amount": hash_value(SALT, "x")}]
+
+
+def test_a_dropped_column_whose_loaded_type_differs_makes_no_variant():
+    orders = stream(id={"type": "integer"}, amount={"type": "string"})
+
+    hints, rows = treated(orders, {"amount": "bigint"}, {"amount": DROP}, {"id": 1, "amount": "x"})
+
+    assert set(hints) == {"id"}
+    assert rows == [{"id": 1}]
+
+
+def test_a_number_column_newly_hashed_over_a_loaded_number_goes_to_a_named_text_variant():
+    orders = stream(id={"type": "integer"}, amount={"type": "integer"})
+
+    hints, rows = treated(orders, {"amount": "bigint"}, {"amount": HASH}, {"id": 1, "amount": 10})
+
+    assert hints["amount__v_text"]["name"] == "amount__v_text"
+    assert hints["amount__v_text"]["data_type"] == "text"
+    assert rows == [{"id": 1, "amount__v_text": hash_value(SALT, "10")}]
+
+
+class SeenSample(PiiSampleCounter):
+    """Records every value the read offers it."""
+
+    def __init__(self) -> None:
+        super().__init__("orders", lambda _column: True)
+        self.seen: list[tuple[str, object]] = []
+
+    def observe(self, column_key: str, value: object) -> None:
+        self.seen.append((column_key, value))
+        super().observe(column_key, value)
+
+
+def test_the_sample_sees_each_raw_value_by_dlt_name_before_it_is_treated():
+    orders = stream(id={"type": "integer"}, firstName={"type": "string"})
+    sample = SeenSample()
+    read = CountedRead(Records({"id": 1, "firstName": "Ada"}), orders, "orders", "id")
+
+    rows = list(read.resource({}, {"first_name": HASH}, SALT, sample))
+
+    assert sample.seen == [("first_name", "Ada")]
+    assert rows == [{"id": 1, "first_name": hash_value(SALT, "Ada")}]
+
+
+def test_a_primary_key_spelled_as_the_connector_does_is_never_sampled():
+    orders = stream(orderId={"type": "string"}, note={"type": "string"})
+    sample = SeenSample()
+    read = CountedRead(
+        Records({"orderId": "a@example.com", "note": "b@example.com"}), orders, "orders", "orderId"
+    )
+
+    list(read.resource({}, {}, None, sample))
+
+    assert sample.seen == [("note", "b@example.com")]
+
+
+def orders_table(pii: dict[str, Any] | None = None, primary_key: str = "id") -> Any:
+    return SyncStep.model_validate(
+        {
+            "name": "shop",
+            "source": "shop",
+            "tables": [
+                {"name": "orders", "mode": "full_refresh", "primary_key": primary_key, "pii": pii}
+            ],
+        }
+    ).tables[0]
+
+
+def test_only_the_first_sampled_rows_count_and_every_row_still_loads():
+    orders = stream(id={"type": "integer"}, note={"type": "string"})
+    records = [{"id": n, "note": f"user{n}@example.com"} for n in range(PII_SAMPLE_ROWS + 200)]
+    read = CountedRead(Records(*records), orders, "orders", "id")
+    sample = sample_counter(orders_table())
+
+    rows = list(read.resource({}, {}, None, sample))
+
+    assert len(rows) == read.records == PII_SAMPLE_ROWS + 200
+    assert sample.counts() == (
+        SampledPiiCount("orders", "note", "email", PII_SAMPLE_ROWS, PII_SAMPLE_ROWS, False),
+    )
+
+
+def test_counts_name_unmarked_columns_by_dlt_name_and_skip_covered_ones():
+    orders = stream(
+        id={"type": "string"},
+        emailAddress={"type": "string"},
+        backupEmail={"type": "string"},
+    )
+    record = {"id": "a@example.com", "emailAddress": "b@example.com", "backupEmail": "c@x.io"}
+    read = CountedRead(Records(record), orders, "orders", "id")
+    sample = sample_counter(orders_table({"backup_email": "hash"}))
+
+    rows = list(read.resource({}, {"backup_email": HASH}, SALT, sample))
+
+    assert rows[0]["backup_email"] == hash_value(SALT, "c@x.io")
+    assert sample.counts() == (SampledPiiCount("orders", "email_address", "email", 1, 1, False),)

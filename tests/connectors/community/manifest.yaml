@@ -58,6 +58,10 @@ streams:
             type:
               - "null"
               - object
+          note:
+            type:
+              - "null"
+              - string
 
 spec:
   type: Spec
