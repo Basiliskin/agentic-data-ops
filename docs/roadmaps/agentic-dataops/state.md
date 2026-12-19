@@ -110,3 +110,5 @@
 - 2026-12-18 | horizon 50 | completed — Community pii protection: 4 phases, 0 amendments, 0 overrides; uncommitted
 - 2026-12-18 | horizon 51 | planned — release 0.13.0 (Community pii), 2 phases, template of horizon 49
 - 2026-12-18 | horizon 51 | completed — adops 0.13.0 published: tag v0.13.0 on 7c2e0c1, ci 50339064232 + pages 50339064211 green, release 50342566986; 2 phases, 0 amendments, 0 overrides
+- 2026-12-19 | horizon 52 | planned — 3 phases, lite path, gate passed (0 blockers, 0 majors)
+- 2026-12-19 | horizon 52 | completed | 3 phases, 0 amendments, 0 overrides; Community key retype reloads drop-first; connector-proved; uncommitted, PR not opened

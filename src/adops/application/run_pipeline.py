@@ -22,8 +22,8 @@ from adops.application.heavy_reads import (
     reload_causes,
     slot_busy_message,
 )
+from adops.application.key_retype import reload_notes, tables_to_reload_for_key_retype
 from adops.application.pii_cleanup import (
-    RELOADED_NOTE,
     snapshot_treatments,
     tables_to_reload,
     tables_to_reload_for_redaction,
@@ -544,7 +544,8 @@ class PlannedStep:
                 raise DocumentShapeError(self.name, verdict.problems)
             accepted = self._accept_breaking(verdict.changes)
             snapshots = [name for document in documents.tables for name in document.previous]
-        reloaded = self._reloads_for_pii(accepted, snapshots)
+        key_retypes = self._key_retypes(accepted)
+        reloaded = self._reload_causes(accepted, snapshots, key_retypes)
         reported = {read.table for read in heavy.unapproved}
         heavy.rejudge_reloads(reloaded)
         # Before the first Warehouse change, so a refused reload leaves every table as it was.
@@ -554,7 +555,7 @@ class PlannedStep:
         )
         if documents is None:
             self._relax_dropped(sync, accepted)
-        reload_notes = self._drop_for_reload(sync, reloaded)
+        dropped_notes = self._drop_for_reload(sync, reloaded, key_retypes)
         if reloaded:
             self._check_free_space(heavy, space_notes)
             self._take_heavy_slot(slot, heavy)
@@ -588,14 +589,14 @@ class PlannedStep:
             for found in accepted.values()
             for record_id in found.record_ids
         )
-        notes = (*applied, *reload_notes, *result.notes, *sampled_notes)
+        notes = (*applied, *dropped_notes, *result.notes, *sampled_notes)
         return StepOutcome(tuple(checks), dict(result.rows_loaded), notes=notes)
 
     def _load_checks(
         self,
         result: SyncResult,
         documents: DocumentTables | None,
-        reloaded: Collection[str],
+        reloaded: Mapping[str, ReadKind],
     ) -> list[CheckResult]:
         checks: list[CheckResult] = []
         now = self.clock.now()
@@ -622,8 +623,20 @@ class PlannedStep:
         with suppress(Exception):
             sync.discard(self.step, self.warehouse, staged)
 
-    def _reloads_for_pii(
-        self, accepted: Mapping[str, AcceptedChanges], snapshots: Collection[str]
+    def _key_retypes(
+        self, accepted: Mapping[str, AcceptedChanges]
+    ) -> Mapping[str, BreakingChange]:
+        # A SQL or Mongo key, like any other retyped column, keeps its Variant Column path.
+        if not isinstance(self.source, ResolvedCommunitySource):
+            return {}
+        found = {table: changes.changes for table, changes in accepted.items()}
+        return tables_to_reload_for_key_retype(self.step, found)
+
+    def _reload_causes(
+        self,
+        accepted: Mapping[str, AcceptedChanges],
+        snapshots: Collection[str],
+        key_retypes: Mapping[str, BreakingChange],
     ) -> Mapping[str, ReadKind]:
         found = {table: changes.changes for table, changes in accepted.items()}
         recorded = {
@@ -641,19 +654,25 @@ class PlannedStep:
             tables_to_reload(self.step, found, kind),
             tables_to_reload_for_tightening(self.step, recorded, found, kind),
             tables_to_reload_for_redaction(self.step, recorded, kind, self.pii_rules),
+            key_retypes,
         )
 
-    def _drop_for_reload(self, sync: Sync, reloaded: Collection[str]) -> tuple[str, ...]:
+    def _drop_for_reload(
+        self,
+        sync: Sync,
+        reloaded: Mapping[str, ReadKind],
+        key_retypes: Mapping[str, BreakingChange],
+    ) -> tuple[str, ...]:
         if not reloaded:
             return ()
         tables = tuple(reloaded)
         aborted = self._guard(
             lambda: sync.drop_tables_for_reload(self.step, tables, self.warehouse)
         )
-        return (*(RELOADED_NOTE.format(table=table) for table in tables), *aborted)
+        return (*reload_notes(reloaded, key_retypes), *aborted)
 
     def _volume_checks(
-        self, rows_loaded: Mapping[str, int], reloaded: Collection[str]
+        self, rows_loaded: Mapping[str, int], reloaded: Mapping[str, ReadKind]
     ) -> list[CheckResult]:
         if self.load_baseline is None:
             return []
@@ -667,15 +686,17 @@ class PlannedStep:
         reader: LoadBaselineReader,
         table: SyncTable,
         rows_loaded: int | None,
-        reloaded: Collection[str],
+        reloaded: Mapping[str, ReadKind],
     ) -> CheckResult:
         check = CheckName.VOLUME_ANOMALY
         if table.name in reloaded:
+            cause = (
+                "its primary-key retype reloads this table"
+                if reloaded[table.name] is ReadKind.RELOAD_KEY_RETYPE
+                else "a pii change reloads this table"
+            )
             return CheckResult(
-                check,
-                table.name,
-                CheckStatus.SKIPPED,
-                f"{table.name}: {check} skipped — a pii change reloads this table",
+                check, table.name, CheckStatus.SKIPPED, f"{table.name}: {check} skipped — {cause}"
             )
         if table.name == self.backfill_table:
             return CheckResult(

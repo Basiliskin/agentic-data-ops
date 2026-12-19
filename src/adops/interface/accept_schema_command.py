@@ -17,7 +17,6 @@ from adops.application.accept_schema import (
 from adops.application.accept_schema import accept_schema as accept_table_schema
 from adops.application.connection_check import WAREHOUSE_BUSY
 from adops.application.environment_warehouse import Opener
-from adops.application.pii_cleanup import RELOADED_NOTE
 from adops.application.ports import WarehouseBusy, WarehouseLocked, WarehouseUnreachable
 from adops.application.run_pipeline import StepError
 from adops.application.secrets import MissingSecretError
@@ -37,6 +36,11 @@ from adops.interface.run_command import (
     fail,
 )
 
+KEY_RETYPE_RECORD_NOTE = (
+    "Stage and prod reload {table} from the Source when they apply this record, "
+    "because its primary key was retyped."
+)
+
 
 class RecordExists(ProjectFileError):
     pass
@@ -50,6 +54,14 @@ class SchemaAcceptance:
     accepted: AcceptedSchema | None
     record_path: Path | None
     covering_record_ids: tuple[str, ...]
+
+
+def record_notes(acceptance: SchemaAcceptance) -> tuple[str, ...]:
+    """What the written record makes stage and prod do beyond accepting the change."""
+    found = acceptance.found
+    if acceptance.record_path is None or not found.key_retypes:
+        return ()
+    return (KEY_RETYPE_RECORD_NOTE.format(table=found.table),)
 
 
 def record_file(record_id: str) -> Path:
@@ -197,8 +209,6 @@ def _echo_accepted(accepted: AcceptedSchema) -> None:
             "These columns are no longer in the Source and may now be NULL in the Warehouse: "
             + ", ".join(accepted.nullable_columns)
         )
-    for table in accepted.reloaded_tables:
-        typer.echo(RELOADED_NOTE.format(table=table))
     for note in accepted.notes:
         typer.echo(note)
 
@@ -211,6 +221,8 @@ def _echo_record(acceptance: SchemaAcceptance) -> None:
             f"Wrote accepted-change record {acceptance.record_path.as_posix()} ({changes}). "
             "Commit it so stage and prod accept the change on their next run."
         )
+        for note in record_notes(acceptance):
+            typer.echo(note)
     elif acceptance.covering_record_ids:
         paths = ", ".join(record_file(i).as_posix() for i in acceptance.covering_record_ids)
         typer.echo(f"Already accepted by {paths}; no record written.")

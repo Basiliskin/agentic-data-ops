@@ -417,7 +417,7 @@ class DltSync:
         if not chosen:
             return ()
         pipeline = self._warehouse_pipeline(step, warehouse)
-        failed = "reloading it for a pii change failed"
+        failed = "reloading it from the Source failed"
         notes: tuple[str, ...] = ()
         for table in chosen:
             notes += self._guarded(step, table, failed, reset_table, pipeline, table.name)

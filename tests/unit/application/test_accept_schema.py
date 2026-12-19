@@ -699,7 +699,10 @@ def test_dev_accepting_a_kept_column_reloads_the_table_before_saving_the_snapsho
     assert order == ["reload", "save"]
     assert sync.reloaded == [("customers", ("customers",))]
     assert accepted.reloaded_tables == ("customers",)
-    assert accepted.notes == ("Dropped an unfinished load: test",)
+    assert accepted.notes == (
+        "customers: reloaded from the Source because a pii change was accepted",
+        "Dropped an unfinished load: test",
+    )
 
 
 def test_a_failed_reload_saves_no_snapshot():
@@ -1192,3 +1195,126 @@ def test_a_community_pii_reload_of_any_size_is_never_refused_as_heavy(
     assert accepted.reloaded_tables == ("customers",)
     assert sync.reloaded == [("people", ("customers",))]
     assert store.saves == [FAKER_CUSTOMERS]
+
+
+# An accepted Community primary-key retype reloads the table so the key takes its new type
+
+TEXT_KEY_CUSTOMERS = {"id": "text", "amount": "bigint"}
+KEY_RETYPED_NOTE = (
+    "customers: reloaded from the Source because its primary key was retyped (integer -> text)"
+)
+
+
+def test_dev_accepting_a_community_key_retype_reloads_the_table_before_saving_the_snapshot():
+    store, sync = community_customers(NUMBER_CUSTOMERS)
+    sync.source_facts["customers"] = facts_with_types(TEXT_KEY_CUSTOMERS)
+    sync.reload_notes = ("Dropped an unfinished load: test",)
+    order: list[str] = []
+    record_reload, record_save = sync.drop_tables_for_reload, store.save
+
+    def drop_tables_for_reload(step, tables, warehouse):
+        order.append("reload")
+        return record_reload(step, tables, warehouse)
+
+    def save(*args, **kwargs):
+        order.append("save")
+        record_save(*args, **kwargs)
+
+    sync.drop_tables_for_reload = drop_tables_for_reload
+    store.save = save
+
+    accepted = accept(
+        "customers", faker_pipeline("{}"), sync=sync, store=store, settings=with_faker(SETTINGS)
+    )
+
+    assert order == ["reload", "save"]
+    assert sync.reloaded == [("people", ("customers",))]
+    assert accepted.reloaded_tables == ("customers",)
+    assert accepted.notes == (KEY_RETYPED_NOTE, "Dropped an unfinished load: test")
+    assert store.shapes[FAKER_CUSTOMERS] == TableShape(TEXT_KEY_CUSTOMERS)
+
+
+@pytest.mark.parametrize(("environment", "branch"), CHANGES_DIRECTLY)
+def test_a_community_key_retype_is_found_as_a_reload_in_dev_and_a_branch(environment, branch):
+    store, sync = community_customers(NUMBER_CUSTOMERS)
+    sync.source_facts["customers"] = facts_with_types(TEXT_KEY_CUSTOMERS)
+
+    accepted = accept_customers(
+        faker_pipeline("{}"), sync, store, environment, branch, with_faker(STAGE_SETTINGS)
+    )
+
+    assert accepted.reloaded_tables == ("customers",)
+    assert accepted.notes == (KEY_RETYPED_NOTE,)
+    assert sync.reloaded == [("people", ("customers",))]
+
+
+def test_a_found_community_key_retype_carries_its_change_for_stage():
+    store, sync = community_customers(NUMBER_CUSTOMERS)
+    sync.source_facts["customers"] = facts_with_types(TEXT_KEY_CUSTOMERS)
+
+    found = find_schema_changes(
+        faker_pipeline("{}"), with_faker(STAGE_SETTINGS), "stage", "customers", ENV, sync, store
+    )
+
+    assert found.key_retypes == {
+        "customers": BreakingChange("id", BreakingChangeKind.RETYPED, "integer", "text")
+    }
+    assert sync.reloaded == []
+
+
+def test_a_community_column_retype_that_is_not_the_key_reloads_nothing():
+    store, sync = community_customers(NUMBER_CUSTOMERS)
+    sync.source_facts["customers"] = facts_with_types({"id": "integer", "amount": "text"})
+
+    accepted = accept(
+        "customers", faker_pipeline("{}"), sync=sync, store=store, settings=with_faker(SETTINGS)
+    )
+
+    assert [change.message for change in accepted.changes] == ["amount retyped (bigint -> text)"]
+    assert accepted.reloaded_tables == ()
+    assert accepted.notes == ()
+    assert sync.reloaded == []
+
+
+def test_a_community_key_retype_with_a_pii_change_names_both_causes():
+    store, sync = community_customers(NUMBER_CUSTOMERS)
+    sync.source_facts["customers"] = facts_with_types(TEXT_KEY_CUSTOMERS)
+
+    accepted = accept(
+        "customers",
+        faker_pipeline("{amount: hash}"),
+        sync=sync,
+        store=store,
+        settings=with_faker(SETTINGS),
+    )
+
+    assert accepted.reloaded_tables == ("customers",)
+    assert accepted.notes == (
+        "customers: reloaded from the Source because a pii change was accepted",
+        KEY_RETYPED_NOTE,
+    )
+    assert sync.reloaded == [("people", ("customers",))]
+
+
+def test_a_sql_key_retype_keeps_its_variant_column_and_reloads_nothing():
+    store = FakeSnapshotStore({("shop", "shop", "orders"): TableShape(ORDERS_BEFORE)})
+    sync = RecordingSync(source_facts={"orders": facts_with_types({**ORDERS_BEFORE, "id": "text"})})
+
+    accepted = accept(sync=sync, store=store)
+
+    assert [change.message for change in accepted.changes] == ["id retyped (integer -> text)"]
+    assert accepted.reloaded_tables == ()
+    assert sync.reloaded == []
+
+
+def test_a_mongo_key_retype_keeps_its_variant_column_and_reloads_nothing():
+    store = FakeSnapshotStore(
+        {("shop", "docs", "orders"): TableShape({"_id": "bigint", "price": "numeric"})}
+    )
+    sync = orders_sync({"_id": "objectid", "price": "decimal128"})
+
+    accepted = accept_document("orders", sync, store)
+
+    assert [change.message for change in accepted.changes] == ["_id retyped (bigint -> text)"]
+    assert accepted.reloaded_tables == ()
+    assert sync.reloaded == []

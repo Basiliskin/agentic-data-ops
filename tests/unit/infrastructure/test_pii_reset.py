@@ -260,6 +260,22 @@ def test_an_unfinished_raw_load_is_thrown_away_and_never_loads_after_the_reset(s
     assert sorted(shop.amounts()) == sorted(hmac_hex(a) for a in [*SOURCE_AMOUNTS, 40])
 
 
+def test_an_unfinished_load_is_thrown_away_whatever_caused_the_reload(shop):
+    shop.sync(INCREMENTAL)
+    shop.execute("INSERT INTO orders VALUES (4, 4, 40)")
+    leave_a_raw_unfinished_load(shop, INCREMENTAL)
+
+    notes = shop.reset(INCREMENTAL)
+
+    assert notes == (
+        "Dropped an unfinished load: its table is reloaded from the Source; "
+        "the rows will be read again",
+    )
+    assert shop.pipeline(INCREMENTAL).list_normalized_load_packages() == []
+    shop.sync(INCREMENTAL)
+    assert sorted(shop.amounts()) == sorted([*SOURCE_AMOUNTS, 40])
+
+
 def test_no_tables_to_reset_opens_no_pipeline_and_no_warehouse(tmp_path):
     shop = SqlShop(tmp_path, duckdb_warehouse(tmp_path / "missing"))
 
@@ -281,7 +297,7 @@ def test_a_failed_reset_has_a_fixed_message(tmp_path, monkeypatch):
         shop.reset(INCREMENTAL)
 
     assert str(raised.value) == (
-        "Pipeline shop, Step orders, table orders: reloading it for a pii change failed"
+        "Pipeline shop, Step orders, table orders: reloading it from the Source failed"
     )
 
 

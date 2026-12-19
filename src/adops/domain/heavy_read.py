@@ -180,6 +180,7 @@ class ReadKind(StrEnum):
     RELOAD_REDACTION_CHANGE = "reload_redaction_change"
     RELOAD_PII_CLEANUP = "reload_pii_cleanup"
     RELOAD_WAREHOUSE_SWITCH = "reload_warehouse_switch"
+    RELOAD_KEY_RETYPE = "reload_key_retype"
 
 
 INCREMENTAL_KINDS = frozenset(
@@ -291,6 +292,7 @@ STAGED_KINDS = frozenset(
         ReadKind.RELOAD_REDACTION_CHANGE,
         ReadKind.RELOAD_PII_CLEANUP,
         ReadKind.RELOAD_WAREHOUSE_SWITCH,
+        ReadKind.RELOAD_KEY_RETYPE,
     }
 )
 
@@ -351,6 +353,7 @@ WHOLE_READ_CAUSES: Mapping[ReadKind, str] = MappingProxyType(
         ReadKind.RELOAD_REDACTION_CHANGE: "reloaded whole because its redaction changed",
         ReadKind.RELOAD_PII_CLEANUP: "reloaded whole because a pii change was accepted",
         ReadKind.RELOAD_WAREHOUSE_SWITCH: "reloaded whole because the Warehouse changed",
+        ReadKind.RELOAD_KEY_RETYPE: "reloaded whole because its primary key was retyped",
     }
 )
 

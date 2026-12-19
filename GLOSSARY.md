@@ -102,6 +102,14 @@ _Avoid_: schema drift (covers harmless changes too), schema error
 A YAML file in `pipelines/accepted/`, committed through Git, that names one Pipeline table and the Breaking Changes accepted for it, written as `<column> dropped` or `<column> retyped (<from> -> <to>)`. Its id is the file name. Each Environment applies a record at most once, and records are never removed. `accept-schema` in dev writes one (as does any other `--env`, read-only); it can also be written by hand and checked with `adops validate`.
 _Avoid_: schema approval, migration, waiver
 
+**Variant Column**:
+The column dlt adds beside a loaded column when an accepted Breaking Change retypes it, named `<column>__v_<type>` (`amount__v_text`). adops never changes a loaded column's type, so old rows keep their values in the old column and new rows fill the Variant Column. A retyped Community primary key gets none: it is a Primary-Key Retype.
+_Avoid_: shadow column, retyped copy
+
+**Primary-Key Retype**:
+An accepted Breaking Change that retypes a Community table's primary key, for example `id retyped (bigint -> text)`. Because the key must stay one column, it reloads the table instead of adding a Variant Column: the table and its dlt state are dropped first (by `accept-schema` in dev or with `--branch`, or when stage, prod or a Branch Environment applies the record, unattended), and the next run reads the whole stream again. If that run fails, the table stays missing until the next good run. A SQL or MongoDB primary key that changes type keeps the Variant Column path. A Project that accepted one before this rule existed (adops 0.13.0 or earlier) gets no automatic reload; a Branch Environment whose only change is the record reruns no Step until a Step changes.
+_Avoid_: key migration, id change
+
 **accept-schema**:
 The command (`adops accept-schema <pipeline> <table>`) that accepts an intended Breaking Change. In dev it writes an Accepted-change record and saves the table's current shape as dev's baseline. With any other `--env` it only reads that Environment and writes the record. With `--branch <name>` it saves the Branch Environment's baseline under stage's Warehouse lock and writes no record. In dev and with `--branch` it refuses a change whose reload is a Heavy Read without a valid Heavy Approval, with nothing changed and no record written (from 0.11.0); any other `--env` still only reads and writes the record. The Assistant's `accept_schema` tool runs it in dev only.
 _Avoid_: approve schema, schema migrate
