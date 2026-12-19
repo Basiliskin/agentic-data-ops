@@ -65,6 +65,14 @@ use later."
   columns, and the columns in `nullable_columns` may now be empty.
 - A Project not made from the demo may have no `pipelines/accepted/` folder yet. That is fine:
   the tool creates it.
+- A column that changed type usually keeps its old column, and its new values go into a new
+  column beside it named `<column>__v_<type>`, for example `amount__v_text`. The table's primary
+  key on a Community Source is different: accepting its new type reloads the table. adops drops
+  the table now, and the next run reads the whole table from the Source again, so the key comes
+  back with its new type. The reply's `reloaded_tables` and `notes` say so. Tell the person the
+  table is missing until that next run succeeds, and stays missing if it fails. Stage and prod
+  reload the table the same way, by themselves, when the record reaches them. A primary key on a
+  SQL or MongoDB Source does not reload; it gets the new column beside it like any other column.
 
 ## 5. Save the record on the branch
 

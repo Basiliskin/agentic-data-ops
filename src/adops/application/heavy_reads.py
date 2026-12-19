@@ -79,12 +79,14 @@ def reload_causes(
     cleanup: Collection[str],
     tightening: Collection[str],
     redaction: Collection[str],
+    key_retype: Collection[str] = (),
 ) -> dict[str, ReadKind]:
     """Each reloaded table, in Step order, with the first of its causes."""
     causes = (
         (cleanup, ReadKind.RELOAD_PII_CLEANUP),
         (tightening, ReadKind.RELOAD_PII_TIGHTENING),
         (redaction, ReadKind.RELOAD_REDACTION_CHANGE),
+        (key_retype, ReadKind.RELOAD_KEY_RETYPE),
     )
     found: dict[str, ReadKind] = {}
     for table in step.tables:

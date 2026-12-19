@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 from adops.application.document_step import SnapshotScope, load_one_table, owning_table
 from adops.application.heavy_reads import HeavyReads, measure, reload_causes
+from adops.application.key_retype import reload_notes, tables_to_reload_for_key_retype
 from adops.application.pii_cleanup import (
     snapshot_treatments,
     tables_to_reload,
@@ -11,6 +12,7 @@ from adops.application.pii_cleanup import (
     tables_to_reload_for_tightening,
 )
 from adops.application.ports import (
+    ResolvedCommunitySource,
     ResolvedMongo,
     ResolvedSource,
     ResolvedWarehouse,
@@ -94,6 +96,7 @@ class FoundSchemaChanges:
     tightened_tables: tuple[str, ...] = ()
     redaction_changed_tables: tuple[str, ...] = ()
     refused_reloads: tuple[UnapprovedRead, ...] = ()
+    key_retypes: Mapping[str, BreakingChange] = field(default_factory=dict)
 
     @property
     def reload_causes(self) -> Mapping[str, ReadKind]:
@@ -103,6 +106,7 @@ class FoundSchemaChanges:
             tables_to_reload(self.step, {self.table: self.changes}, self.environment_kind),
             self.tightened_tables,
             self.redaction_changed_tables,
+            tuple(self.key_retypes),
         )
 
 
@@ -194,10 +198,20 @@ def find_schema_changes(
         treatments=snapshot_treatments(step, table, kind, rules),
         tightened_tables=tables_to_reload_for_tightening(step, recorded, {table: changes}, kind),
         redaction_changed_tables=tables_to_reload_for_redaction(step, recorded, kind, rules),
+        key_retypes=_key_retypes(step, source, table, changes),
     )
     return replace(
         found, refused_reloads=_refused_reloads(found, sync, source, settings.heavy_limit)
     )
+
+
+def _key_retypes(
+    step: SyncStep, source: ResolvedSource, table: str, changes: tuple[BreakingChange, ...]
+) -> Mapping[str, BreakingChange]:
+    # A SQL or Mongo key, like any other retyped column, keeps its Variant Column path.
+    if not isinstance(source, ResolvedCommunitySource):
+        return {}
+    return tables_to_reload_for_key_retype(step, {table: changes})
 
 
 def _refused_reloads(
@@ -244,7 +258,8 @@ def _not_in_source(step: SyncStep, table: str) -> StepError:
 def apply_schema_acceptance(
     found: FoundSchemaChanges, sync: Sync, snapshot_store: SchemaSnapshotStore
 ) -> AcceptedSchema:
-    """Relax dropped columns' NOT NULL, reload pii-changed tables, then save the new snapshot.
+    """Relax dropped columns' NOT NULL, reload pii-changed or key-retyped tables, then save the
+    new snapshot.
 
     Document tables skip the relaxing: their columns are never loaded NOT NULL. The reload
     comes before the save, so a failed reload leaves the change, the tightened pii treatment
@@ -258,8 +273,16 @@ def apply_schema_acceptance(
         if found.relaxes_dropped
         else ()
     )
-    reloaded = tuple(found.reload_causes)
-    notes = sync.drop_tables_for_reload(found.step, reloaded, found.warehouse) if reloaded else ()
+    causes = found.reload_causes
+    reloaded = tuple(causes)
+    notes = (
+        (
+            *reload_notes(causes, found.key_retypes),
+            *sync.drop_tables_for_reload(found.step, reloaded, found.warehouse),
+        )
+        if reloaded
+        else ()
+    )
     snapshot_store.save(
         found.warehouse,
         found.pipeline,

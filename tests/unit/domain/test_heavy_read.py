@@ -226,6 +226,7 @@ TABLE_SIZE_KINDS = [
     ReadKind.RELOAD_REDACTION_CHANGE,
     ReadKind.RELOAD_PII_CLEANUP,
     ReadKind.RELOAD_WAREHOUSE_SWITCH,
+    ReadKind.RELOAD_KEY_RETYPE,
 ]
 
 
@@ -428,6 +429,7 @@ WHOLE_TABLE_REPLACES = {
     ReadKind.RELOAD_REDACTION_CHANGE,
     ReadKind.RELOAD_PII_CLEANUP,
     ReadKind.RELOAD_WAREHOUSE_SWITCH,
+    ReadKind.RELOAD_KEY_RETYPE,
 }
 
 
@@ -574,6 +576,7 @@ def test_an_unknown_cursor_run_note_says_why_the_changed_rows_are_unknown(indexe
         (ReadKind.RELOAD_REDACTION_CHANGE, "reloaded whole because its redaction changed"),
         (ReadKind.RELOAD_PII_CLEANUP, "reloaded whole because a pii change was accepted"),
         (ReadKind.RELOAD_WAREHOUSE_SWITCH, "reloaded whole because the Warehouse changed"),
+        (ReadKind.RELOAD_KEY_RETYPE, "reloaded whole because its primary key was retyped"),
     ],
 )
 def test_a_reload_or_backfill_note_says_why_the_table_is_read_whole(kind, cause):
@@ -651,6 +654,7 @@ def test_facts_are_judged_unless_marked_otherwise():
         ReadKind.RELOAD_PII_TIGHTENING,
         ReadKind.RELOAD_REDACTION_CHANGE,
         ReadKind.RELOAD_PII_CLEANUP,
+        ReadKind.RELOAD_KEY_RETYPE,
     ],
 )
 @pytest.mark.parametrize("environment", list(EnvironmentKind))

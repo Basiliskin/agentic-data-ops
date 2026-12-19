@@ -205,6 +205,19 @@ def test_reload_causes_keep_step_order_and_the_first_cause():
     assert reload_causes(orders, (), (), ()) == {}
 
 
+def test_a_key_retype_is_its_own_cause_and_never_drops_a_table_twice():
+    orders = steps()[1]
+
+    assert reload_causes(orders, (), (), (), ("orders",)) == {
+        "orders": ReadKind.RELOAD_KEY_RETYPE
+    }
+    causes = reload_causes(orders, (), ("orders",), (), ("orders", "order_items"))
+    assert list(causes.items()) == [
+        ("orders", ReadKind.RELOAD_PII_TIGHTENING),
+        ("order_items", ReadKind.RELOAD_KEY_RETYPE),
+    ]
+
+
 # Notes
 
 

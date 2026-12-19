@@ -5819,3 +5819,151 @@ def test_a_branch_re_syncs_a_community_step_with_a_keep_column(pii, first):
     )
 
     assert branch.first_changed == first
+
+
+# An accepted Community primary-key retype reloads the table so the key gets the new type
+
+BIGINT_KEY = {"id": "bigint", "email": "text"}
+TEXT_KEY = {"id": "text", "email": "text"}
+KEY_RETYPED = "id retyped (bigint -> text)"
+EMAIL_HINT = "Columns that look like personal data have no pii: setting: customers.email"
+ABORTED_NOTE = "Dropped an unfinished load: its table is reloaded from the Source"
+KEY_RELOADED = (
+    "customers: reloaded from the Source because its primary key was retyped (bigint -> text)"
+)
+
+
+def test_an_accepted_community_key_retype_reloads_the_table_and_saves_the_new_key_type():
+    store = community_store(BIGINT_KEY)
+    sync = community_sync(TEXT_KEY, reload_notes=(ABORTED_NOTE,))
+
+    result = run_community(sync, None, store, [record("r1", "customers", KEY_RETYPED)])
+
+    assert result.succeeded
+    assert sync.events == [
+        ("heavy_facts", "customers"),
+        ("preflight", "people"),
+        ("drop_tables_for_reload", "people"),
+        ("preflight", "people"),
+        ("sync", "people"),
+    ]
+    assert sync.reloaded == [("people", ("customers",))]
+    assert result.steps[0].notes == (
+        EMAIL_HINT,
+        "Applied accepted-change record r1 in stage",
+        KEY_RELOADED,
+        ABORTED_NOTE,
+    )
+    assert store.shapes[FAKER_CUSTOMERS] == TableShape(TEXT_KEY)
+    assert store.saved_record_ids == {FAKER_CUSTOMERS: ("r1",)}
+
+
+def test_a_branch_applying_a_community_key_retype_record_reloads_the_table():
+    sync = community_sync(TEXT_KEY)
+
+    result = run_community(
+        sync,
+        None,
+        community_store(BIGINT_KEY),
+        [record("r1", "customers", KEY_RETYPED)],
+        BRANCH,
+        branch=BranchRun(BRANCH, {}, 0),
+    )
+
+    assert result.succeeded
+    assert sync.reloaded == [("people", ("customers",))]
+    assert result.steps[0].notes == (
+        EMAIL_HINT,
+        f"Applied accepted-change record r1 in {BRANCH}",
+        KEY_RELOADED,
+    )
+
+
+def test_an_accepted_community_retype_of_another_column_never_reloads():
+    sync = community_sync({"id": "integer", "email": "bigint"})
+
+    result = run_community(
+        sync,
+        None,
+        community_store(),
+        [record("r1", "customers", "email retyped (text -> bigint)")],
+    )
+
+    assert result.succeeded
+    assert "drop_tables_for_reload" not in [call for call, _ in sync.calls]
+    assert result.steps[0].notes == (EMAIL_HINT, "Applied accepted-change record r1 in stage")
+
+
+def test_an_accepted_sql_key_retype_never_reloads():
+    store = baseline_store()
+    sync = RecordingSync(
+        source_facts={"customers": facts_with_types({**TABLE_TYPES["customers"], "id": "text"})}
+    )
+
+    accepted = record("r1", "customers", "id retyped (integer -> text)")
+
+    result = run_with_records(sync, store, [accepted])
+
+    assert result.succeeded
+    assert "drop_tables_for_reload" not in [call for call, _ in sync.calls]
+    assert result.steps[0].notes == (EMAIL_HINT, "Applied accepted-change record r1 in stage")
+
+
+def test_an_accepted_mongo_key_retype_never_reloads():
+    store = snapshots(orders={"_id": "bigint"}, orders__items={**ITEM_KEYS, "qty": "bigint"})
+    accepted = AcceptedChangeRecord(
+        "r1", "shop", "orders", (parse_change("_id retyped (bigint -> text)"),)
+    )
+    sync = mongo_sync()
+
+    outcome = mongo_step(store, [accepted], environment="stage")(sync)
+
+    assert "drop_tables_for_reload" not in [call for call, _ in sync.calls]
+    assert outcome.notes == ("Applied accepted-change record r1 in stage",)
+
+
+def test_a_key_retype_beside_a_pii_change_drops_the_table_once_with_both_notes():
+    sync = community_sync(TEXT_KEY)
+
+    result = run_community(
+        sync, "{email: hash}", community_store(BIGINT_KEY), [record("r1", "customers", KEY_RETYPED)]
+    )
+
+    assert result.succeeded
+    assert sync.reloaded == [("people", ("customers",))]
+    assert result.steps[0].notes == (
+        "Applied accepted-change record r1 in stage",
+        RELOADED_CUSTOMERS,
+        KEY_RELOADED,
+    )
+
+
+def test_a_key_retype_reload_skips_the_volume_check_naming_the_key_retype():
+    sync = community_sync(TEXT_KEY, load_facts={"customers": healthy_load(5000)})
+    baseline = FakeLoadBaselineReader({"customers": [20, 20, 20, 20, 20]})
+
+    result = run_community(
+        sync,
+        None,
+        community_store(BIGINT_KEY),
+        [record("r1", "customers", KEY_RETYPED)],
+        load_baseline=baseline,
+    )
+
+    volume = checks_of(result, "customers")[CheckName.VOLUME_ANOMALY]
+    assert volume.status is CheckStatus.SKIPPED
+    assert volume.message == (
+        "customers: volume_anomaly skipped — its primary-key retype reloads this table"
+    )
+
+
+def test_a_failed_read_after_a_key_retype_drop_fails_the_step_and_saves_no_snapshot():
+    store = community_store(BIGINT_KEY)
+    sync = community_sync(TEXT_KEY, fail_sync_of={"people": SyncFailedError("load failed")})
+
+    result = run_community(sync, None, store, [record("r1", "customers", KEY_RETYPED)])
+
+    assert statuses(result)[0] == ("people", StepStatus.FAILED)
+    assert sync.reloaded == [("people", ("customers",))]
+    assert store.shapes[FAKER_CUSTOMERS] == TableShape(BIGINT_KEY)
+    assert store.saved_record_ids == {}

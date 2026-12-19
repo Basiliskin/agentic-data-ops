@@ -21,7 +21,7 @@ from typing import Any
 import duckdb
 import pytest
 import yaml
-from community.http_server import RunningShopApi, running_shop_api
+from community.http_server import TEXT_ID, RunningShopApi, running_shop_api
 from typer.testing import CliRunner
 
 from adops.application.connection_check import ConnectionKind, check_connections
@@ -179,11 +179,11 @@ class CommunityProject:
             save_settings_marker(context.source, context.open_warehouse, STAGE, 30)
         return result
 
-    def retype_amount_in_manifest(self) -> None:
+    def retype_in_manifest(self, column: str, json_type: str | list[str]) -> None:
         path = self.directory / MANIFEST_PATH
         manifest = yaml.safe_load(path.read_text())
         properties = manifest["streams"][0]["schema_loader"]["schema"]["properties"]
-        properties["amount"]["type"] = ["null", "string"]
+        properties[column]["type"] = json_type
         path.write_text(yaml.safe_dump(manifest))
 
     def record(self, record_id: str, table: str, *changes: str) -> None:
@@ -294,7 +294,7 @@ def test_community_manifest_type_change_halts_until_an_accepted_change_record(
     community_project, community_shop_api
 ):
     assert community_project.run(SYNC_CUSTOMERS, environment=STAGE).succeeded
-    community_project.retype_amount_in_manifest()
+    community_project.retype_in_manifest("amount", ["null", "string"])
     community_shop_api.api.amount_as_text = True
 
     halted = community_project.run(SYNC_CUSTOMERS, environment=STAGE)
@@ -317,6 +317,41 @@ def test_community_manifest_type_change_halts_until_an_accepted_change_record(
     assert community_project.query(
         "SELECT amount, amount__v_text FROM raw_shop.customers WHERE id = 1", STAGE
     ) == [(None, "10 EUR")]
+
+
+KEY_RELOADED = "customers: reloaded from the Source because its primary key was retyped"
+
+
+def test_community_accepted_key_retype_reloads_the_table_with_a_text_key(
+    community_project, community_shop_api
+):
+    assert community_project.run(SYNC_CUSTOMERS, environment=STAGE).succeeded
+    community_project.retype_in_manifest("id", "string")
+    community_shop_api.api.ids_as_text = True
+
+    halted = community_project.run(SYNC_CUSTOMERS, environment=STAGE)
+    community_project.record("id-text", "customers", "id retyped (bigint -> text)")
+    reloaded = community_project.run(SYNC_CUSTOMERS, environment=STAGE)
+    again = community_project.run(SYNC_CUSTOMERS, environment=STAGE)
+
+    [halted_report] = halted.steps
+    assert halted_report.status is StepStatus.FAILED
+    assert halted_report.error == (
+        "Step sync_customers: Breaking Change in customers: id retyped (bigint -> text)"
+        " — add an accepted-change record for customers to the PR"
+    )
+    assert reloaded.succeeded, reloaded
+    assert f"{KEY_RELOADED} (bigint -> text)" in reloaded.steps[0].notes
+    assert reloaded.steps[0].rows_loaded == {"customers": 6}
+    assert again.succeeded, again
+    assert not any("reloaded from the Source" in note for note in again.steps[0].notes)
+    assert "Breaking Change" not in (again.steps[0].error or "")
+    columns = community_project.columns("raw_shop", "customers", STAGE)
+    assert columns["id"] == "VARCHAR"
+    assert [name for name in columns if name.startswith("id__v_")] == []
+    assert community_project.query(
+        f"SELECT id, name FROM raw_shop.customers WHERE id = '{TEXT_ID}'", STAGE
+    ) == [(TEXT_ID, "Al")]
 
 
 def source_result(results: list[Any]) -> tuple[str, bool, str | None]:

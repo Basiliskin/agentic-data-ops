@@ -916,3 +916,111 @@ def test_a_read_only_environment_records_an_unapproved_reload_without_measuring_
     assert record_files(project) == [RECORD_PATH]
     assert sync.events == [("preflight", "sync_shop")]
     assert store.warehouses == []
+
+
+COMMUNITY_SETTINGS = re.sub(
+    r"      shop: \{type: postgres.*?\}\n",
+    "      shop: {type: airbyte, connector: source-faker, version: 7.2.4}\n",
+    SETTINGS,
+    flags=re.DOTALL,
+)
+FULL_ORDERS = "mode: full_refresh, primary_key: id"
+TEXT_KEY_ORDERS = {**ORDERS, "id": "text"}
+KEY_RETYPE_LINES = [
+    "orders: reloaded from the Source because its primary key was retyped (integer -> text)",
+    f"Wrote accepted-change record {RECORD_PATH} (id retyped (integer -> text)). "
+    "Commit it so stage and prod accept the change on their next run.",
+    "Stage and prod reload orders from the Source when they apply this record, "
+    "because its primary key was retyped.",
+]
+
+
+@pytest.fixture
+def community_project(project, sync, store):
+    (project / "adops.yaml").write_text(COMMUNITY_SETTINGS)
+    (project / "pipelines" / "shop_sync.yaml").write_text(
+        PIPELINE.replace("mode: incremental, primary_key: id, cursor: updated_at", FULL_ORDERS)
+    )
+    store.shapes[KEY] = TableShape(ORDERS)
+    sync.source_facts["orders"] = facts_with_types(TEXT_KEY_ORDERS)
+    return project
+
+
+def test_a_community_key_retype_is_recorded_before_the_table_is_reloaded(
+    community_project, sync, store
+):
+    record_reload = sync.drop_tables_for_reload
+    records_at_reload: list[list[str]] = []
+
+    def drop_tables_for_reload(step, tables, warehouse):
+        records_at_reload.append(record_files(community_project))
+        return record_reload(step, tables, warehouse)
+
+    sync.drop_tables_for_reload = drop_tables_for_reload
+
+    result = invoke(community_project)
+
+    assert result.exit_code == 0, result.output
+    assert records_at_reload == [[RECORD_PATH]]
+    assert sync.reloaded == [("sync_shop", ("orders",))]
+    assert result.output.splitlines() == [
+        "Accepted the current shape of orders (3 columns, Step sync_shop) "
+        "for Pipeline shop_sync in Environment dev.",
+        *KEY_RETYPE_LINES,
+    ]
+    assert store.shapes[KEY] == TableShape(TEXT_KEY_ORDERS)
+
+
+def test_a_covered_community_key_retype_still_reloads_dev_without_the_stage_line(
+    community_project, sync, store
+):
+    assert invoke(community_project).exit_code == 0
+    store.shapes[KEY] = TableShape(ORDERS)
+
+    result = invoke(community_project)
+
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines()[1:] == [
+        KEY_RETYPE_LINES[0],
+        f"Already accepted by {RECORD_PATH}; no record written.",
+    ]
+    assert sync.reloaded == [("sync_shop", ("orders",))] * 2
+
+
+def test_a_stage_record_of_a_community_key_retype_says_stage_and_prod_reload(
+    community_project, sync, store
+):
+    result = invoke(community_project, "--env", "staging")
+
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines() == KEY_RETYPE_LINES[1:]
+    assert sync.reloaded == []
+    assert store.shapes[KEY] == TableShape(ORDERS)
+
+
+def test_a_community_column_retype_that_is_not_the_key_prints_no_reload(
+    community_project, sync, store
+):
+    sync.source_facts["orders"] = facts_with_types({**ORDERS, "amount": "text"})
+
+    result = invoke(community_project)
+
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines() == [
+        "Accepted the current shape of orders (3 columns, Step sync_shop) "
+        "for Pipeline shop_sync in Environment dev.",
+        f"Wrote accepted-change record {RECORD_PATH} (amount retyped (numeric(10, 2) -> text)). "
+        "Commit it so stage and prod accept the change on their next run.",
+    ]
+    assert sync.reloaded == []
+
+
+def test_a_sql_key_retype_prints_no_reload(project, sync, store):
+    store.shapes[KEY] = TableShape(ORDERS)
+    sync.source_facts["orders"] = facts_with_types(TEXT_KEY_ORDERS)
+
+    result = invoke(project)
+
+    assert result.exit_code == 0, result.output
+    assert "reload" not in result.output
+    assert sync.reloaded == []

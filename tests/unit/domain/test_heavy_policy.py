@@ -131,6 +131,7 @@ def test_the_refusal_names_every_table_in_order_with_its_size_limit_and_approval
         (ReadKind.RELOAD_REDACTION_CHANGE, "reloaded whole because its redaction changed"),
         (ReadKind.RELOAD_PII_CLEANUP, "reloaded whole because a pii change was accepted"),
         (ReadKind.RELOAD_WAREHOUSE_SWITCH, "reloaded whole because the Warehouse changed"),
+        (ReadKind.RELOAD_KEY_RETYPE, "reloaded whole because its primary key was retyped"),
     ],
 )
 @pytest.mark.parametrize("approved", [None, "1M rows"])

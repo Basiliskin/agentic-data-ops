@@ -3,7 +3,7 @@
 GET /customers?page=<n>&per_page=<size> answers pages of customers (PAGE_SIZE unless
 per_page is given) as {"data": [...], "next_page": n}
 and only with the Bearer token it was started with. A test can serve amount as text, add a
-customer whose id repeats, or stop the server.
+customer whose id repeats, serve ids as text with one that is no number, or stop the server.
 """
 
 import json
@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 PAGE_SIZE = 2
+TEXT_ID = "A-9"
 CUSTOMERS = tuple(
     {
         "id": number,
@@ -35,11 +36,15 @@ class ShopApi:
     token: str
     amount_as_text: bool = False
     duplicate_id: bool = False
+    ids_as_text: bool = False
 
     def customers(self) -> list[dict[str, Any]]:
         rows = [dict(row) for row in CUSTOMERS]
         if self.duplicate_id:
             rows.append({**rows[0], "name": "Ada again"})
+        if self.ids_as_text:
+            rows = [{**row, "id": str(row["id"])} for row in rows]
+            rows.append({**rows[0], "id": TEXT_ID, "name": "Al"})
         if self.amount_as_text:
             rows = [{**row, "amount": f"{row['amount']} EUR"} for row in rows]
         return rows

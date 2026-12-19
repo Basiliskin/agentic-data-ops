@@ -185,6 +185,7 @@ class AcceptSync:
     nullable: list[str] = field(default_factory=list)
     heavy: HeavyFacts = HeavyFacts()
     reloaded: list[str] = field(default_factory=list)
+    columns: dict[str, str] = field(default_factory=lambda: dict(CUSTOMERS))
 
     def heavy_facts(self, step, table, source, warehouse) -> HeavyFacts:
         return self.heavy
@@ -194,7 +195,7 @@ class AcceptSync:
     ) -> dict[str, SourceFacts]:
         if self.error is not None:
             raise self.error
-        columns = CUSTOMERS if self.table_exists else {}
+        columns = self.columns if self.table_exists else {}
         facts = SourceFacts(self.table_exists, frozenset(columns), columns)
         return {table.name: facts for table in step.tables}
 
@@ -1559,6 +1560,8 @@ async def test_accept_schema_in_dev_records_the_shape_without_a_lock(
         "nullable_columns": [],
         "record_path": None,
         "covered_by": [],
+        "reloaded_tables": [],
+        "notes": [],
     }
     assert accepted.arguments == [(project, "shop_sync", "customers", "dev")]
     assert seams.snapshots.shapes == {("shop_sync", "shop", "customers"): TableShape(CUSTOMERS)}
@@ -1603,6 +1606,34 @@ async def test_accept_schema_writes_a_record_and_returns_its_project_path_withou
     assert [change.message for change in record.changes] == ["phone dropped"]
     assert locks.events == []
     assert locks.timeouts == []
+
+
+COMMUNITY_DEV_SETTINGS = SETTINGS.replace(
+    "      shop: {type: postgres, host: localhost, port: 5432, database: shop, user: s,\n"
+    "             password_env: ADOPS_MCP_DEV_SHOP_PASSWORD}\n",
+    "      shop: {type: airbyte, connector: source-faker, version: 7.2.4}\n",
+)
+KEY_RETYPE_RECORD = "pipelines/accepted/20261122T093000Z-shop_sync-customers.yaml"
+
+
+async def test_accept_schema_names_a_community_table_reloaded_for_its_retyped_key(
+    tmp_path, seams, locks, accepted
+):
+    write_project(tmp_path, COMMUNITY_DEV_SETTINGS)
+    seams.snapshots.shapes[("shop_sync", "shop", "customers")] = TableShape(CUSTOMERS)
+    seams.sync.columns = {**CUSTOMERS, "id": "text"}
+
+    result = await accept_schema_tool(tmp_path, table="customers", environment="dev")
+
+    reply = result.structuredContent
+    assert reply["record_path"] == KEY_RETYPE_RECORD
+    assert reply["reloaded_tables"] == ["customers"]
+    assert reply["notes"] == [
+        "customers: reloaded from the Source because its primary key was retyped (integer -> text)",
+        "Stage and prod reload customers from the Source when they apply this record, "
+        "because its primary key was retyped.",
+    ]
+    assert seams.sync.reloaded == ["customers"]
 
 
 async def test_accept_schema_names_the_record_that_already_covers_the_change(

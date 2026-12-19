@@ -1,0 +1,134 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-52-guide-community-key-retype-roadmap.json",
+  "roadmapTask": "Handle a Community primary-key type change that can't convert (MAP #52): an accepted Community primary-key retype reloads the table (drop table + dlt state, then the usual full read) so the key column truly gets the new type — in dev/Branch at accept-schema time and in stage/prod/Branch when an Accepted-Change Record is applied — instead of the run ending in 'load failed'. Retires the open h48 and h50 retype blockers.",
+  "createdAt": "2026-12-19T14:49:32Z",
+  "updatedAt": "2026-12-19T15:53:56Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "reload-community-table-on-accepted-key-retype",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-19T14:49:32Z",
+      "baseRef": "5d0d1b1637a3c9089c0f2f99aa1572a03ba00acb",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/{MAP,blockers,decisions,discoveries,state}.md and the horizon-52 roadmap json/md. Changed: src/adops/application/key_retype.py (new: tables_to_reload_for_key_retype + reload_notes), heavy_reads.py (reload_causes 4th param key_retype=() default), domain/heavy_read.py (ReadKind.RELOAD_KEY_RETYPE, in STAGED_KINDS + WHOLE_READ_CAUSES), run_pipeline.py (_key_retypes gated on ResolvedCommunitySource, _reload_causes, _drop_for_reload uses reload_notes with key-retype changes, volume skip text names the key retype), pii_reset.py + dlt_sync.py (cause-neutral abort/drop-failure texts); tests in test_key_retype.py (new), test_run_pipeline.py, test_heavy_reads.py, test_pii_reset.py, test_heavy_read.py, test_heavy_policy.py. Not touched though listed: pii_cleanup.py (RELOADED_NOTE kept as the pii wording; cause-aware choice lives in key_retype.reload_notes), accept_schema.py (uses the new default), accept_schema_command.py (phase 2 wires the CLI note). Local gate: ruff, identifier guard, unit 5754 passed, coverage 100%.",
+      "unplannedFiles": [
+        "tests/unit/domain/test_heavy_read.py",
+        "tests/unit/domain/test_heavy_policy.py"
+      ],
+      "gradeResult": {
+        "phaseId": "reload-community-table-on-accepted-key-retype",
+        "dimensionScores": [
+          {
+            "dimensionId": "key-retype-reload-scope",
+            "score": 10,
+            "pass": true,
+            "evidence": "Each exclusion tested at rule level and run level (SQL, Mongo _id, Community non-key); stage and Branch records."
+          },
+          {
+            "dimensionId": "one-drop-cause-specific-notes",
+            "score": 10,
+            "pass": true,
+            "evidence": "Single drop, both notes with types, exact volume string, reload_causes 4th arg each asserted."
+          },
+          {
+            "dimensionId": "drop-first-failure-and-snapshot",
+            "score": 9,
+            "pass": true,
+            "evidence": "Abort, drop-failure text, failed read without snapshot, new key type saved all asserted; abort tested with a generic pending package, not an A-9 key-retype one."
+          },
+          {
+            "dimensionId": "rule-in-inner-layer",
+            "score": 10,
+            "pass": true,
+            "evidence": "No dlt import; domain snake_case and existing RELOADED_NOTE reused; isinstance(ResolvedCommunitySource) gate; purity test passes."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "Only a generic pii_reset test plus a fake note proves a package left by a failed key-retype run is aborted, not replayed; phase 3's real-connector proof should cover the A-9 case.",
+        "sizeChecks": []
+      },
+      "gateRun": "uv run ruff check; uv run python scripts/identifier_guard.py; uv run pytest tests/unit --cov (5754 passed, 100%). g3/g4/g5 (connector + e2e) not run locally, left to CI.",
+      "completedAt": "2026-12-19T15:16:40Z"
+    },
+    {
+      "phaseId": "reload-on-accept-schema-for-community-key-retype",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-19T15:18:30Z",
+      "baseRef": "5d0d1b1637a3c9089c0f2f99aa1572a03ba00acb",
+      "baseDirty": true,
+      "notes": "already dirty at start: phase 1 changes (heavy_reads.py, run_pipeline.py, heavy_read.py, dlt_sync.py, pii_reset.py, key_retype.py + their tests) and roadmap memory files | Changed: src/adops/application/accept_schema.py (FoundSchemaChanges.key_retypes set only for a ResolvedCommunitySource via tables_to_reload_for_key_retype, fed into reload_causes; apply_schema_acceptance puts reload_notes(causes, key_retypes) before the Sync abort notes in AcceptedSchema.notes, order unchanged), src/adops/interface/accept_schema_command.py (record_notes + KEY_RETYPE_RECORD_NOTE stage/prod line after a written key-retype record; _echo_accepted prints AcceptedSchema.notes, so the cause-specific note replaces the per-table RELOADED_NOTE loop), src/adops/interface/mcp_server.py (AcceptedSchemaReply.reloaded_tables + notes, filled from AcceptedSchema.notes + record_notes). Tests: test_accept_schema.py (Community key retype reload+order, dev/Branch, stage find, non-key, pii+key both notes, SQL and Mongo key retype no reload; one existing notes assertion now includes the pii note), test_accept_schema_command.py (record before drop, exact key-retype lines, covered case, staging record line, non-key, SQL), test_mcp_server.py (AcceptSync.columns, filled + empty fields). Local gate: ruff check, identifier guard, unit 5768 passed, coverage 100%.",
+      "completedAt": "2026-12-19T15:41:03Z",
+      "gateRun": [
+        {
+          "name": "g7 ruff check",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g1/g2 identifier guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g1 unit + coverage",
+          "command": "uv run pytest tests/unit --cov --cov-report=term-missing",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "reload-on-accept-schema-for-community-key-retype",
+        "dimensionScores": [
+          {
+            "dimensionId": "accept-reloads-community-key-only",
+            "score": 10,
+            "pass": true,
+            "evidence": "Community-only via isinstance(ResolvedCommunitySource); SQL/Mongo/non-key no drop; record-before-drop asserted by call-sequence test; save after reload asserted."
+          },
+          {
+            "dimensionId": "cli-says-why-and-what-stage-does",
+            "score": 10,
+            "pass": true,
+            "evidence": "Exact lines asserted for key retype, pii, non-key, covered case and --env staging record-only case; stage line only for written key-retype records."
+          },
+          {
+            "dimensionId": "mcp-reply-carries-reloads",
+            "score": 10,
+            "pass": true,
+            "evidence": "TypedDict declares reloaded_tables + notes; filled case and empty case both asserted; text shared with CLI via AcceptedSchema.notes + record_notes."
+          },
+          {
+            "dimensionId": "accept-use-case-stays-pure",
+            "score": 10,
+            "pass": true,
+            "evidence": "no dlt/typer/os.environ in accept_schema.py; reuses tables_to_reload_for_key_retype and reload_notes, so key match and wording are shared with the run path."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "Key-retype reloads at accept time pass through _refused_reloads; that Community key-retype reloads are never refused as heavy rests on phase 1 rules and is not re-tested for this cause at accept time.",
+        "sizeChecks": [],
+        "simplerPath": ""
+      }
+    },
+    {
+      "phaseId": "prove-community-key-retype-reload-and-document",
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "startedAt": "2026-12-19T15:41:52Z",
+      "baseRef": "5d0d1b1637a3c9089c0f2f99aa1572a03ba00acb",
+      "baseDirty": true,
+      "notes": "Already dirty at start (phases 1-2 uncommitted + memory): docs/roadmaps/agentic-dataops/MAP.md,docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/accept_schema.py,src/adops/application/heavy_reads.py,src/adops/application/run_pipeline.py,src/adops/domain/heavy_read.py,src/adops/infrastructure/dlt_sync.py,src/adops/infrastructure/pii_reset.py,src/adops/interface/accept_schema_command.py,src/adops/interface/mcp_server.py,tests/.DS_Store,tests/unit/application/test_accept_schema.py,tests/unit/application/test_heavy_reads.py,tests/unit/application/test_run_pipeline.py,tests/unit/domain/test_heavy_policy.py,tests/unit/domain/test_heavy_read.py,tests/unit/infrastructure/test_pii_reset.py,tests/unit/interface/test_accept_schema_command.py,tests/unit/interface/test_mcp_server.py,.DS_Store,docs/.DS_Store,docs/roadmaps/agentic-dataops/horizons/horizon-52-guide-community-key-retype-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-52-guide-community-key-retype-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-52-guide-community-key-retype-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-52-guide-community-key-retype-roadmap.status.last_good.json,src/adops/application/key_retype.py,tests/unit/application/test_key_retype.py | Changed: tests/connectors/community/http_server.py (ShopApi.ids_as_text default off: ids as text + extra row id TEXT_ID=\"A-9\"), tests/connectors/test_community_sources.py (retype_amount_in_manifest generalized to retype_in_manifest(column, json_type), amount test calls it; new test_community_accepted_key_retype_reloads_the_table_with_a_text_key: 4 stage runs - green, halt id retyped (bigint -> text), record, green reload with key-retype note + VARCHAR id + A-9 row + no id__v_ column, then no reload note), ADR-0024 (new retyped-column paragraph incl. limits + Proof), both adops-breaking-change SKILL.md (identical key-retype bullet in step 4), GLOSSARY (Variant Column, Primary-Key Retype). Also edited already-dirty blockers.md (h48/h50 retype blockers: resolved by horizon 52). PR not opened yet (asked after grading). Local: new + amount community tests 2 passed; ruff, identifier guard, unit 5768 passed, coverage 100%."
+    }
+  ]
+}

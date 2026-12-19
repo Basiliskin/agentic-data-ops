@@ -1,14 +1,15 @@
-"""Dropping a loaded table so the next sync reloads it from the Source under new pii: settings.
+"""Dropping a loaded table so the next sync reloads it from the Source.
 
 dlt never retypes a loaded column and a merge never rewrites old rows, so a column that pii:
-now drops or hashes is only clean once its whole table is loaded again.
+now drops or hashes, or a primary key whose type changed, is only right once its whole table is
+loaded again.
 """
 
 import dlt
 from dlt.pipeline.helpers import pipeline_drop
 
 ABORTED_FOR_RELOAD = (
-    "Dropped an unfinished load: its table is reloaded for a pii change; "
+    "Dropped an unfinished load: its table is reloaded from the Source; "
     "the rows will be read again"
 )
 

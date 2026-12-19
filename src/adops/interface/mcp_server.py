@@ -80,6 +80,7 @@ from adops.interface.accept_schema_command import (
     SchemaAcceptance,
     accept_project_schema,
     record_file,
+    record_notes,
 )
 from adops.interface.assistant_files import (
     list_project_files,
@@ -218,6 +219,8 @@ class AcceptedSchemaReply(TypedDict):
     nullable_columns: list[str]
     record_path: str | None
     covered_by: list[str]
+    reloaded_tables: list[str]
+    notes: list[str]
 
 
 class ValidateReply(TypedDict):
@@ -411,6 +414,7 @@ def build_server(project: Path) -> FastMCP:
 
         Give `environment: "dev"`; every other Environment and any `branch` is refused. The
         next dev run compares against this shape. No other Environment is changed.
+        A table dropped to reload from the Source is listed in reloaded_tables; notes say why.
         """
         with _sanitized_errors():
             name = plain_pipeline_name(pipeline)
@@ -887,6 +891,8 @@ def accepted_schema_reply(acceptance: SchemaAcceptance) -> AcceptedSchemaReply:
         "nullable_columns": list(accepted.nullable_columns),
         "record_path": None if record_path is None else record_path.as_posix(),
         "covered_by": [record_file(i).as_posix() for i in acceptance.covering_record_ids],
+        "reloaded_tables": list(accepted.reloaded_tables),
+        "notes": [*accepted.notes, *record_notes(acceptance)],
     }
 
 
