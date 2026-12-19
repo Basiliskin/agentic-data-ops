@@ -18,9 +18,10 @@
   or a sample of their first 1,000 values look like personal data (counts only, never values).
 - Community Sources (from 0.12.0): `type: airbyte` reads an API through an Airbyte registry
   connector that runs without Docker, or a YAML manifest in the Project, at an exact pinned
-  version, Full Refresh only; `pii:`, `heavy:` and Incremental are refused on its tables. The first
-  run of each pin installs it from PyPI into its own virtual environment under `.adops/connectors/`;
-  `adops validate` and test-connection never install anything.
+  version, Full Refresh only; `heavy:` and Incremental are refused on its tables, and `pii:` works
+  on them from 0.13.0. The first run of each pin installs it from PyPI into its own virtual
+  environment under `.adops/connectors/`; `adops validate` and test-connection never install
+  anything.
 - Heavy Reads: a table read over `heavy_limit` (default 1 million rows or 1 GB) needs a `heavy:`
   approval on the table in its Pipeline file, such as
   `heavy: {reason: finance needs the full history, approved_at_size: 3M rows}`, agreed by a person

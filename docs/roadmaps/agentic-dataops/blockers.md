@@ -135,4 +135,4 @@
 - 2026-12-18 | horizon 50 | Do the float values in real Airbyte JSON records (10.0) give hashes that never join with SQL Decimal hashes (10.00)? Horizon 50 only records this as a known limit. Does any user — see horizon-50 roadmap.md
 - 2026-12-18 | horizon 50 | How much longer does the connector-community CI job take after horizon 50 adds pii tests, including the second check+discover subprocess after a reload? Is there room left under — see horizon-50 roadmap.md
 - 2026-12-18 | horizon 50 | Did horizon 50 put the per-record pii and sampling work in community_feed.py as planned, or did dlt_sync.py (1,167 lines before h50) grow? The answer decides whether MAP #54 (split — see horizon-50 roadmap.md
-- 2026-12-18 | horizon 51 | site/llms-summary.md:21 contradicts :57: says pii: refused on Community tables; site-only fix, no release needed
+- 2026-12-18 | horizon 51 | site/llms-summary.md:21 contradicts :57: says pii: refused on Community tables; site-only fix, no release needed — resolved
