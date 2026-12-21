@@ -554,6 +554,16 @@ def test_a_dotted_pii_key_on_a_community_table_is_refused_before_a_run(key):
     assert error.problems[0].startswith(f"steps[0].tables[0].pii.{key}: ")
 
 
+def test_an_incremental_community_table_with_a_cursor_passes_the_sources_cross_check():
+    environment = load_project_settings(AIRBYTE_SETTINGS % "7.2.4").environments["dev"]
+    pipeline = load_pipeline(
+        COMMUNITY_PII_PIPELINE.replace("full_refresh", "incremental, cursor: updated_at")
+        % "email: hash"
+    )
+
+    assert ensure_sources_defined(pipeline, environment) is None
+
+
 def test_pii_on_the_primary_key_of_a_community_table_is_still_refused():
     error = raised_by(load_pipeline, COMMUNITY_PII_PIPELINE % "id: hash")
 

@@ -74,6 +74,17 @@ PEOPLE = {
     ],
 }
 STREAMS = {"users": USERS, "purchases": PURCHASES}
+INCREMENTAL_CATALOG = {
+    "supported_sync_modes": ["full_refresh", "incremental"],
+    "source_defined_primary_key": [["id"]],
+    "source_defined_cursor": True,
+    "default_cursor_field": ["createdAt"],
+}
+
+
+def incremental(stream: dict, **catalog) -> dict:
+    """`stream` as a connector that reads it Incrementally lists it."""
+    return {**stream, "catalog": {**INCREMENTAL_CATALOG, **catalog}}
 
 
 def faker(streams=STREAMS, **config) -> ResolvedCommunitySource:

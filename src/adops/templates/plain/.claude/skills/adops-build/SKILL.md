@@ -84,6 +84,19 @@ Say what you will change in plain words, for example: "I'll add the `refunds` ta
   It replaces the file, so always start from the text you just read and change only the lines
   that need it. It creates the file and its folders when they do not exist yet.
 - Write only under `pipelines/` and, when the Project has a `dbt/` folder, under `dbt/`.
+- A table from a Community Source (one with `type: airbyte` in `adops.yaml`) can be
+  `mode: full_refresh`, read whole every run, or `mode: incremental`, which reads only the rows
+  the connector has not given before. An Incremental table needs a `primary_key` and a `cursor:`,
+  written as the Warehouse names the columns (`updatedAt` becomes `updated_at`). The connector
+  itself remembers how far it has read, its Connector Bookmark; adops adds no filter of its own.
+  The first run copies the whole table, and later runs merge new and changed rows by the key. If
+  the connector cannot read that table Incrementally, or names a different key or cursor, the run
+  stops and says which, so fix the Pipeline to match. Never add `heavy:` to a Community table:
+  validate refuses it, and these tables never need it.
+- `adops backfill` can read a Community table again from a date only when its connector keeps one
+  date or time as its Connector Bookmark. Some connectors keep several values (`source-faker`
+  does) or a number, and then backfill refuses before reading anything. Tell the person so rather
+  than promising a backfill.
 
 ## 5. Check the change
 

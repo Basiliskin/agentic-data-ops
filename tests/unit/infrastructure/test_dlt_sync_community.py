@@ -1,13 +1,24 @@
 import json
+import shutil
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import dlt
 import duckdb
 import pytest
-from community_fakes import PEOPLE, PURCHASES, SECRET, STREAMS, USERS, FakePyPI, faker
+from community_fakes import (
+    PEOPLE,
+    PURCHASES,
+    SECRET,
+    STREAMS,
+    USERS,
+    FakePyPI,
+    faker,
+    incremental,
+)
+from fakes import FakeLoadBaselineReader
 
 from adops.application.accept_schema import accept_schema, find_schema_changes
 from adops.application.pii_plan import PiiPlan, build_pii_plan
@@ -15,6 +26,7 @@ from adops.application.ports import (
     ResolvedCommunitySource,
     ResolvedConnection,
     ResolvedDuckDb,
+    RunResult,
     SourceUnreachable,
     StepStatus,
 )
@@ -22,20 +34,25 @@ from adops.application.run_pipeline import (
     BreakingChangeError,
     PlannedStep,
     SyncFailedError,
+    load_records,
     run_step,
 )
 from adops.domain.checks import CheckName, CheckStatus
+from adops.domain.environment import DuckDbConnection
 from adops.domain.heavy_read import HeavyFacts
 from adops.domain.pii import SampledPiiCount
-from adops.domain.pipeline import SyncStep
+from adops.domain.pipeline import Pipeline, SyncStep
 from adops.domain.redaction import RuleTimedOut
 from adops.domain.schema_snapshot import BreakingChange, BreakingChangeKind, normalize_column_type
 from adops.domain.secret_reference import SecretReference
+from adops.domain.warehouse_identity import warehouse_identity
 from adops.infrastructure import dlt_sync
 from adops.infrastructure.adops_store import WarehouseSnapshotStore
 from adops.infrastructure.airbyte_connector import ProgramFailed
+from adops.infrastructure.community_bookmark import saved_bookmark
 from adops.infrastructure.community_feed import CommunityFeed
-from adops.infrastructure.dlt_sync import DltSync
+from adops.infrastructure.dlt_state_folder import ensure_warehouse_identity
+from adops.infrastructure.dlt_sync import CursorRewind, DltSync
 from adops.infrastructure.pii_redact import Match, hash_value
 
 RAW = "raw_faker"
@@ -85,7 +102,7 @@ class CommunityShop:
     rows: Callable[[str], list[tuple]]
     pypi: FakePyPI
 
-    def adapter(self, pii: PiiPlan | None = None) -> DltSync:
+    def adapter(self, pii: PiiPlan | None = None, rewind: CursorRewind | None = None) -> DltSync:
         return DltSync(
             self.project,
             "shop",
@@ -93,6 +110,7 @@ class CommunityShop:
             warehouse_kind=self.kind,
             community=CommunityFeed(self.project, self.pypi),
             pii=pii,
+            rewind=rewind,
         )
 
     def run(
@@ -100,9 +118,10 @@ class CommunityShop:
         sync_step: SyncStep,
         source: ResolvedCommunitySource | None = None,
         pii: PiiPlan | None = None,
+        rewind: CursorRewind | None = None,
     ):
         source = source or faker()
-        adapter = self.adapter(pii)
+        adapter = self.adapter(pii, rewind)
         facts = adapter.preflight(sync_step, source, self.warehouse)
         return facts, adapter.sync(sync_step, source, self.warehouse)
 
@@ -588,3 +607,373 @@ def test_a_sample_rule_that_times_out_is_reported_and_every_row_still_loads(
     assert result.sampled_pii
     assert all(count.timed_out and count.hits == 0 for count in result.sampled_pii)
     assert {count.column for count in result.sampled_pii} == {"email_address", "city"}
+
+
+def incremental_step(table: str = "users", cursor: str = "created_at", pii=None) -> SyncStep:
+    spec = {"name": table, "mode": "incremental", "primary_key": "id", "cursor": cursor}
+    return SyncStep.model_validate(
+        {"name": "faker", "source": "faker", "tables": [{**spec, "pii": pii}]}
+    )
+
+
+ADA = USERS["records"][0]
+BOB = USERS["records"][1]
+CY = {"id": 3, "createdAt": "2026-03-04T05:06:07Z", "name": "Cy", "address": None, "tags": []}
+DAN = {"id": 4, "createdAt": "2026-04-05T06:07:08Z", "name": "Dan", "address": None, "tags": []}
+
+
+def users(shop: CommunityShop, *records: dict, **config) -> ResolvedCommunitySource:
+    """Each record is followed by a STATE whose bookmark is that record's number."""
+    stream = incremental({**USERS, "records": list(records)})
+    return faker({"users": stream}, seen_file=str(shop.project / "seen.json"), **config)
+
+
+def bookmark(number: int) -> dict:
+    return {"updated_at": f"2026-01-0{number}T00:00:00Z"}
+
+
+def sent_bookmark(shop: CommunityShop) -> dict | None:
+    state = json.loads((shop.project / "seen.json").read_text())["state"]
+    return None if state is None else state[0]["stream"]["stream_state"]
+
+
+def names(shop: CommunityShop) -> list[tuple]:
+    return shop.rows(f"SELECT id, name FROM {RAW}.users ORDER BY id")
+
+
+def run_users(shop: CommunityShop, *records: dict, **config):
+    return shop.run(incremental_step(), users(shop, *records, state_kind="datetime", **config))
+
+
+def test_a_killed_incremental_load_is_replayed_and_its_bookmark_sent_next(shop):
+    run_users(shop, ADA, BOB)
+    sync_step = incremental_step()
+    source = users(shop, ADA, BOB, CY, state_kind="datetime")
+    adapter = shop.adapter()
+    adapter.preflight(sync_step, source, shop.warehouse)
+    pipeline = adapter._warehouse_pipeline(sync_step, shop.warehouse)
+    read = adapter._community_read(sync_step, sync_step.tables[0], source)
+    dlt_sync._save_marker(pipeline, adapter._marker(sync_step))
+    read.resume_from(pipeline)
+    pipeline.extract(read.resource({}))
+    pipeline.normalize()
+    assert pipeline.has_pending_data
+
+    _, result = run_users(shop, CY, DAN)
+
+    assert sent_bookmark(shop) == bookmark(3)
+    assert result.notes == ()
+    assert [row[0] for row in names(shop)] == [1, 2, 3, 4]
+    run_users(shop)
+    assert sent_bookmark(shop) == bookmark(2)
+
+
+def test_a_connector_crash_after_a_state_keeps_the_previous_bookmark(shop):
+    run_users(shop, ADA, BOB)
+
+    with pytest.raises(SyncFailedError):
+        run_users(shop, ADA, BOB, CY, read_mode="crash-late")
+    run_users(shop, CY)
+
+    assert sent_bookmark(shop) == bookmark(2)
+    assert [row[0] for row in names(shop)] == [1, 2, 3]
+
+
+def test_a_lost_local_state_folder_restores_the_bookmark_from_the_warehouse(shop):
+    run_users(shop, ADA, BOB)
+    shutil.rmtree(dlt_sync.local_state_dir(shop.project, "dev"))
+
+    _, result = run_users(shop, CY)
+
+    assert sent_bookmark(shop) == bookmark(2)
+    assert result.load_facts["users"].warehouse_rows_after == 3
+
+
+def test_the_first_incremental_run_replaces_and_later_runs_merge_by_key(shop):
+    _, first = run_users(shop, ADA, BOB)
+    first_catalog = json.loads((shop.project / "seen.json").read_text())["catalog"]
+    assert sent_bookmark(shop) is None
+
+    _, second = run_users(shop, {**BOB, "name": "Bo"}, CY)
+
+    assert first_catalog["streams"][0]["sync_mode"] == "incremental"
+    assert sent_bookmark(shop) == bookmark(2)
+    assert names(shop) == [(1, "Ada"), (2, "Bo"), (3, "Cy")]
+    assert shop.rows(f"SELECT count(*), count(DISTINCT id) FROM {RAW}.users") == [(3, 3)]
+    assert (first.rows_loaded, second.rows_loaded) == ({"users": 2}, {"users": 2})
+    assert second.load_facts["users"].source_rows == 2
+
+
+def test_a_full_refresh_table_switched_to_incremental_is_replaced_on_its_first_run(shop):
+    shop.run(step("users"), faker())
+
+    run_users(shop, BOB)
+
+    assert sent_bookmark(shop) is None
+    assert names(shop) == [(2, None)]
+
+
+def test_a_reload_clears_the_bookmark_so_the_next_run_replaces(shop):
+    run_users(shop, ADA, BOB)
+
+    shop.adapter().drop_tables_for_reload(incremental_step(), ("users",), shop.warehouse)
+    run_users(shop, CY)
+
+    assert sent_bookmark(shop) is None
+    assert names(shop) == [(3, "Cy")]
+
+
+def test_a_state_folder_moved_aside_for_a_new_warehouse_reads_with_no_bookmark(duckdb_shop):
+    state_dir = dlt_sync.local_state_dir(duckdb_shop.project, "dev")
+    identity = warehouse_identity(DuckDbConnection(type="duckdb", path=WAREHOUSE_FILE))
+    ensure_warehouse_identity(state_dir, identity)
+    run_users(duckdb_shop, ADA, BOB)
+    new = duckdb_shop.project / "new.duckdb"
+    duckdb_shop.warehouse, duckdb_shop.rows = ResolvedDuckDb(str(new)), duckdb_rows(new)
+    new_identity = warehouse_identity(DuckDbConnection(type="duckdb", path="new.duckdb"))
+
+    moved = ensure_warehouse_identity(state_dir, new_identity)
+    run_users(duckdb_shop, CY)
+
+    assert moved is not None
+    assert sent_bookmark(duckdb_shop) is None
+    assert names(duckdb_shop) == [(3, "Cy")]
+
+
+def test_an_incremental_community_run_is_not_judged_heavy_and_a_row_drop_does_not_halt(
+    duckdb_shop,
+):
+    sync_step = incremental_step()
+    adapter = duckdb_shop.adapter()
+    heavy = adapter.heavy_facts(sync_step, sync_step.tables[0], faker(), duckdb_shop.warehouse)
+    first = run_step(
+        duckdb_shop.planned(sync_step, users(duckdb_shop, ADA, BOB, state_kind="datetime")),
+        duckdb_shop.adapter(),
+    )
+
+    second = run_step(
+        duckdb_shop.planned(sync_step, users(duckdb_shop, CY, state_kind="datetime")),
+        duckdb_shop.adapter(),
+    )
+
+    assert heavy == HeavyFacts(not_judged=True)
+    assert (first.status, second.status) == (StepStatus.PASSED, StepStatus.PASSED)
+    assert not [note for note in first.notes + second.notes if "heavy" in note.lower()]
+    assert second.rows_loaded == {"users": 1}
+
+
+def test_merged_rows_of_an_incremental_table_keep_their_pii_treatment(shop):
+    sync_step = incremental_step("people", "age", {"first_name": "hash"})
+    plan = plan_for(sync_step)
+    stream = incremental(PEOPLE, default_cursor_field=None)
+    ann = {**PEOPLE["records"][0], "firstName": "Ann"}
+
+    def source(*records: dict) -> ResolvedCommunitySource:
+        return faker({"people": {**stream, "records": list(records)}}, state_kind="number")
+
+    shop.run(sync_step, source(*PEOPLE["records"]), plan)
+    shop.run(sync_step, source(ann), plan)
+
+    assert shop.rows(f"SELECT id, first_name FROM {RAW}.people ORDER BY id") == [
+        (1, hash_value(PII_SALT, "Ann")),
+        (2, None),
+    ]
+
+
+def test_a_retyped_column_on_a_later_incremental_run_loads_into_its_variant(shop):
+    run_users(shop, ADA, BOB)
+    schema = USERS["schema"]
+    retyped = {**schema, "properties": {**schema["properties"], "name": {"type": "integer"}}}
+    stream = incremental({**USERS, "schema": retyped, "records": [{**CY, "name": 7}]})
+
+    shop.run(incremental_step(), faker({"users": stream}, state_kind="datetime"))
+
+    assert shop.rows(f"SELECT id, name, name__v_bigint FROM {RAW}.users ORDER BY id") == [
+        (1, "Ada", None),
+        (2, None, None),
+        (3, None, 7),
+    ]
+
+
+def test_sampled_pii_of_an_incremental_run_counts_only_the_rows_it_read(shop):
+    sync_step = incremental_step("contacts", "city")
+    stream = incremental(CONTACTS, default_cursor_field=None)
+    second = {"id": "h@example.com", "emailAddress": "g@example.com", "city": "Haifa"}
+
+    def source(*records: dict) -> ResolvedCommunitySource:
+        return faker({"contacts": {**stream, "records": list(records)}}, state_kind="number")
+
+    shop.run(sync_step, source(*CONTACTS["records"]))
+    _, result = shop.run(sync_step, source(second))
+
+    assert result.sampled_pii == (
+        SampledPiiCount("contacts", "email_address", "email", 1, 1, False),
+    )
+    assert shop.count("contacts") == 4
+
+
+BACKFILL_START = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def rewind_users(start: datetime = BACKFILL_START) -> CursorRewind:
+    return CursorRewind("users", start)
+
+
+def kept_bookmark(shop: CommunityShop, sync_step: SyncStep, table: str = "users"):
+    pipeline = shop.adapter()._warehouse_pipeline(sync_step, shop.warehouse)
+    bookmark = saved_bookmark(pipeline, table)
+    return None if bookmark is None else bookmark.value
+
+
+def test_a_backfill_sends_the_rewound_bookmark_merges_and_then_moves_it_on(shop):
+    run_users(shop, ADA, BOB)
+
+    shop.run(
+        incremental_step(),
+        users(shop, {**BOB, "name": "Bo"}, CY, state_kind="datetime"),
+        rewind=rewind_users(),
+    )
+
+    assert sent_bookmark(shop) == {"updated_at": "2026-01-01T00:00:00Z"}
+    assert names(shop) == [(1, "Ada"), (2, "Bo"), (3, "Cy")]
+    assert shop.rows(f"SELECT count(*), count(DISTINCT id) FROM {RAW}.users") == [(3, 3)]
+    assert kept_bookmark(shop, incremental_step()) == bookmark(2)
+    run_users(shop)
+    assert sent_bookmark(shop) == bookmark(2)
+
+
+def test_a_date_bookmark_is_rewound_to_the_start_day(duckdb_shop):
+    sync_step = incremental_step(cursor="day")
+    stream = incremental({**PURCHASES, "records": PURCHASES["records"][:2]})
+    stream["catalog"]["default_cursor_field"] = ["day"]
+
+    def source() -> ResolvedCommunitySource:
+        seen = str(duckdb_shop.project / "seen.json")
+        return faker({"users": stream}, seen_file=seen, state_kind="date")
+
+    duckdb_shop.run(sync_step, source())
+    duckdb_shop.run(
+        sync_step, source(), rewind=rewind_users(datetime(2025, 12, 30, 23, tzinfo=UTC))
+    )
+
+    assert sent_bookmark(duckdb_shop) == {"day": "2025-12-30"}
+
+
+def test_a_lost_local_state_folder_still_backfills_from_the_warehouse_bookmark(duckdb_shop):
+    run_users(duckdb_shop, ADA, BOB)
+    shutil.rmtree(dlt_sync.local_state_dir(duckdb_shop.project, "dev"))
+
+    duckdb_shop.run(
+        incremental_step(), users(duckdb_shop, CY, state_kind="datetime"), rewind=rewind_users()
+    )
+
+    assert sent_bookmark(duckdb_shop) == {"updated_at": "2026-01-01T00:00:00Z"}
+
+
+NEVER_SYNCED = (
+    "Pipeline shop, Step faker, table users: it has never been synced Incrementally, "
+    "so run it once before a backfill"
+)
+
+
+def refused(shape: str) -> str:
+    return (
+        f"Pipeline shop, Step faker, table users: {shape}, so it cannot be backfilled from a date"
+    )
+
+
+@pytest.mark.parametrize(
+    ("state_kind", "message"),
+    [
+        ("number", refused("its Connector Bookmark is not a date or datetime")),
+        ("multi-key", refused("its Connector Bookmark holds more than one value")),
+        ("nested", refused("its Connector Bookmark is nested")),
+        ("global", refused("its connector keeps one GLOBAL bookmark for all its streams")),
+        ("legacy", refused("its connector keeps a LEGACY bookmark")),
+        (None, NEVER_SYNCED),
+    ],
+)
+def test_a_bookmark_that_cannot_be_rewound_is_refused_before_any_read(
+    duckdb_shop, state_kind, message
+):
+    duckdb_shop.run(incremental_step(), users(duckdb_shop, ADA, BOB, state_kind=state_kind))
+    before = kept_bookmark(duckdb_shop, incremental_step())
+    reads = duckdb_shop.pypi.reads
+
+    with pytest.raises(SyncFailedError) as error:
+        duckdb_shop.run(
+            incremental_step(),
+            users(duckdb_shop, CY, state_kind=state_kind),
+            rewind=rewind_users(),
+        )
+
+    assert str(error.value) == message
+    assert "2026-01" not in message
+    assert duckdb_shop.pypi.reads == reads
+    assert kept_bookmark(duckdb_shop, incremental_step()) == before
+    assert [row[0] for row in names(duckdb_shop)] == [1, 2]
+
+
+def test_a_table_never_run_is_refused_before_any_read(duckdb_shop):
+    with pytest.raises(SyncFailedError, match="never been synced Incrementally"):
+        duckdb_shop.run(
+            incremental_step(),
+            users(duckdb_shop, ADA, state_kind="datetime"),
+            rewind=rewind_users(),
+        )
+
+    assert duckdb_shop.pypi.reads == 0
+
+
+def two_incremental_tables() -> SyncStep:
+    tables = [
+        {"name": "users", "mode": "incremental", "primary_key": "id", "cursor": "created_at"},
+        {"name": "orders", "mode": "incremental", "primary_key": "id", "cursor": "created_at"},
+    ]
+    return SyncStep.model_validate({"name": "faker", "source": "faker", "tables": tables})
+
+
+def test_only_the_named_table_of_a_step_is_rewound(duckdb_shop):
+    sync_step = two_incremental_tables()
+
+    def source(*records: dict) -> ResolvedCommunitySource:
+        stream = incremental({**USERS, "records": list(records)})
+        seen = str(duckdb_shop.project / "seen.json")
+        streams = {"users": stream, "orders": stream}
+        return faker(streams, seen_file=seen, state_kind="datetime")
+
+    duckdb_shop.run(sync_step, source(ADA, BOB))
+    duckdb_shop.run(sync_step, source(CY), rewind=rewind_users())
+
+    assert sent_bookmark(duckdb_shop) == bookmark(2)
+    assert kept_bookmark(duckdb_shop, sync_step, "users") == bookmark(1)
+    assert kept_bookmark(duckdb_shop, sync_step, "orders") == bookmark(1)
+    assert [row[0] for row in names(duckdb_shop)] == [1, 2, 3]
+
+
+def test_a_community_backfill_is_marked_skips_its_volume_check_and_gets_no_heavy_note(
+    duckdb_shop,
+):
+    sync_step = incremental_step()
+    run_users(duckdb_shop, ADA, BOB)
+    planned = duckdb_shop.planned(sync_step, users(duckdb_shop, CY, state_kind="datetime"))
+    planned = replace(
+        planned,
+        environment="stage",
+        load_baseline=FakeLoadBaselineReader(rows={"users": [2] * 100}),
+        backfill_table="users",
+        heavy_backfill_table="users",
+    )
+
+    report = run_step(planned, duckdb_shop.adapter(rewind=rewind_users()))
+    pipeline = Pipeline.model_validate({"name": "shop", "steps": [sync_step.model_dump()]})
+    result = RunResult("shop", "stage", (report,))
+    (record,) = load_records("run-1", result, pipeline, {}, "users")
+
+    assert report.status is StepStatus.PASSED
+    assert sent_bookmark(duckdb_shop) == {"updated_at": "2026-01-01T00:00:00Z"}
+    (volume,) = [c for c in report.checks if c.check == CheckName.VOLUME_ANOMALY]
+    assert volume.status is CheckStatus.SKIPPED
+    assert planned.load_baseline.reads == []
+    assert not [note for note in report.notes if "heavy" in note.lower()]
+    assert (record.table, record.backfill) == ("users", True)

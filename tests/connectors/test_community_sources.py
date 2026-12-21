@@ -7,6 +7,7 @@ Every test name holds "community" and no other Source kind, so the job that sele
 
 import hashlib
 import hmac
+import json
 import logging
 import os
 import re
@@ -15,13 +16,14 @@ import sys
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import duckdb
 import pytest
 import yaml
-from community.http_server import TEXT_ID, RunningShopApi, running_shop_api
+from community.http_server import TEXT_ID, TIME_FORMAT, Read, RunningShopApi, running_shop_api
 from typer.testing import CliRunner
 
 from adops.application.connection_check import ConnectionKind, check_connections
@@ -30,11 +32,13 @@ from adops.application.run_lifecycle import run_and_record, save_settings_marker
 from adops.application.run_pipeline import InOrderOrchestrator
 from adops.domain.checks import CheckName, CheckStatus
 from adops.domain.loader import load_project_settings
+from adops.infrastructure import community_feed
 from adops.infrastructure.airbyte_connector import (
     CONNECTORS_FOLDER,
     INSTALLED_MARKER,
     LAST_USED_MARKER,
     ConnectorInstall,
+    ConnectorState,
 )
 from adops.infrastructure.connection_probe import DriverConnectionProbe
 from adops.infrastructure.run_log_store import run_log_dir
@@ -568,3 +572,193 @@ def test_community_faker_users_email_gets_counts_only_sampled_and_likely_pii_not
     emails = [email for (email,) in community_project.query("SELECT email FROM raw_faker.users")]
     assert len(emails) == FAKER_COUNT
     assert not [email for email in emails if any(email in note for note in notes)]
+
+
+INCREMENTAL_CUSTOMERS = {"name": "customers", "mode": "incremental", "primary_key": "id"}
+NO_BOOKMARK = "2000-01-01T00:00:00Z"
+ALL_IDS = [1, 2, 3, 4, 5]
+
+
+def incremental_customers(**pii: Any) -> dict[str, Any]:
+    table: dict[str, Any] = {**INCREMENTAL_CUSTOMERS, "cursor": "updated_at"}
+    if pii:
+        table["pii"] = pii
+    return {"name": "sync_customers", "source": "shop", "tables": [table]}
+
+
+def local_bookmark(project: CommunityProject, environment: str = "dev") -> Any:
+    """The Connector Bookmark the last run saved in the dlt folder's pipeline state."""
+    state_file = dlt_folder(project, environment) / "adops_shop_sync_customers" / "state.json"
+    state = json.loads(state_file.read_text())
+    [source] = state["sources"].values()
+    return source["resources"]["customers"]["connector_bookmark"]
+
+
+def dlt_folder(project: CommunityProject, environment: str = "dev") -> Path:
+    return project.directory / ".adops" / "dlt" / environment
+
+
+def names(project: CommunityProject) -> list[tuple[int, str]]:
+    return project.query("SELECT id, name FROM raw_shop.customers ORDER BY id")
+
+
+def test_community_manifest_incremental_reads_only_new_and_changed_rows_and_merges_them(
+    community_project, community_shop_api
+):
+    api = community_shop_api.api
+    first = community_project.run(incremental_customers())
+    first_read = api.last_read()
+    after_first = local_bookmark(community_project)
+    api.upsert(6, "Fe")
+    api.upsert(2, "Bea")
+    second = community_project.run(incremental_customers())
+    second_read = api.last_read()
+
+    assert first.succeeded, first
+    assert first_read.since == {NO_BOOKMARK}
+    assert sorted(first_read.ids) == ALL_IDS
+    assert first.steps[0].rows_loaded == {"customers": 5}
+    assert after_first["kind"] == "STREAM"
+    assert list(after_first["value"]) == ["updated_at"]
+    assert second.succeeded, second
+    assert second_read.since == {after_first["value"]["updated_at"]}
+    # The CDK keeps the newest updated_at it read and reads from it inclusively, so customer 5,
+    # the one row at the bookmark, is read again; every other unchanged row is not.
+    assert sorted(second_read.ids) == [2, 5, 6]
+    assert second.steps[0].rows_loaded == {"customers": 3}
+    assert names(community_project) == [
+        (1, "Ada"),
+        (2, "Bea"),
+        (3, "Cy"),
+        (4, "Di"),
+        (5, "Ed"),
+        (6, "Fe"),
+    ]
+
+
+def test_community_manifest_incremental_resumes_from_the_warehouse_when_the_dlt_folder_is_lost(
+    community_project, community_shop_api
+):
+    api = community_shop_api.api
+    assert community_project.run(incremental_customers()).succeeded
+    saved = local_bookmark(community_project)["value"]["updated_at"]
+    api.last_read()
+    shutil.rmtree(dlt_folder(community_project))
+    api.upsert(7, "Gu")
+
+    resumed = community_project.run(incremental_customers())
+
+    assert resumed.succeeded, resumed
+    assert api.last_read() == Read(frozenset({saved}), [5, 7])
+    assert resumed.steps[0].rows_loaded == {"customers": 2}
+    assert [number for number, _ in names(community_project)] == [*ALL_IDS, 7]
+
+
+def test_community_manifest_pii_reload_clears_the_bookmark_and_rereads_every_row(
+    community_project, community_shop_api
+):
+    api = community_shop_api.api
+    assert community_project.run(incremental_customers(), environment=STAGE).succeeded
+    api.upsert(6, "Fe")
+    assert community_project.run(incremental_customers(), environment=STAGE).succeeded
+    api.last_read()
+    hashed = incremental_customers(name="hash")
+
+    reloaded = community_project.run(hashed, environment=STAGE)
+    reread = api.last_read()
+
+    assert reloaded.succeeded, reloaded
+    assert any("reloaded from the Source" in note for note in reloaded.steps[0].notes)
+    assert reread.since == {NO_BOOKMARK}
+    assert sorted(reread.ids) == [*ALL_IDS, 6]
+    assert reloaded.steps[0].rows_loaded == {"customers": 6}
+    loaded = community_project.query("SELECT id, name FROM raw_shop.customers ORDER BY id", STAGE)
+    original = ["Ada", "Bo", "Cy", "Di", "Ed", "Fe"]
+    assert loaded == [(number, digest(name)) for number, name in enumerate(original, 1)]
+
+
+def invoke_backfill(
+    project: CommunityProject, table: str, start: str, environment: str = "dev"
+) -> Any:
+    arguments = ["backfill", PIPELINE, table, "--from", start, "--env", environment]
+    return CliRunner().invoke(cli.app, [*arguments, "--project", str(project.directory)])
+
+
+@pytest.fixture
+def sent_bookmarks(monkeypatch: pytest.MonkeyPatch) -> list[ConnectorState]:
+    """Every rewound Connector Bookmark a backfill hands to the connector."""
+    sent: list[ConnectorState] = []
+    rewind = community_feed.rewind_bookmark
+
+    def spy(*args: Any) -> ConnectorState:
+        sent.append(rewind(*args))
+        return sent[-1]
+
+    monkeypatch.setattr(community_feed, "rewind_bookmark", spy)
+    return sent
+
+
+def test_community_manifest_backfill_rereads_exactly_the_rows_from_the_date(
+    community_project, community_shop_api, sent_bookmarks
+):
+    api = community_shop_api.api
+    assert community_project.run(incremental_customers()).succeeded
+    api.upsert(6, "Fe")
+    assert community_project.run(incremental_customers()).succeeded
+    api.last_read()
+
+    backfilled = invoke_backfill(community_project, "customers", "2026-01-03T00:00+00:00")
+    reread = api.last_read()
+
+    assert backfilled.exit_code == 0, backfilled.output
+    expected = [row["id"] for row in api.customers() if row["updated_at"] >= "2026-01-03"]
+    assert sorted(reread.ids) == sorted(expected) == [3, 4, 5, 6]
+    assert sent_bookmarks == [ConnectorState("STREAM", {"updated_at": "2026-01-03T00:00:00Z"})]
+    [rewound] = [state.value["updated_at"] for state in sent_bookmarks]
+    assert datetime.strptime(rewound, TIME_FORMAT).strftime(TIME_FORMAT) == rewound
+    assert reread.since == {rewound}
+    assert [number for number, _ in names(community_project)] == [*ALL_IDS, 6]
+
+
+SYNC_FAKER_INCREMENTAL = {
+    "name": "sync_faker",
+    "source": "faker",
+    "tables": [
+        {"name": "users", "mode": "incremental", "primary_key": "id", "cursor": "updated_at"},
+        {"name": "products", "mode": "incremental", "primary_key": "id", "cursor": "updated_at"},
+    ],
+}
+
+
+def load_history(project: CommunityProject) -> list[tuple[Any, ...]]:
+    return project.query(
+        "SELECT table_name, outcome, rows_loaded, is_backfill FROM adops._adops_load_history"
+        " ORDER BY started_at, table_name",
+        STAGE,
+    )
+
+
+def test_community_faker_incremental_merges_without_duplicates_and_refuses_a_backfill(
+    community_project,
+):
+    first = community_project.run(SYNC_FAKER_INCREMENTAL, environment=STAGE)
+    second = community_project.run(SYNC_FAKER_INCREMENTAL, environment=STAGE)
+    history = load_history(community_project)
+
+    refused = invoke_backfill(community_project, "users", "2026-01-01", STAGE)
+
+    assert first.succeeded, first
+    assert second.succeeded, second
+    for table in ("users", "products"):
+        [(rows, ids)] = community_project.query(
+            f"SELECT count(*), count(DISTINCT id) FROM raw_faker.{table}", STAGE
+        )
+        assert rows == ids == FAKER_COUNT
+    assert refused.exit_code != 0
+    assert (
+        "Pipeline shop, Step sync_faker, table users: its Connector Bookmark holds more than one"
+        " value, so it cannot be backfilled from a date"
+    ) in refused.output
+    after = load_history(community_project)
+    assert after[: len(history)] == history
+    assert [row for row in after[len(history) :] if row[2]] == []

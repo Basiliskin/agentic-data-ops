@@ -73,6 +73,10 @@ use later."
   table is missing until that next run succeeds, and stays missing if it fails. Stage and prod
   reload the table the same way, by themselves, when the record reaches them. A primary key on a
   SQL or MongoDB Source does not reload; it gets the new column beside it like any other column.
+- When that Community table is Incremental, the reload also forgets how far the connector had
+  read (its Connector Bookmark). So the next run reads every row of the table again, not only the
+  new ones, and later runs go back to reading only new rows. Tell the person that next run may take
+  longer than usual.
 - Two cases get no reload, so the key keeps its old type. A key type change that was accepted
   with adops 0.13.0 or earlier is never reloaded later, because adops already saved the new type
   then. And a Branch Environment whose only change is the new record runs no Step, so it reloads
