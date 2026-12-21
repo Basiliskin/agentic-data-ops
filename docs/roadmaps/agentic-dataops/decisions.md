@@ -373,3 +373,9 @@
 - 2026-12-18 | horizon 51 | 0.13.0 released from 7c2e0c1 after a yes before the push and before the tag; site/llms-summary.md:21 still says pii: refused on Community tables (open)
 - 2026-12-19 | horizon 52 | An accepted Community primary-key retype reloads the table drop-first (table + dlt state, full read); the key keeps its column, no variant — user choice over refusing
 - 2026-12-19 | horizon 52 | stage/prod/Branch reload unattended when a key-retype record is applied, no heavy: approval; a failed reload leaves the table missing until the next good run — user choice, like h50 pii
+- 2026-12-19 | horizon 53 | Supersedes the h48/h50 lines for Incremental only: Community tables accept mode: incremental with cursor:; heavy: stays refused — user task
+- 2026-12-19 | horizon 53 | Community Incremental position = the connector's own Airbyte STATE (Connector Bookmark), kept in dlt resource state under the table's resource; no adops cursor filter — user choice
+- 2026-12-19 | horizon 53 | Community Incremental runs, backfills and reloads stay NOT_JUDGED (no heavy: approval, no heavy note): no Source statistics exist — user choice
+- 2026-12-19 | horizon 53 | Community backfill rewrites the bookmark only when it is one date/datetime value (format kept); number, multi-key, nested, GLOBAL, LEGACY or never-synced is refused before any read — user choice
+- 2026-12-19 | horizon 53 | Community Incremental tables name cursor: in YAML (dlt-normalized column); run preflight checks it and the key against the connector catalog and stops on mismatch, never falls back — user choice
+- 2026-12-19 | horizon 53 | First Community Incremental run with no bookmark loads with replace; later runs merge by primary key (Mongo precedent, not SQL's always-merge)

@@ -286,6 +286,53 @@ def test_a_stage_backfill_writes_the_reverse_sync_target_and_load_records(
     assert "  check orders volume_anomaly: skipped" in lines
 
 
+COMMUNITY_PIPELINE = """
+name: faker_sync
+steps:
+  - name: sync_faker
+    source: faker
+    tables:
+      - {name: users, mode: incremental, primary_key: id, cursor: updated_at}
+      - {name: products, mode: full_refresh, primary_key: id}
+"""
+
+
+@pytest.fixture
+def community_project(project):
+    settings_text = (
+        (project / "adops.yaml")
+        .read_text()
+        .replace(
+            "    targets:",
+            "      faker: {type: airbyte, connector: source-faker, version: 7.2.4}\n    targets:",
+        )
+    )
+    (project / "adops.yaml").write_text(settings_text)
+    (project / "pipelines" / "faker_sync.yaml").write_text(COMMUNITY_PIPELINE)
+    return project
+
+
+def test_an_incremental_community_table_is_backfilled_through_the_normal_run_path(
+    community_project, run_calls
+):
+    result = invoke(community_project, "faker_sync", "users", "--from", "2026-03-01")
+
+    assert result.exit_code == 0, result.output
+    (call,) = run_calls
+    assert call["rewind"] == SyncRewind("users", datetime(2026, 3, 1, tzinfo=UTC))
+
+
+def test_a_full_refresh_community_table_is_still_refused(community_project, run_calls):
+    result = invoke(community_project, "faker_sync", "products", "--from", "2026-03-01")
+
+    assert_refused(
+        result,
+        "products is synced in full_refresh mode, which reloads it on every run; "
+        "only an incremental table can be backfilled",
+    )
+    assert run_calls == []
+
+
 def test_a_normal_run_takes_its_sync_without_a_rewind(project, warehouses):
     runner.invoke(cli.app, ["run", "shop_sync", "--project", str(project)])
 

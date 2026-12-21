@@ -3,18 +3,27 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 import pytest
-from community_fakes import STREAMS, FakePyPI, faker
+from community_fakes import PURCHASES, SECRET, STREAMS, USERS, FakePyPI, faker, incremental
 
 from adops.application.ports import ResolvedCommunitySource, SourceUnreachable
+from adops.application.run_pipeline import SyncFailedError
 from adops.domain.checks import CheckStatus, evaluate_preflight_checks
 from adops.domain.pii import PII_SAMPLE_ROWS, PiiTreatment, SampledPiiCount
 from adops.domain.pipeline import SyncStep
-from adops.infrastructure.airbyte_connector import ConnectorInstall, ConnectorRunError
+from adops.infrastructure.airbyte_connector import (
+    ConnectorInstall,
+    ConnectorRunError,
+    ConnectorState,
+    IncrementalRead,
+)
+from adops.infrastructure.community_bookmark import BOOKMARK_KEY
 from adops.infrastructure.community_feed import (
+    NOT_IN_CATALOG,
     CommunityFeed,
     CountedRead,
     column_hints,
     column_type,
+    connector_name,
     stream_facts,
 )
 from adops.infrastructure.dlt_sync import sample_counter
@@ -83,7 +92,7 @@ def test_a_stream_without_properties_or_with_a_malformed_one_has_only_its_typed_
 def test_preflight_installs_then_reads_facts_from_the_catalog(tmp_path):
     pypi = FakePyPI()
 
-    facts = CommunityFeed(tmp_path, pypi).preflight(step("users", "purchases"), faker())
+    facts = CommunityFeed(tmp_path, pypi).preflight(step("users", "purchases"), faker(), "shop")
 
     assert pypi.installs == 1
     assert facts["users"].column_types["created_at"] == "timestamp"
@@ -97,16 +106,16 @@ def test_preflight_installs_then_reads_facts_from_the_catalog(tmp_path):
 
 
 def test_preflight_on_an_installed_connector_installs_nothing(tmp_path):
-    CommunityFeed(tmp_path, FakePyPI()).preflight(step("users"), faker())
+    CommunityFeed(tmp_path, FakePyPI()).preflight(step("users"), faker(), "shop")
     pypi = FakePyPI()
 
-    CommunityFeed(tmp_path, pypi).preflight(step("users"), faker())
+    CommunityFeed(tmp_path, pypi).preflight(step("users"), faker(), "shop")
 
     assert pypi.installs == 0
 
 
 def test_a_table_missing_from_the_catalog_fails_the_table_exists_check(tmp_path):
-    facts = CommunityFeed(tmp_path, FakePyPI()).preflight(step("users", "refunds"), faker())
+    facts = CommunityFeed(tmp_path, FakePyPI()).preflight(step("users", "refunds"), faker(), "shop")
 
     assert facts["refunds"].table_exists is False
     assert facts["refunds"].pii_supported is False
@@ -120,7 +129,7 @@ def test_a_failed_connection_check_is_the_first_table_unreachable(tmp_path):
     refused = ResolvedCommunitySource("source-faker", None, "7.2.4", {"mode": "refused"})
 
     with pytest.raises(SourceUnreachable) as raised:
-        CommunityFeed(tmp_path, FakePyPI()).preflight(step("purchases", "users"), refused)
+        CommunityFeed(tmp_path, FakePyPI()).preflight(step("purchases", "users"), refused, "shop")
 
     assert raised.value.table == "purchases"
 
@@ -137,7 +146,7 @@ def test_an_install_pruned_between_install_and_use_is_installed_again(tmp_path, 
     monkeypatch.setattr(ConnectorInstall, "install", install_later)
     pypi = FakePyPI()
 
-    facts = CommunityFeed(tmp_path, pypi).preflight(step("users"), faker())
+    facts = CommunityFeed(tmp_path, pypi).preflight(step("users"), faker(), "shop")
 
     assert len(calls) == 2
     assert pypi.installs == 1
@@ -149,7 +158,7 @@ def test_a_check_that_times_out_is_the_first_table_unreachable(tmp_path):
     started = time.monotonic()
 
     with pytest.raises(SourceUnreachable) as raised:
-        feed.preflight(step("purchases", "users"), faker(mode="hang"))
+        feed.preflight(step("purchases", "users"), faker(mode="hang"), "shop")
 
     assert time.monotonic() - started < 1 + 2
     assert raised.value.table == "purchases"
@@ -157,7 +166,7 @@ def test_a_check_that_times_out_is_the_first_table_unreachable(tmp_path):
 
 def test_a_check_that_crashes_is_the_first_table_unreachable(tmp_path):
     with pytest.raises(SourceUnreachable) as raised:
-        CommunityFeed(tmp_path, FakePyPI()).preflight(step("users"), faker(mode="crash"))
+        CommunityFeed(tmp_path, FakePyPI()).preflight(step("users"), faker(mode="crash"), "shop")
 
     assert raised.value.table == "users"
 
@@ -174,21 +183,25 @@ def test_a_check_that_crashes_after_a_reinstall_is_still_unreachable(tmp_path, m
     monkeypatch.setattr(ConnectorInstall, "install", install_later)
 
     with pytest.raises(SourceUnreachable):
-        CommunityFeed(tmp_path, FakePyPI()).preflight(step("users"), faker(mode="crash"))
+        CommunityFeed(tmp_path, FakePyPI()).preflight(step("users"), faker(mode="crash"), "shop")
 
     assert len(calls) == 2
 
 
 def test_a_discover_that_crashes_is_not_a_down_source(tmp_path):
     with pytest.raises(ConnectorRunError):
-        CommunityFeed(tmp_path, FakePyPI()).preflight(step("users"), faker(discover_mode="crash"))
+        CommunityFeed(tmp_path, FakePyPI()).preflight(
+            step("users"), faker(discover_mode="crash"), "shop"
+        )
 
 
 class Records:
     def __init__(self, *records: dict[str, Any]) -> None:
         self._records = records
+        self.requests: list[Any] = []
 
-    def read(self, _stream: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
+    def read(self, _stream: Mapping[str, Any], incremental: Any = None) -> Iterator[Any]:
+        self.requests.append(incremental)
         yield from self._records
 
 
@@ -422,3 +435,155 @@ def test_counts_name_unmarked_columns_by_dlt_name_and_skip_covered_ones():
 
     assert rows[0]["backup_email"] == hash_value(SALT, "c@x.io")
     assert sample.counts() == (SampledPiiCount("orders", "email_address", "email", 1, 1, False),)
+
+
+def incremental_step(*tables: dict[str, Any]) -> SyncStep:
+    return SyncStep.model_validate({"name": "faker", "source": "faker", "tables": list(tables)})
+
+
+def incremental_users(cursor: str = "created_at", primary_key: str = "id") -> dict[str, Any]:
+    return {"name": "users", "mode": "incremental", "primary_key": primary_key, "cursor": cursor}
+
+
+def catalog(**fields: Any) -> dict[str, dict]:
+    return {"users": incremental(USERS, **fields), "purchases": PURCHASES}
+
+
+@pytest.mark.parametrize(
+    ("fields", "reason"),
+    [
+        (
+            {"supported_sync_modes": ["full_refresh"]},
+            "its connector cannot read this stream Incrementally",
+        ),
+        (
+            {"source_defined_primary_key": [["uuid"]]},
+            "its connector keys this stream by uuid, not id",
+        ),
+        (
+            {"source_defined_primary_key": [["id"], ["orgId"]]},
+            "its connector keys this stream by id, org_id, not id",
+        ),
+        (
+            {"default_cursor_field": ["updatedAt"]},
+            "its connector's cursor for this stream is updated_at, not created_at",
+        ),
+        (
+            {"default_cursor_field": ["meta", "createdAt"]},
+            "its connector's cursor for this stream is meta.created_at, not created_at",
+        ),
+    ],
+)
+def test_preflight_refuses_an_incremental_table_the_connector_cannot_serve(
+    tmp_path, fields, reason
+):
+    feed = CommunityFeed(tmp_path, FakePyPI())
+
+    with pytest.raises(SyncFailedError) as raised:
+        feed.preflight(incremental_step(incremental_users()), faker(catalog(**fields)), "shop")
+
+    assert str(raised.value) == f"Pipeline shop, Step faker, table users: {reason}"
+    assert SECRET not in str(raised.value)
+
+
+def test_preflight_accepts_a_camel_case_catalog_cursor_and_key_by_their_dlt_names(tmp_path):
+    streams = catalog(source_defined_primary_key=[["ID"]], default_cursor_field=["createdAt"])
+
+    facts = CommunityFeed(tmp_path, FakePyPI()).preflight(
+        incremental_step(incremental_users(primary_key="id")), faker(streams), "shop"
+    )
+
+    assert facts["users"].table_exists
+
+
+def test_preflight_accepts_any_cursor_when_the_stream_names_no_default_one(tmp_path):
+    streams = catalog(source_defined_cursor=False, default_cursor_field=None)
+    streams["users"]["catalog"].pop("source_defined_primary_key")
+
+    facts = CommunityFeed(tmp_path, FakePyPI()).preflight(
+        incremental_step(incremental_users(cursor="name")), faker(streams), "shop"
+    )
+
+    assert facts["users"].table_exists
+
+
+def test_preflight_leaves_an_incremental_table_missing_from_the_catalog_to_its_check(tmp_path):
+    refunds = {**incremental_users(), "name": "refunds"}
+
+    facts = CommunityFeed(tmp_path, FakePyPI()).preflight(
+        incremental_step(refunds), faker(catalog()), "shop"
+    )
+
+    assert facts["refunds"] == NOT_IN_CATALOG
+
+
+def test_preflight_checks_no_incremental_support_on_a_full_refresh_table(tmp_path):
+    purchases = {"name": "purchases", "mode": "full_refresh", "primary_key": "id"}
+
+    facts = CommunityFeed(tmp_path, FakePyPI()).preflight(
+        incremental_step(incremental_users(), purchases), faker(catalog()), "shop"
+    )
+
+    assert set(facts) == {"users", "purchases"}
+
+
+class SavedState:
+    """A pipeline's saved state, synced from the Warehouse."""
+
+    def __init__(self, resources: dict[str, Any]) -> None:
+        self.state = {"sources": {"shop": {"resources": resources}}}
+        self.synced = 0
+
+    def sync_destination(self) -> None:
+        self.synced += 1
+
+
+CUSTOMERS = stream(customerId={"type": "integer"}, updatedAt={"type": "string"})
+BOOKMARK = ConnectorState("STREAM", {"updatedAt": "2026-01-02T00:00:00Z"})
+SAVED = {"orders": {BOOKMARK_KEY: {"kind": BOOKMARK.kind, "value": BOOKMARK.value}}}
+
+
+def test_a_full_refresh_read_sends_no_incremental_request_and_reads_no_bookmark():
+    records = Records({"customerId": 1})
+    read = CountedRead(records, CUSTOMERS, "orders", "customerId")
+    saved = SavedState(SAVED)
+
+    read.resume_from(saved)
+    resource = read.resource({})
+    list(resource)
+
+    assert records.requests == [None]
+    assert saved.synced == 0
+    assert resource.write_disposition == "replace"
+
+
+def test_an_incremental_read_with_no_bookmark_replaces_and_asks_by_connector_names():
+    records = Records({"customerId": 1})
+    read = CountedRead(records, CUSTOMERS, "orders", "customerId", "updated_at")
+
+    read.resume_from(SavedState({"orders": {}, "other": SAVED["orders"]}))
+    resource = read.resource({})
+    list(resource)
+
+    assert records.requests == [IncrementalRead("updatedAt", "customerId", None)]
+    assert resource.write_disposition == "replace"
+
+
+@pytest.mark.parametrize(("key", "merge_key"), [("customerId", "customer_id"), ("ID", "id")])
+def test_an_incremental_read_with_a_bookmark_merges_by_the_dlt_name_of_the_key(key, merge_key):
+    orders = stream(**{key: {"type": "integer"}}, updatedAt={"type": "string"})
+    records = Records({key: 1})
+    read = CountedRead(records, orders, "orders", key, "updated_at")
+
+    read.resume_from(SavedState(SAVED))
+    resource = read.resource({})
+    list(resource)
+
+    assert records.requests == [IncrementalRead("updatedAt", key, BOOKMARK)]
+    assert resource.write_disposition == "merge"
+    assert resource.compute_table_schema()["columns"][merge_key]["primary_key"] is True
+
+
+def test_a_column_the_stream_does_not_list_keeps_its_own_name():
+    assert connector_name(CUSTOMERS, "customer_id") == "customerId"
+    assert connector_name(CUSTOMERS, "missing") == "missing"

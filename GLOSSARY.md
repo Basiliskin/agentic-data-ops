@@ -55,7 +55,7 @@ A CI job that runs the Connector Test Suite for one Source type against a real d
 _Avoid_: e2e job, matrix entry
 
 **Community Source**:
-A Source read by an Airbyte connector that runs without Docker (a registry connector such as `source-faker`, or a YAML manifest in the Project), installed by adops at a Connector Version Pin and run as a separate program. Full Refresh only; `heavy:` is refused on its tables (from 0.12.0). Its tables take `pii:` on top-level columns like a SQL table (from 0.13.0).
+A Source read by an Airbyte connector that runs without Docker (a registry connector such as `source-faker`, or a YAML manifest in the Project), installed by adops at a Connector Version Pin and run as a separate program. Its tables are Full Refresh or, after 0.13.0, Incremental: the connector reads only rows after its own Connector Bookmark, and they are merged by primary key. `heavy:` is refused on its tables, which are never judged as Heavy Reads (from 0.12.0). Its tables take `pii:` on top-level columns like a SQL table (from 0.13.0).
 _Avoid_: unsupported, experimental, beta, PyAirbyte source
 
 **Connector Version Pin**:
@@ -65,6 +65,10 @@ _Avoid_: connector version range, latest
 **Connector Install**:
 The private Python environment one Connector Version Pin is installed into, at `.adops/connectors/<package>-<version>-py<major>.<minor>/`. It is deleted only when another version of the same package is installed, no run is using it, and it has not been used for 30 days.
 _Avoid_: connector cache, venv
+
+**Connector Bookmark**:
+The position an Airbyte connector reports after reading an Incremental Community table: its own last state for that stream, which adops keeps in the table's dlt state and hands back on the next read, so the connector returns only the rows after it (after 0.13.0). It is saved in the Warehouse with the rows it belongs to and comes back from there when the local dlt state is lost. A reload clears it, so the next run reads the whole stream and replaces the table. A backfill can rewind it only when it holds one date or datetime value; a number, several values, a nested value, a bookmark shared by all streams (GLOBAL), an old-style one (LEGACY) or a table never synced Incrementally is refused before anything is read. A connector may read the rows at the bookmark again; the merge by primary key keeps one copy.
+_Avoid_: cursor (an adops cursor filter, which Community tables do not use), Airbyte state, checkpoint
 
 **Warehouse**:
 The analytical database where synced and transformed data lives.
@@ -301,7 +305,7 @@ Not to be confused with Drop, which removes a Branch Environment.
 _Avoid_: shrink, data loss (that is the `no_row_loss` Check)
 
 **Backfill Load**:
-The load of the one table an `adops backfill` rewound. It skips the Volume Anomaly Check, and its Load Record is marked `is_backfill`, so it never enters the Load Baseline. Every other table in the same backfill run is checked and counted as usual. A document collection can be backfilled only when its cursor holds dates or ObjectIds (an ObjectId is matched by its creation time) and it has been synced Incrementally at least once.
+The load of the one table an `adops backfill` rewound. It skips the Volume Anomaly Check, and its Load Record is marked `is_backfill`, so it never enters the Load Baseline. Every other table in the same backfill run is checked and counted as usual. A document collection can be backfilled only when its cursor holds dates or ObjectIds (an ObjectId is matched by its creation time) and it has been synced Incrementally at least once. A Community table can be backfilled only when its Connector Bookmark holds one date or datetime value.
 _Avoid_: backfill run (the whole run is not exempt), reload
 
 ### Personal data

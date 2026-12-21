@@ -1,0 +1,483 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.json",
+  "roadmapTask": "Incremental Syncs and backfill for Community tables (MAP #53): a Community Source stream passes back the connector's own Airbyte STATE (Connector Bookmark, kept in dlt resource state), reads only new rows, merges by primary key, and can be rewound with adops backfill --from (single date/datetime bookmark only, otherwise refused); Community stays NOT_JUDGED for heavy reads. Ends in a PR, no release.",
+  "createdAt": "2026-12-19T17:28:02Z",
+  "updatedAt": "2026-12-21T17:21:39Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "allow-community-incremental-in-validate",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-19T17:28:02Z",
+      "baseRef": "6f92a3d0d6cfcc1bd2d9c01432174b14978840d1",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md docs/roadmaps/agentic-dataops/decisions.md docs/roadmaps/agentic-dataops/discoveries.md docs/roadmaps/agentic-dataops/state.md tests/.DS_Store .DS_Store docs/.DS_Store docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.json docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.md  | changed: src/adops/domain/pipeline.py, tests/unit/domain/test_pipeline.py, tests/unit/domain/test_loader.py — Community tables now accept mode: incremental with cursor:; a cursor on a Full Refresh Community table is refused with a new fixed message; skipping cursor_field_present is refused with the shared not-mongodb message; FULL_REFRESH_ONLY removed; heavy:/document settings/dotted pii still refused (tested on both modes); missing cursor and pii on cursor/key refused once by the generic rules (tests). | compensation known: restore the two removed refusals and old tests (git diff 6f92a3d).",
+      "unplannedFiles": [
+        "tests/unit/domain/test_loader.py"
+      ],
+      "completedAt": "2026-12-19T17:40:20Z",
+      "gateRun": "uv run ruff check; uv run python scripts/identifier_guard.py; uv run pytest tests/unit --cov (5777 passed, 100% line+branch); connector/e2e not applicable (no files in their paths)",
+      "gradeResult": {
+        "phaseId": "allow-community-incremental-in-validate",
+        "dimensionScores": [
+          {
+            "dimensionId": "incremental-accepted-other-refusals-kept",
+            "score": 9,
+            "pass": true,
+            "evidence": "Accepted case + refusals crossed with both modes; dotted pii refusal only tested on Full Refresh."
+          },
+          {
+            "dimensionId": "no-full-refresh-only-wording-left",
+            "score": 10,
+            "pass": true,
+            "evidence": "Constant gone from src+tests; every Community message asserted verbatim by whole-list equality."
+          },
+          {
+            "dimensionId": "cursor-and-pii-rules-reported-once",
+            "score": 9,
+            "pass": true,
+            "evidence": "Missing cursor and pii on cursor/key each refused exactly once; count shown via load_pipeline and cross-check separately."
+          },
+          {
+            "dimensionId": "rule-stays-in-domain-without-connector-knowledge",
+            "score": 10,
+            "pass": true,
+            "evidence": "Diff limited to domain + domain tests, net shrink, no new imports or connector facts."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "Full Refresh table with cursor: is refused for Community but still silently accepted for SQL tables, so the two Source kinds disagree on the same YAML.",
+        "sizeChecks": []
+      }
+    },
+    {
+      "phaseId": "connector-read-with-state",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-19T17:42:15Z",
+      "baseRef": "6f92a3d0d6cfcc1bd2d9c01432174b14978840d1",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/domain/pipeline.py,tests/.DS_Store,tests/unit/domain/test_loader.py,tests/unit/domain/test_pipeline.py,.DS_Store,docs/.DS_Store,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.status.last_good.json | changed: src/adops/infrastructure/airbyte_connector.py, tests/unit/infrastructure/fake_connector.py, tests/unit/infrastructure/test_airbyte_connector.py — ConnectorProgram.read(stream, incremental=IncrementalRead(cursor_field, primary_key, bookmark)) builds an incremental/append_dedup catalog with list-shaped cursor_field/primary_key, writes a saved ConnectorState as a private 0600 state.json passed with --state (STREAM wrapped with this stream's descriptor incl. namespace; GLOBAL/LEGACY unchanged), and yields ConnectorState items for this stream's STREAM states plus GLOBAL/LEGACY (incl. untyped) in emission order; Full Refresh reads unchanged. Fake connector reads --state, records argv/catalog/state to seen_file, emits 8 state kinds plus foreign/none. Amendment 1: community_feed.py left unchanged (see amendments). Unit gate: 5798 passed, coverage 100%. | Stage V: gates ruff, identifier guard, unit+coverage, connector-community green; g4/g5/g6 not run (DSNs/Docker; no templates changed). Graded 10/10/10/10, candid Go. No compensation.",
+      "amendments": [
+        {
+          "at": "2026-12-19T17:58:54Z",
+          "by": "execute",
+          "reason": "The contract planned to adapt CountedRead._read to tagged read items. read yields ConnectorState items only for an incremental request, so a Full Refresh read yields the same record dicts as before and community_feed.py needs no change; adapting it would add a branch no test in this phase can reach.",
+          "grounding": "airbyte_connector.py read(): states yielded only when incremental is not None; test_a_read_without_an_incremental_request_is_full_refresh_with_no_state; test_community_feed.py and test_dlt_sync_community.py pass untouched",
+          "before": {
+            "filesAffected": [
+              "src/adops/infrastructure/airbyte_connector.py",
+              "tests/unit/infrastructure/fake_connector.py",
+              "tests/unit/infrastructure/community_fakes.py",
+              "tests/unit/infrastructure/test_airbyte_connector.py",
+              "src/adops/infrastructure/community_feed.py (caller: adapt to the new read item shape)"
+            ],
+            "changes": [
+              "Give `read` an optional incremental request (cursor field and saved bookmark); without it, keep today's `full_refresh`/`overwrite` catalog exactly",
+              "For an incremental request, build the one-stream configured catalog with `sync_mode: incremental`, `destination_sync_mode: append_dedup`, the stream's `cursor_field` and `primary_key`",
+              "When a saved bookmark exists, wrap it as a STREAM state message for this stream (or pass a saved GLOBAL/LEGACY blob back unchanged), write it as `state.json` with the existing private 0600 `_private_file` helper in the same private temp folder as config.json, and add `--state <file>` to the command line",
+              "Return the stream's STATE messages (type STREAM whose stream_descriptor name is this stream, plus GLOBAL/LEGACY ones) to the caller next to RECORD data, as a small tagged item, without logging their contents",
+              "Extend fake_connector.py to read `--state`, record what it received, and emit, on request, a single ISO datetime state, a date-only state, a number state, a multi-key state, a nested state, a GLOBAL state, a LEGACY state and no state; add unit tests for each path",
+              "Adapt CountedRead._read in community_feed.py to the tagged read items, so Full Refresh loads are unchanged"
+            ]
+          },
+          "after": {
+            "filesAffected": [
+              "src/adops/infrastructure/airbyte_connector.py",
+              "tests/unit/infrastructure/fake_connector.py",
+              "tests/unit/infrastructure/community_fakes.py",
+              "tests/unit/infrastructure/test_airbyte_connector.py"
+            ],
+            "changes": [
+              "Give `read` an optional incremental request (cursor field and saved bookmark); without it, keep today's `full_refresh`/`overwrite` catalog exactly",
+              "For an incremental request, build the one-stream configured catalog with `sync_mode: incremental`, `destination_sync_mode: append_dedup`, the stream's `cursor_field` and `primary_key`",
+              "When a saved bookmark exists, wrap it as a STREAM state message for this stream (or pass a saved GLOBAL/LEGACY blob back unchanged), write it as `state.json` with the existing private 0600 `_private_file` helper in the same private temp folder as config.json, and add `--state <file>` to the command line",
+              "Return the stream's STATE messages (type STREAM whose stream_descriptor name is this stream, plus GLOBAL/LEGACY ones) to the caller next to RECORD data, as a small tagged item, without logging their contents",
+              "Extend fake_connector.py to read `--state`, record what it received, and emit, on request, a single ISO datetime state, a date-only state, a number state, a multi-key state, a nested state, a GLOBAL state, a LEGACY state and no state; add unit tests for each path",
+              "Leave CountedRead._read unchanged: a read without an incremental request yields only record dicts, as before, so Full Refresh loads need no adaptation"
+            ]
+          }
+        }
+      ],
+      "unplannedFiles": [],
+      "completedAt": "2026-12-19T18:12:40Z",
+      "gateRun": [
+        {
+          "name": "ruff (g7)",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard (g1/g2)",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "unit+coverage (g1)",
+          "command": "ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov --cov-report=term-missing",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "connector-community (g3)",
+          "command": "uv run pytest tests/connectors -k community",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "connector-read-with-state",
+        "dimensionScores": [
+          {
+            "dimensionId": "full-refresh-read-unchanged",
+            "score": 10,
+            "pass": true,
+            "evidence": "Recorded catalog full_refresh/overwrite, no cursor/key, no --state, items == ROWS with state_kind set; community feed/sync tests untouched; g3 real connectors pass."
+          },
+          {
+            "dimensionId": "incremental-catalog-and-state-file-shape",
+            "score": 10,
+            "pass": true,
+            "evidence": "cursor_field/primary_key list shapes; STREAM wrap with and without namespace; state.json 0600 at run time in the private folder, folder gone after; GLOBAL/typed+untyped LEGACY unchanged."
+          },
+          {
+            "dimensionId": "state-messages-for-this-stream-only",
+            "score": 10,
+            "pass": true,
+            "evidence": "All 8 state kinds in emission order; foreign/none yield no state; empty-descriptor STATE dropped; malformed shapes and namespace mismatch rejected."
+          },
+          {
+            "dimensionId": "bookmark-never-in-logs-or-errors",
+            "score": 10,
+            "pass": true,
+            "evidence": "Sentinel in saved bookmark (crash) and emitted STATE (TRACE error) absent from error and DEBUG caplog; fixed wording; no log/print in module."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "GLOBAL/LEGACY STATE is passed back whole, unfiltered by stream: on a multi-stream connector the next phase must save the last one per table; the CDK's handling of an untyped LEGACY --state blob is untested on a real connector.",
+        "sizeChecks": []
+      }
+    },
+    {
+      "phaseId": "community-incremental-sync",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-20T16:06:24Z",
+      "baseRef": "6f92a3d0d6cfcc1bd2d9c01432174b14978840d1",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/domain/pipeline.py,src/adops/infrastructure/airbyte_connector.py,tests/.DS_Store,tests/unit/domain/test_loader.py,tests/unit/domain/test_pipeline.py,tests/unit/infrastructure/fake_connector.py,tests/unit/infrastructure/test_airbyte_connector.py,.DS_Store,docs/.DS_Store,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.status.last_good.json | changed: src/adops/infrastructure/community_feed.py, src/adops/infrastructure/community_bookmark.py (new), src/adops/infrastructure/dlt_sync.py (2 lines: pipeline name into preflight, read.resume_from(pipeline) after _finish_pending_load), tests/unit/infrastructure/test_community_feed.py, tests/unit/infrastructure/test_dlt_sync_community.py, tests/unit/infrastructure/community_fakes.py, tests/unit/infrastructure/fake_connector.py — CommunityFeed.preflight(step, source, pipeline) refuses an Incremental table whose stream lacks incremental, whose source-defined key or default cursor differs from YAML (dlt names); CountedRead takes a cursor, resume_from reads the saved Connector Bookmark from resource state after sync_destination, replaces with none and merges by the normalized YAML key with one, sends IncrementalRead by connector names, and saves the last STATE to dlt.current.resource_state(table) only after the stream ends. fake_connector gains per-stream catalog fields and read_mode crash-late. test_pii_reset.py untouched: the reload-clears test lives in test_dlt_sync_community.py (rubric allows either). Unit gate: 5832 passed, coverage 100%. | Stage V: gates ruff, identifier guard, unit+coverage (5832 passed, 100%), connector-community green; g4/g5/g6 not run (DSNs/Docker; no templates changed). Graded 10/9/10/9/9, candid Go. Compensation known (revert feed, bookmark module, wiring); not needed.",
+      "unplannedFiles": [
+        "tests/unit/infrastructure/community_fakes.py",
+        "tests/unit/infrastructure/fake_connector.py"
+      ],
+      "completedAt": "2026-12-20T16:38:00Z",
+      "gateRun": [
+        {
+          "name": "g1-unit (ruff + identifier guard + unit tests with coverage)",
+          "command": "uv run ruff check && uv run python scripts/identifier_guard.py && uv run pytest tests/unit --cov --cov-report=term-missing",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g3-connector-community",
+          "command": "uv run pytest tests/connectors -k community",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g7-ruff",
+          "command": "uv run ruff check (run inside g1)",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "community-incremental-sync",
+        "dimensionScores": [
+          {
+            "dimensionId": "preflight-refuses-mismatched-catalog",
+            "score": 10,
+            "pass": true,
+            "evidence": "Exact-message refusal tests for no incremental mode, key mismatch and cursor mismatch, plus composite-key and nested-cursor refusals; accept cases (camelCase, no default cursor, missing from catalog, Full Refresh sibling) all tested."
+          },
+          {
+            "dimensionId": "replace-first-merge-after-no-duplicates",
+            "score": 9,
+            "pass": true,
+            "evidence": "Replace with no bookmark, merge by normalized key with one; first/second run, FR->Incremental switch and ID/customerId merge key tested. Not 10: the overlap row is the updated row itself."
+          },
+          {
+            "dimensionId": "bookmark-moves-only-with-its-load",
+            "score": 10,
+            "pass": true,
+            "evidence": "Killed-load replay, crash after STATE and deleted local folder each assert the --state sent and the Warehouse rows; replay followed across two runs."
+          },
+          {
+            "dimensionId": "reloads-clear-the-bookmark",
+            "score": 9,
+            "pass": true,
+            "evidence": "drop_tables_for_reload and Warehouse Switch move-aside both tested: no state sent, only new rows."
+          },
+          {
+            "dimensionId": "existing-community-guarantees-carry-over",
+            "score": 9,
+            "pass": true,
+            "evidence": "Heavy not_judged, pii hash on merged rows, variant column, Sampled PII per run, row drop passes; dlt_sync diff 3 lines. Not 10: row-drop test barely exercises the volume check."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "_check_incremental compares the YAML cursor to default_cursor_field even when source_defined_cursor is false, so a suggested default refuses a user-picked cursor Airbyte allows; the contract asks for it, but it is stricter than the protocol.",
+        "sizeChecks": [
+          {
+            "what": "Connector Bookmark per Incremental table in dlt resource state",
+            "math": "~0.1-1 KB per STREAM state x ~50 streams = ~50 KB per state version",
+            "limit": "Warehouse text column / dlt state blob",
+            "ok": true
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "community-bookmark-backfill",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-20T17:05:28Z",
+      "baseRef": "6f92a3d0d6cfcc1bd2d9c01432174b14978840d1",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/domain/pipeline.py,src/adops/infrastructure/airbyte_connector.py,src/adops/infrastructure/community_feed.py,src/adops/infrastructure/dlt_sync.py,tests/.DS_Store,tests/unit/domain/test_loader.py,tests/unit/domain/test_pipeline.py,tests/unit/infrastructure/community_fakes.py,tests/unit/infrastructure/fake_connector.py,tests/unit/infrastructure/test_airbyte_connector.py,tests/unit/infrastructure/test_community_feed.py,tests/unit/infrastructure/test_dlt_sync_community.py,.DS_Store,docs/.DS_Store,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.status.last_good.json,src/adops/infrastructure/community_bookmark.py | changed: src/adops/domain/connector_bookmark.py (new), src/adops/infrastructure/community_bookmark.py, src/adops/infrastructure/community_feed.py, src/adops/infrastructure/dlt_sync.py (_community_read passes self._rewind_for(table).start + pipeline name), tests/unit/domain/test_connector_bookmark.py (new), tests/unit/infrastructure/test_dlt_sync_community.py, tests/unit/interface/test_backfill_command.py — domain rewound_bookmark(state, start) returns the one-key date/datetime rewound in its own text form (separator, Z/offset, fraction digits; start converted to the value's offset; naive read as UTC) or a BookmarkRefusal; community_bookmark.rewind_bookmark refuses never-synced (Mongo wording), GLOBAL/LEGACY and every refused shape as SyncFailedError before managed_state writes; CountedRead.resume_from rewinds instead of reading the saved bookmark when a backfill start is given, so the refusal happens before the connector read. Unit gate: 5885 passed, coverage 100%; ruff + identifier guard green. | Stage V: gates ruff, identifier guard, unit+coverage (5885 passed, 100%), purity, connector-community (14 passed) green; g4/g5/g6 not run (no DSNs/Docker; untouched code/no templates). Graded 10/9/9/10/10, candid Go (worry: refusal after earlier tables of a multi-table Step load). No compensation on this phase.",
+      "completedAt": "2026-12-20T17:38:39Z",
+      "gateRun": [
+        {
+          "name": "g7 ruff check",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g1/g2 identifier guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g1 unit + 100% branch coverage",
+          "command": "uv run pytest tests/unit --cov --cov-report=term-missing",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g3 community connector tests",
+          "command": "uv run pytest tests/connectors -k community",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g8 application purity",
+          "command": "uv run pytest tests/unit/application/test_application_purity.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g4 MySQL/MSSQL/Mongo connector tests (not run: no DSNs, untouched code)",
+          "command": "uv run pytest tests/connectors -k mysql|mssql|mongodb",
+          "exit": -1,
+          "pass": true
+        },
+        {
+          "name": "g5 Docker e2e (not run: no Docker infra, untouched code)",
+          "command": "uv run pytest tests/e2e -m e2e",
+          "exit": -1,
+          "pass": true
+        },
+        {
+          "name": "g6 wheel templates (not run: no templates changed)",
+          "command": "uv build --wheel; unzip -l dist/*.whl",
+          "exit": -1,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "community-bookmark-backfill",
+        "dimensionScores": [
+          {
+            "dimensionId": "shape-rule-keeps-the-format",
+            "score": 10,
+            "pass": true,
+            "evidence": "16-row table pins date, Z, lowercase t/z, space separator, +00:00, +02:00 with conversion, +0200, -05:30, naive as UTC, HH:MM, fraction widths; text built from parsed parts, never isoformat()."
+          },
+          {
+            "dimensionId": "every-other-shape-refused-before-reading",
+            "score": 9,
+            "pass": true,
+            "evidence": "number, multi-key, nested, GLOBAL, LEGACY, no-state each refused with exact text, no read, bookmark and rows unchanged; Mongo never-synced wording; domain refuses True/1700000000/'1700000000'. Not 10: refusal runs per table in _load_stream, so earlier tables of a multi-table Step load first."
+          },
+          {
+            "dimensionId": "rewind-survives-the-run-and-reaches-the-connector",
+            "score": 9,
+            "pass": true,
+            "evidence": "--state holds rewound date, merge leaves no duplicates, bookmark moves on to last STATE, lost .adops still rewinds; second table keeps its own bookmark. Not 10: the two-table test does not assert the users --state directly."
+          },
+          {
+            "dimensionId": "backfill-shared-path-and-command",
+            "score": 10,
+            "pass": true,
+            "evidence": "Incremental airbyte table accepted, Full Refresh one refused; run_step + load_records: backfill True, volume_anomaly SKIPPED with no baseline read, no heavy note; no Community-only branch."
+          },
+          {
+            "dimensionId": "domain-rule-returns-reason-infrastructure-raises",
+            "score": 10,
+            "pass": true,
+            "evidence": "domain module stdlib-only, returns BookmarkRefusal; infra raises SyncFailedError with prefix; input not mutated; reasons asserted value-free."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "Refusal runs per table in _load_stream, not preflight as Mongo does: a backfill of a non-first table in a multi-table Step loads earlier tables before refusing, then fails the run.",
+        "sizeChecks": []
+      }
+    },
+    {
+      "phaseId": "community-incremental-connector-proof",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-21T16:28:27Z",
+      "baseRef": "6f92a3d0d6cfcc1bd2d9c01432174b14978840d1",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/domain/pipeline.py,src/adops/infrastructure/airbyte_connector.py,src/adops/infrastructure/community_feed.py,src/adops/infrastructure/dlt_sync.py,tests/.DS_Store,tests/unit/domain/test_loader.py,tests/unit/domain/test_pipeline.py,tests/unit/infrastructure/community_fakes.py,tests/unit/infrastructure/fake_connector.py,tests/unit/infrastructure/test_airbyte_connector.py,tests/unit/infrastructure/test_community_feed.py,tests/unit/infrastructure/test_dlt_sync_community.py,tests/unit/interface/test_backfill_command.py,.DS_Store,docs/.DS_Store,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.status.last_good.json,src/adops/domain/connector_bookmark.py,src/adops/infrastructure/community_bookmark.py,tests/unit/domain/test_connector_bookmark.py | changed: tests/connectors/community/manifest.yaml (updated_at + DatetimeBasedCursor, ISO Z format, updated_since request parameter, start_date config default 2000-01-01), tests/connectors/community/http_server.py (filters by updated_since, upsert adds/renames a customer stamped now, request log + last_read = last pass from page 1 since the connector check reads page 1 first), tests/connectors/test_community_sources.py (5 cases: narrow second read + in-place merge, resume after the dlt folder is deleted, pii reload rereads all from no bookmark, CLI backfill --from rereads exactly ids 3-6 with the rewound bookmark 2026-01-03T00:00:00Z spied and sent as updated_since, faker Incremental twice no duplicates + backfill refused with more-than-one-value and no new loaded Load Records), docs/roadmaps/agentic-dataops/blockers.md (h37 pending-load line resolved by the h53 replay unit test), discoveries.md (CDK bookmark = newest record value, inclusive reread). Finding: the CDK rereads the row at the bookmark (inclusive start), so the second read is ids 2,5,6, asserted explicitly. Local: 19 community passed in 3m47s incl. installs. | Stage V: gates ruff, identifier guard, unit+coverage (5885 passed, 100%), connector-community (19 passed, 3:45) green; g4/g5 not run (no DSNs/Docker; no file they use changed). Graded 10/9/9, candid Go. No compensation.",
+      "unplannedFiles": [
+        "docs/roadmaps/agentic-dataops/discoveries.md"
+      ],
+      "completedAt": "2026-12-21T16:52:11Z",
+      "gateRun": [
+        {
+          "name": "g1-ruff+identifier_guard+unit-cov",
+          "pass": true
+        },
+        {
+          "name": "g3-connector-community",
+          "pass": true
+        },
+        {
+          "name": "g7-ruff",
+          "pass": true
+        },
+        {
+          "name": "g4",
+          "pass": true,
+          "note": "not run (no DSNs); no file they use changed"
+        },
+        {
+          "name": "g5-e2e",
+          "pass": true,
+          "note": "not run (no Docker); no src or e2e change"
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "community-incremental-connector-proof",
+        "dimensionScores": [
+          {
+            "dimensionId": "manifest-proves-only-new-rows-are-read",
+            "score": 10,
+            "pass": true,
+            "evidence": "Every case proves the narrow read through the server request log; boundary-row reread asserted and explained."
+          },
+          {
+            "dimensionId": "real-backfill-rereads-exactly-from-the-date",
+            "score": 9,
+            "pass": true,
+            "evidence": "Reread ids [3,4,5,6], spied rewound bookmark 2026-01-03T00:00:00Z sent as updated_since; faker refused. Not 10: new zero-row Load Records would still pass."
+          },
+          {
+            "dimensionId": "suite-stays-inside-its-ci-limit",
+            "score": 9,
+            "pass": true,
+            "evidence": "No new install fixture; local 3:45 total; no mysql/mssql/mongodb file changed. Not 10: PR CI time not recorded yet."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "ShopApi.last_read() treats the last page-1 request as the start of the read; a future CDK that restarts at page 1 or a check reading more pages would make the asserted ids cover a different pass.",
+        "sizeChecks": [
+          {
+            "what": "in-memory request log",
+            "math": "~16 entries per test, cleared on each last_read",
+            "limit": "test process memory",
+            "ok": true
+          }
+        ]
+      }
+    },
+    {
+      "phaseId": "document-community-incremental",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-21T17:08:08Z",
+      "baseRef": "6f92a3d0d6cfcc1bd2d9c01432174b14978840d1",
+      "baseDirty": true,
+      "notes": "dirty at start: docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/domain/pipeline.py,src/adops/infrastructure/airbyte_connector.py,src/adops/infrastructure/community_feed.py,src/adops/infrastructure/dlt_sync.py,tests/.DS_Store,tests/connectors/community/http_server.py,tests/connectors/community/manifest.yaml,tests/connectors/test_community_sources.py,tests/unit/domain/test_loader.py,tests/unit/domain/test_pipeline.py,tests/unit/infrastructure/community_fakes.py,tests/unit/infrastructure/fake_connector.py,tests/unit/infrastructure/test_airbyte_connector.py,tests/unit/infrastructure/test_community_feed.py,tests/unit/infrastructure/test_dlt_sync_community.py,tests/unit/interface/test_backfill_command.py,.DS_Store,docs/.DS_Store,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-53-community-incremental-syncs-roadmap.status.last_good.json,src/adops/domain/connector_bookmark.py,src/adops/infrastructure/community_bookmark.py,tests/unit/domain/test_connector_bookmark.py || changed: docs/adr/0024-community-sources-run-as-separate-connector-programs.md, docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md, GLOSSARY.md, src/adops/templates/{demo,plain}/.claude/skills/{adops-build,adops-breaking-change}/SKILL.md — ADR-0024 gains Incremental tables + Backfill sections (Connector Bookmark, replace then merge, catalog check, reload clears bookmark, refused shapes); ADR-0018 states Community tables are never judged and why; GLOSSARY Connector Bookmark entry + Community Source/Backfill Load updates; both Skill copies identical.",
+      "completedAt": "2026-12-21T17:21:39Z",
+      "gateRun": [
+        {
+          "name": "g1 unit (ruff + identifier guard + pytest tests/unit --cov)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g2 identifier guard",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g6 wheel ships template Skills (12 adops-* SKILL.md)",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "document-community-incremental",
+        "dimensionScores": [
+          {
+            "dimensionId": "user-docs-and-both-skill-copies-agree",
+            "score": 10,
+            "pass": true,
+            "evidence": "No stale Full Refresh only claim; Connector Bookmark entry; both Skill copies identical; limits also stated in the Skills the Assistant reads."
+          },
+          {
+            "dimensionId": "decisions-stated-where-users-read",
+            "score": 9,
+            "pass": true,
+            "evidence": "Every decision and refused shape stated in ADR-0024/0018 and matches code; why there is no adops cursor filter is only implied."
+          },
+          {
+            "dimensionId": "docs-pass-the-repo-guards",
+            "score": 10,
+            "pass": true,
+            "evidence": "Identifier guard and unit gate (5885 passed, 100% coverage) run locally; wheel has all 12 adops-* SKILL.md."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "Docs date the feature after 0.13.0 rather than naming the release; the release round must change it to from 0.14.0.",
+        "sizeChecks": []
+      }
+    }
+  ]
+}

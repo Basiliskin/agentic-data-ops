@@ -118,7 +118,7 @@ def _parse_stale_after(text: str) -> timedelta | None:
 
 MONGODB_SOURCE_TYPE = "mongodb"
 COMMUNITY_SOURCE_TYPE = "airbyte"
-FULL_REFRESH_ONLY = "Community Sources sync Full Refresh only"
+COMMUNITY_CURSOR_NEEDS_INCREMENTAL = "only an incremental table has a cursor; use mode incremental"
 MONGODB_PRIMARY_KEY = "_id"
 DOCUMENT_SETTINGS = ("columns", "rename", "max_depth", "child_keys")
 PIN_TYPE_UNKNOWN = "must be one of: " + ", ".join(sorted(DOCUMENT_TYPES))
@@ -340,10 +340,8 @@ class SyncStep(BaseModel):
 
 def _community_table_problems(table: SyncTable, not_mongodb: str) -> Problems:
     problems: Problems = []
-    if table.mode is SyncMode.INCREMENTAL:
-        problems.append((("mode",), f"{FULL_REFRESH_ONLY}; use mode full_refresh"))
-    if table.cursor is not None:
-        problems.append((("cursor",), f"{FULL_REFRESH_ONLY}, so a table has no cursor"))
+    if table.mode is SyncMode.FULL_REFRESH and table.cursor is not None:
+        problems.append((("cursor",), COMMUNITY_CURSOR_NEEDS_INCREMENTAL))
     problems.extend(
         (("pii", key), not_mongodb) for key in table.pii or {} if PIN_TABLE_SEPARATOR in key
     )
@@ -354,7 +352,7 @@ def _community_table_problems(table: SyncTable, not_mongodb: str) -> Problems:
     problems.extend(((setting,), not_mongodb) for setting in table.document_settings_set())
     skipped = table.skip_checks.checks if table.skip_checks else []
     problems.extend(
-        (("skip_checks", "checks", position), FULL_REFRESH_ONLY)
+        (("skip_checks", "checks", position), not_mongodb)
         for position, check in enumerate(skipped)
         if check == CheckName.CURSOR_FIELD_PRESENT
     )

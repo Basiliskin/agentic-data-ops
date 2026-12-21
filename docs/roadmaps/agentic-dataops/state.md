@@ -112,3 +112,5 @@
 - 2026-12-18 | horizon 51 | completed — adops 0.13.0 published: tag v0.13.0 on 7c2e0c1, ci 50339064232 + pages 50339064211 green, release 50342566986; 2 phases, 0 amendments, 0 overrides
 - 2026-12-19 | horizon 52 | planned — 3 phases, lite path, gate passed (0 blockers, 0 majors)
 - 2026-12-19 | horizon 52 | completed | 3 phases, 0 amendments, 0 overrides; Community key retype reloads drop-first; connector-proved; uncommitted, PR not opened
+- 2026-12-19 | horizon 53 | planned — 6 phases (validate, connector state, Incremental Sync, backfill rewind, real-connector proof, docs), full path, gate passed after heal (0 blockers, 2 majors healed)
+- 2026-12-21 | horizon 53 | completed — 6/6 phases (Community Incremental + backfill via Connector Bookmark), 1 amendment; uncommitted, ends in a PR

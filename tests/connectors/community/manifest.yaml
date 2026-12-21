@@ -39,6 +39,18 @@ streams:
           type: CursorPagination
           cursor_value: "{{ response.next_page }}"
           stop_condition: "{{ response.next_page is none }}"
+    incremental_sync:
+      type: DatetimeBasedCursor
+      cursor_field: updated_at
+      datetime_format: "%Y-%m-%dT%H:%M:%SZ"
+      start_datetime:
+        type: MinMaxDatetime
+        datetime: "{{ config.get('start_date', '2000-01-01T00:00:00Z') }}"
+        datetime_format: "%Y-%m-%dT%H:%M:%SZ"
+      start_time_option:
+        type: RequestOption
+        inject_into: request_parameter
+        field_name: updated_since
     schema_loader:
       type: InlineSchemaLoader
       schema:
@@ -62,6 +74,9 @@ streams:
             type:
               - "null"
               - string
+          updated_at:
+            type: string
+            format: date-time
 
 spec:
   type: Spec

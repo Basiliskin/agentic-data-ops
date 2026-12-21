@@ -545,12 +545,14 @@ class DltSync:
     def _community_facts(
         self, step: SyncStep, source: ResolvedCommunitySource
     ) -> Mapping[str, SourceFacts]:
-        return self._feed().preflight(step, source)
+        return self._feed().preflight(step, source, self._pipeline)
 
     def _community_read(
         self, step: SyncStep, table: SyncTable, source: ResolvedCommunitySource
     ) -> CountedRead:
-        return self._feed().read(step, table, source)
+        rewind = self._rewind_for(table)
+        start = None if rewind is None else rewind.start
+        return self._feed().read(step, table, source, self._pipeline, start)
 
     def _feed(self) -> CommunityFeed:
         if self._community is None:
@@ -675,6 +677,7 @@ def _load_stream(
     sample: PiiSampleCounter,
 ) -> tuple[int, LoadFacts, tuple[str, ...]]:
     aborted = _finish_pending_load(pipeline, pii.marker)
+    read.resume_from(pipeline)
     loaded = _loaded_types(pipeline).get(NAMING.normalize_table_identifier(table.name), {})
     before = _measure_warehouse(pipeline, table)
     _save_marker(pipeline, pii.marker)
