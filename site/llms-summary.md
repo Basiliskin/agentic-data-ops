@@ -18,8 +18,11 @@
   or a sample of their first 1,000 values look like personal data (counts only, never values).
 - Community Sources (from 0.12.0): `type: airbyte` reads an API through an Airbyte registry
   connector that runs without Docker, or a YAML manifest in the Project, at an exact pinned
-  version, Full Refresh only; `heavy:` and Incremental are refused on its tables, and `pii:` works
-  on them from 0.13.0. The first run of each pin installs it from PyPI into its own virtual
+  version, Full Refresh or (from 0.14.0) Incremental; `heavy:` is refused on its tables, and `pii:`
+  works on them from 0.13.0. An Incremental table names `cursor:`; the connector keeps its own
+  Connector Bookmark, the first run replaces the table and later runs merge by primary key, and
+  `adops backfill` rewinds only a bookmark holding one date or datetime value. An accepted retype
+  of its primary key drops the table and reloads the whole stream (from 0.14.0). The first run of each pin installs it from PyPI into its own virtual
   environment under `.adops/connectors/`; `adops validate` and test-connection never install
   anything.
 - Heavy Reads: a table read over `heavy_limit` (default 1 million rows or 1 GB) needs a `heavy:`
@@ -44,7 +47,10 @@
   2026-12-14 for 0.12, score kept: connectors, as Community Sources read APIs through pinned
   Airbyte connectors but Full Refresh only and only connectors that run without Docker;
   re-checked 2026-12-18 for 0.13, scores kept: data privacy, as pii: now also covers Community
-  Source tables, and connectors, as Community Sources are still Full Refresh only) against
+  Source tables, and connectors, as Community Sources are still Full Refresh only; re-checked
+  2026-12-21 for 0.14, score kept: connectors, as Community tables can now be Incremental but
+  only connectors that run without Docker are supported and the warehouse is still Postgres or
+  DuckDB only) against
   mature SaaS taken together, then
   a feature table against Fivetran, dbt Cloud, Dagster+, Hightouch, Monte Carlo and DIY Airbyte +
   Airflow.
@@ -54,8 +60,9 @@
   small startup 5/3, large enterprise 2/5.
 - Where adops is behind: self-hosted only with community support and no SLA; 4 database
   Sources (Postgres, MySQL/MariaDB, SQL Server, MongoDB) and a Postgres or DuckDB warehouse only;
-  APIs only through Community Sources: Full Refresh only, an exact pinned version, and only Airbyte
-  connectors that run without Docker (pii: works on their tables from 0.13.0; no Heavy Approvals, Incremental or cursor); volume checks cover synced tables in stage and prod only, with no
+  APIs only through Community Sources: an exact pinned version and only Airbyte connectors that
+  run without Docker (Incremental from 0.14.0, with backfill only for a one-value date or datetime
+  bookmark; pii: works on their tables from 0.13.0; no Heavy Approvals); volume checks cover synced tables in stage and prod only, with no
   lineage-wide incident view; no web app of its own (CLI, Dagster UI, Claude Code); no SSO or user roles.
 - Prices as of 2026-12-04, from each vendor's public pricing page: Fivetran Free $0 up to 500,000
   MAR, paid plans quote only; dbt Cloud Developer free, Starter $100 per user per month; Dagster+

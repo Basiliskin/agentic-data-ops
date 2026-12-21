@@ -42,6 +42,18 @@ rebuild.
   run. A `hash` on a column loaded as a number halts the run until `adops accept-schema` writes a
   record, then the table reloads with that column as text. The details are in the README's
   [Upgrading from 0.12.0](https://github.com/Basiliskin/agentic-data-ops#upgrading-from-0120-pii-on-community-tables).
+- For 0.13.0 to 0.14.0 there is nothing to fix first, and a Project that adds no `mode: incremental`
+  on a Community table and accepts no Community primary-key retype gets no reload from the upgrade.
+  Add the `mode: incremental` and `cursor:` lines, or a key-retype record, only after this rebuild,
+  in a pull request: a 0.13.0 Server refuses them. The first Incremental run of a table loaded by
+  Full Refresh reads the whole stream and replaces it, then later runs merge new rows by primary key.
+  A key retype is applied by `adops accept-schema` in dev and with `--branch`, and by the
+  accepted-change record in stage, prod and a Branch Environment: the first run after it drops that
+  table and its dlt state, bookmark included, and reads the whole stream again, with no `heavy:`
+  approval. Any reload (a `pii:` change, a key retype, a Warehouse switch) clears the bookmark the
+  same way. If that reload fails, the table stays missing until the next good run. A key retype
+  accepted with 0.13.0 or earlier is never reloaded. The details are in the README's
+  [Upgrading from 0.13.0](https://github.com/Basiliskin/agentic-data-ops#upgrading-from-0130-incremental-community-tables).
 
 ## Rebuild the Server at the merged commit
 

@@ -19,7 +19,7 @@ One `uv tool install adops` gives you the whole data pipeline: extract and load,
 schedule, deploy and reverse sync, already wired together. You don't have to connect a loader (such
 as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yourself.
 
-> **Status: 0.13.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
+> **Status: 0.14.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
 > through GitHub (pull request → stage → release → prod) is proven on real self-hosted runners.
 > `adops init` starts your own Project with a working Starter Pipeline, and `adops upgrade` keeps
 > it current. Docs and a comparison with SaaS tools: https://basiliskin.github.io/agentic-data-ops/
@@ -346,20 +346,45 @@ runs it. In `config`, a key ending in `_env` names a variable in `.env`:
           api_token_env: SHOP_API_TOKEN   # in .env: SHOP_API_TOKEN=...
 ```
 
-Each stream is a table under the Step's `tables:`, synced by Full Refresh:
+Each stream is a table under the Step's `tables:`, synced by Full Refresh or, from 0.14.0,
+Incremental:
 
 ```yaml
         tables:
           - name: users
             mode: full_refresh
             primary_key: id
+          - name: purchases
+            mode: incremental
+            primary_key: id
+            cursor: updated_at
 ```
 
 The first run that uses a pinned version installs it from PyPI into `.adops/connectors/`, so that
 run needs internet access; later runs reuse it. `adops validate` and test-connection never install
 anything. Nested objects arrive as one JSON column. The usual Checks and Breaking Change rules apply.
 
-On a Community Source table, `adops validate` refuses `mode: incremental`, `cursor`,
+An Incremental Community table (from 0.14.0) needs `primary_key` and `cursor:`, the column as dlt
+writes it (`updatedAt` is `updated_at`). The connector decides which rows are new: adops keeps its
+own last position for the stream, the Connector Bookmark, and hands it back on the next read. The
+first run replaces the table; later runs merge by the primary key, so a row read twice is kept once.
+Before reading, the run checks the connector's catalog and fails the Step if the stream cannot be
+read Incrementally or its key or cursor differs. `adops backfill <pipeline> <table> --from <date>`
+rewinds the bookmark only when it holds one date or datetime value; a number, several values, a
+nested value, a bookmark shared by all streams (GLOBAL), an old-style one (LEGACY) or a table never
+synced Incrementally is refused before anything is read. These runs, backfills and reloads are never
+judged as Heavy Reads.
+
+An accepted retype of a Community table's primary key (from 0.14.0), such as
+`id retyped (bigint -> text)`, reloads the table instead of adding a Variant Column beside the key:
+the table and its dlt state (its bookmark too) are dropped, and the next run reads the whole stream
+again, with no `heavy:` approval. In dev and with `--branch`, `adops accept-schema` drops the table
+when it accepts; stage, prod and a Branch Environment drop it by themselves when they apply the
+accepted-change record. If that run fails, the table stays missing until the next good run. Two
+cases get no reload: a key retype accepted with adops 0.13.0 or earlier, and a Branch Environment
+whose only change is the new record, which reloads at its next run that has a changed Step.
+
+On a Community Source table, `adops validate` refuses a `cursor` on a `full_refresh` table,
 `heavy:`, the MongoDB settings (`columns`, `rename`, `max_depth`, `child_keys`) and skipping
 `cursor_field_present`. A missing version, or one like `7.2` or `>=7`, is refused too. The details
 are in
@@ -401,7 +426,7 @@ touched are not scrubbed. The details are in
 
 Every such reload, a redaction change below included, reads the whole table. When the table is a
 Heavy Read, the reload needs [an approval](#approve-a-heavy-read) like any other. A Community
-Source table (from 0.13.0) reloads with no approval, since each of its runs already reads the whole stream; a
+Source table (from 0.13.0) reloads with no approval, since it has no Source statistics to judge; a
 column it reloads after a `hash` comes back as text, with no second column beside it.
 
 A free-text column (a support note, a comment) can keep its text and lose only the personal data
@@ -481,6 +506,35 @@ before each such read, on every run until the table is approved. The exact rules
 
 ## Upgrade a Project to a new adops release
 
+### Upgrading from 0.13.0: Incremental Community tables
+
+0.14.0 lets a [Community Source](#read-an-api-with-a-community-source) table say
+`mode: incremental` with a `cursor:`, adds `adops backfill` for such tables, and reloads a Community
+table when a retype of its primary key is accepted. A Project that adds no Incremental line and
+accepts no key retype gets no reload from the upgrade, and nothing needs fixing before it.
+
+Do it in this order:
+
+1. Upgrade the Server first: rebuild it for 0.14.0 as in
+   [Upgrade a Server](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/playbooks/upgrade-a-server.md).
+   A 0.13.0 Server refuses `mode: incremental` and `cursor:` on a Community table.
+2. Then add the `mode: incremental` and `cursor:` lines, or an accepted key retype, in a pull
+   request.
+
+The first Incremental run of a table loaded by Full Refresh has no bookmark yet, so it reads the
+whole stream and replaces the table; later runs read only new rows and merge them by the primary
+key. Every reload clears the bookmark with the table, so the next run reads the whole stream again,
+with no `heavy:` approval: a `pii:` or redaction change, an accepted key retype, or a Warehouse
+switch. A key retype is applied by `adops accept-schema` in dev and with `--branch`, and by the
+accepted-change record in stage, prod and a Branch Environment, unattended. If a reload fails, the
+table stays missing until the next good run, so make such a change at a quiet hour. Two cases get no
+reload: a key retype accepted with adops 0.13.0 or earlier, and a Branch Environment whose only
+change is the new record, until its next run that has a changed Step.
+
+The limits: a backfill rewinds only a bookmark that holds one date or datetime value, and refuses a
+number, several values, a nested value, a GLOBAL or LEGACY bookmark or a table never synced
+Incrementally before reading anything. Community tables still take no `heavy:`.
+
 ### Upgrading from 0.12.0: pii: on Community tables
 
 0.13.0 lets a [Community Source](#read-an-api-with-a-community-source) table take
@@ -506,8 +560,8 @@ accept-schema`; the next run then reloads the column as text, with no second col
 The limits: `pii:` names top-level columns as dlt writes them (`firstName` is written
 `first_name`); a field inside a nested JSON column cannot be named, and `redact:` does not search
 one. A hash is taken of the value's text, so a Community number `10.0` hashes differently from a
-SQL decimal `10.00`: those hashed columns do not join. Community tables still take no
-`mode: incremental`, `cursor` or `heavy:`.
+SQL decimal `10.00`: those hashed columns do not join. In 0.13.0, Community tables still took no
+`mode: incremental` or `cursor`; `heavy:` is still refused.
 
 ### Upgrading from 0.11.0: Community Sources need PyPI once per pin
 
