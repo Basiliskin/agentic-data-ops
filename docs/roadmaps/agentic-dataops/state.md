@@ -114,3 +114,5 @@
 - 2026-12-19 | horizon 52 | completed | 3 phases, 0 amendments, 0 overrides; Community key retype reloads drop-first; connector-proved; uncommitted, PR not opened
 - 2026-12-19 | horizon 53 | planned — 6 phases (validate, connector state, Incremental Sync, backfill rewind, real-connector proof, docs), full path, gate passed after heal (0 blockers, 2 majors healed)
 - 2026-12-21 | horizon 53 | completed — 6/6 phases (Community Incremental + backfill via Connector Bookmark), 1 amendment; uncommitted, ends in a PR
+- 2026-12-21 | horizon 54 | planned — 2 phases (ship 0.14.0 = h52+h53+PR #14, ask before push and tag), template of horizon 51
+- 2026-12-22 | horizon 54 | completed — 2 phases; 0.14.0 on PyPI, tag v0.14.0 on 261cee8, ci 50874275509 + pages 50874275217 + release 50973631402 green first run

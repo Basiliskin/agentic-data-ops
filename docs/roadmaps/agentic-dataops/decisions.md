@@ -379,3 +379,4 @@
 - 2026-12-19 | horizon 53 | Community backfill rewrites the bookmark only when it is one date/datetime value (format kept); number, multi-key, nested, GLOBAL, LEGACY or never-synced is refused before any read — user choice
 - 2026-12-19 | horizon 53 | Community Incremental tables name cursor: in YAML (dlt-normalized column); run preflight checks it and the key against the connector catalog and stops on mismatch, never falls back — user choice
 - 2026-12-19 | horizon 53 | First Community Incremental run with no bookmark loads with replace; later runs merge by primary key (Mongo precedent, not SQL's always-merge)
+- 2026-12-22 | horizon 54 | 0.14.0 released from 261cee8 after two separate user yeses (push, then tag after CI green); site history lines saying Community Full Refresh only kept as dated recheck history

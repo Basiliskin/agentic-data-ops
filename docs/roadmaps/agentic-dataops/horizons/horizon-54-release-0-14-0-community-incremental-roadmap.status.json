@@ -1,0 +1,134 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-54-release-0-14-0-community-incremental-roadmap.json",
+  "roadmapTask": "Ship adops 0.14.0 (horizons 52, 53 and PR #14: Community primary-key retype reload, Community Incremental Syncs with the Connector Bookmark and single date/datetime backfill) with 'from 0.14.0' wording, upgrade notes, CI-gated tag and PyPI publish; ask before the push and before the tag.",
+  "createdAt": "2026-12-21T18:01:37Z",
+  "updatedAt": "2026-12-22T04:52:58Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "bump-version-and-0-14-community-incremental-wording",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-21T18:01:37Z",
+      "baseRef": "8ff5a97d45c61f9c17624cb9fe5040c674ae745e",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/state.md, tests/.DS_Store, .DS_Store, docs/.DS_Store, horizon-54 roadmap .json/.md. Commit 261cee8 on main (local, not pushed): 8 planned files — __version__ 0.14.0; README status 0.14.x, Community tables example + Incremental and key-retype paragraphs (from 0.14.0), refusal line now cursor-on-full_refresh, :429 reload reason fixed (no Source statistics), 0.12 section line made historical, new Upgrading from 0.13.0 section; site Connectors rows + 2026-12-21 0.14 re-check (score kept 2); llms-summary mirrored; GLOSSARY/ADR-0024/ADR-0018 from 0.14.0; playbook 0.13->0.14 bullet. Local gates: ruff, unit 5885 passed 100%, identifier guard, build_site 0 broken links softwareVersion 0.14.0, metadata 0.14.0.",
+      "unplannedFiles": [],
+      "gateRun": "uv run ruff check; ADOPS_TEST_POSTGRES_DSN=… uv run pytest tests/unit --cov; uv run python scripts/identifier_guard.py; uv run python scripts/build_site.py; installed metadata 0.14.0 — all green",
+      "completedAt": "2026-12-21T18:27:45Z",
+      "gradeResult": {
+        "phaseId": "bump-version-and-0-14-community-incremental-wording",
+        "dimensionScores": [
+          {
+            "dimensionId": "version-agrees-everywhere",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "only-the-version-line-changes-in-src",
+            "score": 10,
+            "pass": true
+          },
+          {
+            "dimensionId": "claims-match-what-ships",
+            "score": 8,
+            "pass": true
+          },
+          {
+            "dimensionId": "upgrade-notes-give-the-order",
+            "score": 9,
+            "pass": true
+          },
+          {
+            "dimensionId": "site-files-stay-in-step",
+            "score": 9,
+            "pass": true
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "Playbook bullet and site Connectors cell omit the one-date/datetime backfill limit; playbook names only one of the two no-reload cases (omits Branch-only-record).",
+        "sizeChecks": []
+      }
+    },
+    {
+      "phaseId": "publish-adops-0-14-0",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-21T18:29:51Z",
+      "baseRef": "261cee80309036d9db6f705082088af5ae71e028",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/state.md, tests/.DS_Store, untracked .DS_Store files and the h54 roadmap files. User yes #1 (push) 2026-12-21 via AskUserQuestion; local gates on 261cee8: ruff check clean, unit 5885 passed 100% coverage; pushed 8ff5a97..261cee8 fast-forward at 18:53:59Z. CI 50874275509 all 8 jobs green on 261cee8 first run (e2e Postgres 16m16s, e2e DuckDB 15m18s of 30; connector-community 3m34s of 15), completed ~19:10:26Z; pages 50874275217 green. 0.13.0 refuses the faker Incremental Project (Full Refresh only). User yes #2 (tag) given after CI green; tag v0.14.0 on 261cee8 pushed 2026-12-22T04:37:26Z (separate command from the branch push); release.yml 50973631402 success (Tag matches package version, Build, Publish). Clean venv Python 3.13.2 in scratchpad: uv pip install --no-cache adops==0.14.0, adops --version 0.14.0, validate on faker Project (source-faker 7.2.4, purchases mode incremental, primary_key id, cursor updated_at) exit 0, no .adops/connectors; 0.13.0 exit 1 with Full Refresh only refusal. Live site softwareVersion 0.14.0 + Incremental Connectors wording; llms.txt current lines say Incremental from 0.14.0 (the two Full Refresh only lines are the dated 0.12/0.13 score-recheck history). No repo files changed by this phase beyond the ledger; closure record pending.",
+      "completedAt": "2026-12-22T04:52:58Z",
+      "gateRun": [
+        {
+          "name": "ruff check",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "unit (g1)",
+          "command": "uv run pytest tests/unit --cov",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ci.yml on 261cee8",
+          "command": "gh run view 50874275509",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "pages.yml on 261cee8",
+          "command": "run 50874275217",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "release.yml v0.14.0",
+          "command": "gh run view 50973631402",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "publish-adops-0-14-0",
+        "dimensionScores": [
+          {
+            "dimensionId": "tag-only-on-green-release-commit",
+            "score": 10,
+            "pass": true,
+            "evidence": "tag = origin/main = 261cee8; ci 50874275509 all 8 jobs attempt 1; pages + release 50973631402 green; .github unchanged since v0.13.0. Beyond a 9: no rerun at all."
+          },
+          {
+            "dimensionId": "user-approves-push-and-tag",
+            "score": 10,
+            "pass": true,
+            "evidence": "Two separate answers; fast-forward 8ff5a97..261cee8; release started ~9.5 h after CI done. Beyond a 9: tag question quotes the green CI result."
+          },
+          {
+            "dimensionId": "clean-install-validates-community-incremental",
+            "score": 10,
+            "pass": true,
+            "evidence": "Re-run by grader: Python 3.13.2 index install 0.14.0, validate exit 0, no .adops/connectors; 0.13.0 exit 1 with the Community Full Refresh only refusal. Beyond a 9: refusal names exactly the rule."
+          },
+          {
+            "dimensionId": "live-site-matches-release",
+            "score": 8,
+            "pass": true,
+            "evidence": "softwareVersion 0.14.0 and Incremental wording live; llms.txt lines 48/50 and home still contain 'Full Refresh only' inside dated 0.12/0.13 recheck history, so the literal grep criterion hits."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "llms.txt line 50 and the home comparison keep 'Community Sources are still Full Refresh only' in the dated 0.13 recheck history; an LLM reading piecemeal may quote it. Reword as 'were Full Refresh only at 0.13'.",
+        "sizeChecks": []
+      }
+    }
+  ]
+}
