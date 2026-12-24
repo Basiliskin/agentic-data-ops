@@ -80,6 +80,10 @@ UNINDEXED_ORDERS = (
     "orders: cursor updated_at has no index on the Source; every Incremental run "
     "scans the whole table to find changed rows"
 )
+SWITCHED = HeavyFacts(warehouse_switched=True)
+SWITCHED_CURSOR = HeavyFacts(saved_cursor=True, warehouse_switched=True)
+SWITCHED_BIG = replace(BIG, warehouse_switched=True)
+SWITCH_CAUSE = " (reloaded whole because the Warehouse changed)"
 APPROVED_ITEMS = PIPELINE.replace(
     "      - name: order_items\n        mode: full_refresh\n",
     "      - name: order_items\n        mode: full_refresh\n"
@@ -175,6 +179,27 @@ def planned(
             None,
             ReadKind.RELOAD_REDACTION_CHANGE,
         ),
+        ("customers", SWITCHED_BIG, None, None, ReadKind.RELOAD_WAREHOUSE_SWITCH),
+        ("orders", SWITCHED, None, None, ReadKind.RELOAD_WAREHOUSE_SWITCH),
+        ("orders", SWITCHED_CURSOR, None, None, ReadKind.INCREMENTAL_CURSOR),
+        ("orders", SWITCHED, None, "orders", ReadKind.BACKFILL),
+        ("customers", SWITCHED_BIG, None, "customers", ReadKind.BACKFILL),
+        ("orders", SWITCHED, None, "order_items", ReadKind.RELOAD_WAREHOUSE_SWITCH),
+        (
+            "customers",
+            SWITCHED_BIG,
+            ReadKind.RELOAD_PII_CLEANUP,
+            None,
+            ReadKind.RELOAD_PII_CLEANUP,
+        ),
+        (
+            "orders",
+            SWITCHED,
+            ReadKind.RELOAD_REDACTION_CHANGE,
+            None,
+            ReadKind.RELOAD_REDACTION_CHANGE,
+        ),
+        ("orders", SWITCHED, ReadKind.RELOAD_KEY_RETYPE, "orders", ReadKind.RELOAD_KEY_RETYPE),
     ],
     ids=[
         "full-refresh",
@@ -184,6 +209,15 @@ def planned(
         "other-table-backfilled",
         "reload-wins-over-backfill",
         "reload-of-full-refresh",
+        "switched-full-refresh",
+        "switched-incremental-no-saved-cursor",
+        "switched-incremental-saved-cursor",
+        "switched-backfill",
+        "switched-full-refresh-backfill",
+        "switched-other-table-backfilled",
+        "pii-cleanup-wins-over-switch",
+        "redaction-wins-over-switch",
+        "key-retype-wins-over-switch-and-backfill",
     ],
 )
 def test_each_path_gets_its_read_kind(name, facts, cause, backfill, kind):
@@ -264,6 +298,40 @@ def test_a_reloaded_table_is_judged_again_with_its_cause():
     heavy.rejudge_reloads({"customers": ReadKind.RELOAD_PII_TIGHTENING, "other": ReadKind.BACKFILL})
 
     assert heavy.notes == (BIG_CUSTOMERS + " (reloaded whole because a pii setting got stricter)",)
+
+
+def test_a_switched_table_names_the_warehouse_change_until_an_explicit_cause_replaces_it():
+    heavy = judged(0, {"customers": SWITCHED_BIG})
+    assert heavy.notes == (BIG_CUSTOMERS + SWITCH_CAUSE,)
+    assert [read.verdict.kind for read in heavy.unapproved] == [ReadKind.RELOAD_WAREHOUSE_SWITCH]
+
+    heavy.rejudge_reloads({"customers": ReadKind.RELOAD_KEY_RETYPE})
+
+    assert [read.verdict.kind for read in heavy.unapproved] == [ReadKind.RELOAD_KEY_RETYPE]
+    assert heavy.notes == (
+        BIG_CUSTOMERS + " (reloaded whole because its primary key was retyped)",
+    )
+
+
+def test_a_switched_incremental_table_keeps_its_cursor_index_note():
+    unindexed = HeavyFacts(rows=3, bytes=3, cursor_indexed=False, warehouse_switched=True)
+    switch = ReadKind.RELOAD_WAREHOUSE_SWITCH
+
+    assert heavy_notes(table("orders"), unindexed, switch, STAGE_KIND) == (UNINDEXED_ORDERS,)
+    assert heavy_notes(table("order_items"), unindexed, switch, STAGE_KIND) == ()
+    assert judged(1, {"orders": unindexed, "order_items": unindexed}).notes == (UNINDEXED_ORDERS,)
+    indexed = replace(unindexed, cursor_indexed=True)
+    assert heavy_notes(table("orders"), indexed, switch, STAGE_KIND) == ()
+
+
+def test_a_switched_community_table_stays_not_judged():
+    community = HeavyFacts(not_judged=True, warehouse_switched=True)
+    heavy = judged(0, {"customers": community})
+
+    kind = read_kind_for(table("customers"), community)
+    assert judge_heavy_read(community, kind, None).outcome is HeavyOutcome.NOT_JUDGED
+    assert heavy.notes == () and heavy.unapproved == () and heavy.refused == ()
+    assert not heavy.needs_slot and heavy.staged_tables == frozenset()
 
 
 def test_a_table_the_adapter_did_not_report_counts_as_unmeasured():
@@ -718,6 +786,19 @@ def test_heavy_incremental_first_runs_are_read_in_batches_but_not_staged():
     assert heavy.batched_tables == {"orders", "order_items"}
     assert heavy.staged_tables == {"order_items"}
     assert judged(1, {"orders": SMALL, "order_items": SMALL}).batched_tables == (frozenset())
+
+
+def test_a_switch_keeps_the_staging_copy_and_batches_an_unswitched_step_gets():
+    switched = {"orders": SWITCHED_BIG, "order_items": SWITCHED_BIG}
+    heavy = judged(1, switched)
+
+    assert heavy.staged_tables == {"order_items"}
+    assert heavy.batched_tables == {"orders", "order_items"}
+    assert heavy.batched_tables == judged(1, BOTH_ORDERS_TABLES_BIG).batched_tables
+    assert [read.verdict.kind for read in heavy.unapproved] == [
+        ReadKind.RELOAD_WAREHOUSE_SWITCH,
+        ReadKind.RELOAD_WAREHOUSE_SWITCH,
+    ]
 
 
 def test_a_cursor_run_is_never_read_in_batches():

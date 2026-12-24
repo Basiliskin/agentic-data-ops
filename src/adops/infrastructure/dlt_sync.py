@@ -2,7 +2,7 @@ import logging
 import shutil
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time
 from functools import partial
 from pathlib import Path
@@ -52,6 +52,7 @@ from adops.domain.schema_snapshot import DLT_COLUMN_PREFIX, normalize_column_typ
 from adops.infrastructure import staging_load
 from adops.infrastructure.airbyte_connector import ConnectorInstallFailed
 from adops.infrastructure.community_feed import CommunityFeed, CountedRead
+from adops.infrastructure.dlt_state_folder import switched_away
 from adops.infrastructure.mongo_cursor import cursor_bound, cursor_path, rewind_start, saved_cursor
 from adops.infrastructure.mongo_feed import FedTable, MongoFeed, pii_key
 from adops.infrastructure.mongo_source import CursorBound
@@ -243,8 +244,10 @@ class DltSync:
         documents: MongoFeed | None = None,
         community: CommunityFeed | None = None,
         pii: PiiPlan | None = None,
+        warehouse_identity: str | None = None,
     ) -> None:
         self._project_dir = project_dir
+        self._warehouse_identity = warehouse_identity
         self._community = community
         self._pii = PiiPlan() if pii is None else pii
         self._documents = MongoFeed() if documents is None else documents
@@ -267,6 +270,16 @@ class DltSync:
     ) -> HeavyFacts:
         if isinstance(source, ResolvedCommunitySource):
             return HeavyFacts(not_judged=True)
+        switched = self._switched(step)
+        return replace(self._measure(step, table, source, warehouse), warehouse_switched=switched)
+
+    def _measure(
+        self,
+        step: SyncStep,
+        table: SyncTable,
+        source: ResolvedConnection | ResolvedMongo,
+        warehouse: ResolvedWarehouse,
+    ) -> HeavyFacts:
         saved = self._saved_cursor(step, table, warehouse)
         rewind = self._rewind_for(table)
         start = None if rewind is None else rewind.start
@@ -277,6 +290,15 @@ class DltSync:
             return measure_table(engine, table, saved, start)
         finally:
             engine.dispose()
+
+    def _switched(self, step: SyncStep) -> bool:
+        identity = self._warehouse_identity
+        if identity is None:
+            return False
+        return switched_away(self._pipelines_dir, self._step_pipeline_name(step), identity)
+
+    def _step_pipeline_name(self, step: SyncStep) -> str:
+        return f"adops_{self._pipeline}_{step.name}"
 
     def _saved_cursor(self, step: SyncStep, table: SyncTable, warehouse: ResolvedWarehouse) -> Any:
         """Read from the Warehouse copy of the state through a scratch pipeline folder.
@@ -591,7 +613,7 @@ class DltSync:
         self, step: SyncStep, warehouse: ResolvedWarehouse, pipelines_dir: Path | None = None
     ) -> dlt.Pipeline:
         pipeline = dlt.pipeline(
-            pipeline_name=f"adops_{self._pipeline}_{step.name}",
+            pipeline_name=self._step_pipeline_name(step),
             pipelines_dir=str(pipelines_dir or self._pipelines_dir),
             destination=warehouse_destination(
                 self._warehouse_kind,

@@ -67,6 +67,9 @@ def read_kind_for(
         return reloaded_cause
     if table.name == backfill_table:
         return ReadKind.BACKFILL
+    whole = table.mode is SyncMode.FULL_REFRESH or not facts.saved_cursor
+    if facts.warehouse_switched and whole:
+        return ReadKind.RELOAD_WAREHOUSE_SWITCH
     if table.mode is SyncMode.FULL_REFRESH:
         return ReadKind.FULL_REFRESH
     if facts.saved_cursor:
@@ -116,9 +119,15 @@ def _verdict_notes(
     note = heavy_note(table.name, verdict)
     if note is not None and heavy_action(verdict, environment_kind) is HeavyAction.WARN:
         notes.append(note)
-    if cursor_index_warning(verdict.facts, verdict.kind):
+    if _cursor_warning(table, verdict):
         notes.append(cursor_index_note(table.name, table.cursor or ""))
     return tuple(notes)
+
+
+def _cursor_warning(table: SyncTable, verdict: HeavyVerdict) -> bool:
+    if verdict.kind is ReadKind.RELOAD_WAREHOUSE_SWITCH:
+        return table.mode is SyncMode.INCREMENTAL and verdict.facts.cursor_indexed is False
+    return cursor_index_warning(verdict.facts, verdict.kind)
 
 
 def needs_slot(verdicts: Iterable[HeavyVerdict]) -> bool:

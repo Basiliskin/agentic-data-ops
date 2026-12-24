@@ -10,12 +10,22 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from conftest import BRANCH, BRANCH_RAW_SCHEMA, SOURCE, ProjectOnDisk, SourceDatabase
+from conftest import (
+    BRANCH,
+    BRANCH_RAW_SCHEMA,
+    PIPELINE,
+    SOURCE,
+    SQL_DIALECTS,
+    ProjectOnDisk,
+    SourceDatabase,
+)
 
 from adops.application.accept_schema import NOTHING_ACCEPTED
 from adops.application.environment_warehouse import SyncRewind
 from adops.application.ports import RunResult, StepReport, StepStatus
 from adops.application.run_pipeline import HeavyReadStopError
+from adops.infrastructure import staging_load
+from adops.infrastructure.dlt_state_folder import MOVED_INFIX
 
 LIMIT = {"rows": 2}
 STAGE = "stage"
@@ -348,3 +358,129 @@ def loaded_orders(project: ProjectOnDisk) -> int:
 
 def at(day: int) -> datetime:
     return datetime(2026, 1, day, 10, tzinfo=UTC)
+
+
+SWITCHED = " (reloaded whole because the Warehouse changed)"
+STEP_FOLDER = f"adops_{PIPELINE}_sync_orders"
+MOVED_STAMP = re.compile(r"\d{8}T\d{12}Z")
+
+
+@pytest.fixture
+def swaps(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    """The tables of every Swap, which only a load through a Staging Copy makes."""
+    done: list[tuple[str, ...]] = []
+    swap = staging_load.swap
+
+    def recorded(client: Any, visible: str, staging: str, tables: Any) -> None:
+        swap(client, visible, staging, tables)
+        done.append(tuple(tables))
+
+    monkeypatch.setattr(staging_load, "swap", recorded)
+    return done
+
+
+def switch_warehouse(project: ProjectOnDisk, environment: str, file: str) -> ProjectOnDisk:
+    """Point `environment` at a new DuckDB file. Its next run moves the dlt State Folder aside
+    itself, and the new file holds no dlt state for dlt to restore a bookmark from."""
+    return project.switched(environment, file)
+
+
+def state_folders(project: ProjectOnDisk, environment: str) -> dict[str, list[str]]:
+    """Each moved-aside State Folder, by its stamp, with the dlt pipeline folders it keeps."""
+    root = project.directory / ".adops" / "dlt"
+    prefix = f"{environment}{MOVED_INFIX}"
+    return {
+        folder.name.removeprefix(prefix): sorted(p.name for p in folder.iterdir() if p.is_dir())
+        for folder in sorted(root.glob(f"{prefix}*"))
+    }
+
+
+def holds_step(project: ProjectOnDisk, environment: str) -> bool:
+    return (project.directory / ".adops" / "dlt" / environment / STEP_FOLDER).is_dir()
+
+
+def notes_on(report: StepReport, table: str) -> list[str]:
+    return [
+        MEASURED_BYTES.sub("<bytes>", note, count=1)
+        for note in report.notes
+        if note.startswith(f"{table}:") and "reloaded from the Source" not in note
+    ]
+
+
+def assert_moved_aside(project: ProjectOnDisk, environment: str, count: int) -> None:
+    moved = state_folders(project, environment)
+    assert len(moved) == count
+    assert all(MOVED_STAMP.fullmatch(stamp) for stamp in moved)
+    assert all(STEP_FOLDER in folders for folders in moved.values())
+
+
+@pytest.mark.parametrize("source_kind", SQL_DIALECTS, indirect=True)
+def test_a_heavy_full_refresh_after_a_warehouse_switch_is_refused_until_approved(
+    source, heavy_project
+):
+    approved = orders(source, "full_refresh", heavy=APPROVED)
+    passes(heavy_project, approved, DEV)
+    switched = switch_warehouse(heavy_project, "dev", "dev-moved.duckdb")
+
+    error = refused(switched, orders(source, "full_refresh"), DEV)
+    assert_moved_aside(switched, "dev", 1)
+    assert not holds_step(switched, "dev")
+    report = passes(switched, approved, DEV)
+
+    assert error == REFUSED.format(rows=3) + SWITCHED + ADD_APPROVAL
+    assert DEV.columns(heavy_project) != {}
+    assert report.rows_loaded == {"orders": 3}
+    assert len(DEV.rows(switched)) == 3
+
+
+@pytest.mark.parametrize("source_kind", SQL_DIALECTS, indirect=True)
+def test_a_step_run_since_the_switch_is_judged_without_the_switch_reason(source, heavy_project):
+    """The Switch shows only until the Step runs on the new Warehouse and dlt keeps its folder."""
+    approved = orders(source, "full_refresh", heavy=APPROVED)
+    passes(heavy_project, approved, DEV)
+    switched = switch_warehouse(heavy_project, "dev", "dev-moved.duckdb")
+    passes(switched, approved, DEV)
+
+    error = refused(switched, orders(source, "full_refresh"), DEV)
+
+    assert holds_step(switched, "dev")
+    assert error == REFUSED.format(rows=3) + ADD_APPROVAL
+
+
+@pytest.mark.parametrize("source_kind", SQL_DIALECTS, indirect=True)
+def test_a_heavy_incremental_after_a_switch_names_it_and_loads_straight_in(
+    source, heavy_project, swaps
+):
+    step = orders(source, "incremental")
+    before = run(heavy_project, step)
+    switched = switch_warehouse(heavy_project, STAGE, "stage-moved.duckdb")
+
+    report = run(switched, step)
+
+    assert heavy_notes(before) == [UNAPPROVED.format(rows=3), NO_CURSOR_INDEX]
+    assert heavy_notes(report) == [UNAPPROVED.format(rows=3) + SWITCHED, NO_CURSOR_INDEX]
+    assert_moved_aside(switched, STAGE, 1)
+    assert swaps == []
+    assert report.rows_loaded == {"orders": 3}
+    assert loaded_orders(switched) == 3
+
+
+@pytest.mark.parametrize("source_kind", SQL_DIALECTS, indirect=True)
+def test_a_switch_back_restores_bookmarks_and_reloads_full_refresh_tables(source, heavy_project):
+    """Back on the first Warehouse, dlt restores the orders bookmark from it, so only the Full
+    Refresh table is read whole again, and for the Switch."""
+    seeded(source, indexed=True)
+    step = orders(source, "incremental")
+    customers = {"name": "customers", "mode": "full_refresh", "primary_key": "id"}
+    step["tables"].append(customers)
+    run(heavy_project, step)
+    away = run(switch_warehouse(heavy_project, STAGE, "stage-moved.duckdb"), step)
+
+    back = run(heavy_project, step)
+
+    unapproved_customers = UNAPPROVED.format(rows=3).replace("orders:", "customers:", 1)
+    assert notes_on(away, "orders") == [UNAPPROVED.format(rows=3) + SWITCHED]
+    assert notes_on(back, "orders") == []
+    assert notes_on(back, "customers") == [unapproved_customers + SWITCHED]
+    assert_moved_aside(heavy_project, STAGE, 2)
+    assert loaded_orders(heavy_project) == 3

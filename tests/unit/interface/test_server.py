@@ -5,6 +5,7 @@ import shutil
 import socket
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
 from inspect import signature
@@ -1556,6 +1557,23 @@ def test_an_unapproved_heavy_read_alerts_and_the_run_passes(project, captured, h
             "tables": tables,
         }
     ]
+
+
+def test_a_switched_run_alerts_once_naming_the_warehouse_change(
+    project, captured, heavy_sync, webhook
+):
+    heavy_sync.heavy = {"customers": replace(HUGE, warehouse_switched=True)}
+    run = served_run(project, captured)
+
+    assert run("shop_sync", None).succeeded
+    assert run("shop_sync", "sync_shop").succeeded
+
+    tables = (
+        f"customers: {HUGE_TEXT} (reloaded whole because the Warehouse changed), no Heavy Approval"
+    )
+    [alert] = heavy_alerts(webhook)
+    assert alert["tables"] == tables
+    assert alert["text"].endswith(f"Add or renew heavy: on each table: {tables}")
 
 
 def test_a_stale_approval_alerts_without_the_reason_its_author_wrote(

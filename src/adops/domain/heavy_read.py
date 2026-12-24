@@ -199,6 +199,8 @@ class HeavyFacts:
     cursor_match_rows: int | None = None
     # Set for a Source whose size is never measured, such as a Community Source.
     not_judged: bool = False
+    # The adapter measures whether the Step last ran on another Warehouse; the domain judges it.
+    warehouse_switched: bool = False
 
 
 class HeavyOutcome(StrEnum):

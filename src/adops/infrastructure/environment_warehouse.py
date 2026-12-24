@@ -91,6 +91,7 @@ class _StepPieces:
     layout: SchemaLayout
     branch: bool
     opener: Opener
+    identity: str
 
     def sync(
         self, pipeline_file: str, rewind: SyncRewind | None = None, pii: PiiPlan | None = None
@@ -104,6 +105,7 @@ class _StepPieces:
             rewind=None if rewind is None else CursorRewind(rewind.table, rewind.start),
             community=CommunityFeed(self.project),
             pii=pii,
+            warehouse_identity=self.identity,
         )
 
     def transform(
@@ -340,6 +342,7 @@ class ProjectEnvironmentWarehouse:
             self._layout,
             self._branch is not None,
             self._opener,
+            warehouse_identity(self._owner.warehouse),
         )
 
     def _takes_dbt_lock(self, pipeline: Pipeline) -> bool:
