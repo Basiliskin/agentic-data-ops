@@ -25,6 +25,7 @@ from adops.domain.freshness import AlertedState
 from adops.domain.loader import load_pipeline
 from adops.domain.pii import PiiTreatment
 from adops.domain.schema_snapshot import TableShape
+from adops.domain.warehouse_identity import warehouse_identity
 from adops.infrastructure import environment_warehouse as module
 from adops.infrastructure.adops_store import ReadOnlySnapshotStoreError
 from adops.infrastructure.community_feed import CommunityFeed
@@ -143,6 +144,10 @@ def postgres_settings(connection: ResolvedConnection) -> ProjectSettings:
             }
         }
     )
+
+
+def identity_of(environment: str) -> str:
+    return warehouse_identity(duckdb_settings().environments[environment].warehouse)
 
 
 @pytest.fixture
@@ -628,6 +633,7 @@ def test_a_run_builds_its_sync_for_this_project_environment_and_kind(
                 "layout": SchemaLayout.default(),
                 "rewind": None,
                 "pii": None,
+                "warehouse_identity": identity_of("prod"),
             },
         )
     ]
@@ -703,6 +709,7 @@ def test_a_read_builds_a_sync_with_no_rewind(duckdb_opening, tmp_path, monkeypat
                 "layout": SchemaLayout.default(),
                 "rewind": None,
                 "pii": None,
+                "warehouse_identity": identity_of("stage"),
             },
         )
     ]

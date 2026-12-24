@@ -1,6 +1,6 @@
 import os
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -187,10 +187,19 @@ class ProjectOnDisk:
 
     directory: Path
     source: ResolvedSource
+    warehouse_files: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def dialect(self) -> ModuleType:
         return DIALECTS[self.source.kind]
+
+    def warehouse_file(self, environment: str) -> str:
+        return self.warehouse_files.get(environment, f"{environment}.duckdb")
+
+    def switched(self, environment: str, warehouse_file: str) -> "ProjectOnDisk":
+        """The same Project with `environment` on another DuckDB file: a Warehouse Switch."""
+        files = {**self.warehouse_files, environment: warehouse_file}
+        return replace(self, warehouse_files=files)
 
     def write(
         self,
@@ -201,7 +210,10 @@ class ProjectOnDisk:
         heavy_limit: dict[str, Any] | None = None,
     ) -> None:
         warehouses = {
-            name: {"warehouse": {"type": "duckdb", "path": f"{name}.duckdb"}, "sources": {}}
+            name: {
+                "warehouse": {"type": "duckdb", "path": self.warehouse_file(name)},
+                "sources": {},
+            }
             for name in ("dev", "stage")
         }
         for environment in warehouses.values():
@@ -251,7 +263,7 @@ class ProjectOnDisk:
         return any((self.directory / "pipelines" / "accepted").glob("*.yaml"))
 
     def query(self, environment: str, sql: str) -> list[tuple[Any, ...]]:
-        path = self.directory / f"{environment}.duckdb"
+        path = self.directory / self.warehouse_file(environment)
         if not path.exists():
             return []
         with duckdb.connect(str(path), read_only=True) as connection:

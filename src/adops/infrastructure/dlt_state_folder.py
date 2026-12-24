@@ -44,6 +44,31 @@ def ensure_warehouse_identity(
         return moved
 
 
+def switched_away(state_dir: Path, pipeline_name: str, identity: str) -> bool:
+    """Whether the dlt pipeline `pipeline_name` last ran on a Warehouse other than `identity`:
+    it is absent from `state_dir` and kept in a moved-aside sibling stamped for another
+    Warehouse, or unstamped. Any moved-aside sibling counts, so A to B to C with the pipeline
+    never run on B still does.
+
+    dlt makes the pipeline's folder as soon as the pipeline is built, so after a switched run
+    that failed or was killed this says False on the retry.
+    """
+    if (state_dir / pipeline_name).exists():
+        return False
+    return any(
+        _kept_for_another_warehouse(sibling, pipeline_name, identity)
+        for sibling in state_dir.parent.glob(f"{state_dir.name}{MOVED_INFIX}*")
+    )
+
+
+def _kept_for_another_warehouse(folder: Path, pipeline_name: str, identity: str) -> bool:
+    # An unreadable stamp proves nothing, so that folder does not count.
+    try:
+        return (folder / pipeline_name).is_dir() and _recorded_identity(folder) != identity
+    except OSError:
+        return False
+
+
 def _unloaded(state_dir: Path, tables_absent: Callable[[], bool] | None) -> bool:
     return tables_absent is not None and state_dir.is_dir() and tables_absent()
 

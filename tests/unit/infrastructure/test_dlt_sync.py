@@ -27,6 +27,7 @@ from pymongo.errors import (
 
 from adops.application.pii_plan import PiiPlan
 from adops.application.ports import (
+    ResolvedCommunitySource,
     ResolvedConnection,
     ResolvedDuckDb,
     ResolvedMongo,
@@ -1137,6 +1138,83 @@ def test_a_sql_backfill_measures_from_its_rewind_start(shop, monkeypatch):
     sql_heavy_facts(shop, INCREMENTAL_ORDERS, adapter)
 
     assert measured == [(3, start)]
+
+
+CURRENT_WAREHOUSE = "2" * 64
+
+
+class MeasuredMongo(MongoFeed):
+    def heavy_facts(self, table, source, saved, start) -> HeavyFacts:
+        return HeavyFacts(rows=2, bytes=200)
+
+
+def switched_adapter(shop: Shop, kept_identity: str = "1" * 64) -> DltSync:
+    """An adapter whose Step orders was last run on another Warehouse, kept in dev.moved-*."""
+    kept = shop.project / ".adops" / "dlt" / "dev.moved-20261202T103000000000Z"
+    (kept / "adops_shop_orders").mkdir(parents=True)
+    ensure_warehouse_identity(kept, kept_identity)
+    return DltSync(
+        shop.project,
+        "shop",
+        environment="dev",
+        source_kind="sqlite",
+        warehouse_kind="duckdb",
+        documents=MeasuredMongo(),
+        warehouse_identity=CURRENT_WAREHOUSE,
+    )
+
+
+def test_every_table_of_a_switched_step_is_measured_as_switched(shop):
+    adapter = switched_adapter(shop)
+    switched = step(FULL_REFRESH_CUSTOMERS, INCREMENTAL_ORDERS)
+
+    facts = [
+        adapter.heavy_facts(switched, table, shop.source, shop.warehouse)
+        for table in switched.tables
+    ]
+
+    assert facts == [
+        HeavyFacts(warehouse_switched=True),
+        HeavyFacts(cursor_indexed=False, warehouse_switched=True),
+    ]
+    assert not (shop.project / ".adops" / "dlt" / "dev" / "adops_shop_orders").exists()
+
+
+def test_a_switched_mongo_step_is_measured_as_switched(shop):
+    adapter = switched_adapter(shop)
+    switched = step(INCREMENTAL_ORDERS)
+
+    facts = adapter.heavy_facts(switched, switched.tables[0], MONGO_SOURCE, shop.warehouse)
+
+    assert facts == HeavyFacts(rows=2, bytes=200, warehouse_switched=True)
+
+
+def test_a_step_kept_for_the_current_warehouse_is_not_switched(shop):
+    adapter = switched_adapter(shop, kept_identity=CURRENT_WAREHOUSE)
+    orders = step(INCREMENTAL_ORDERS)
+
+    facts = adapter.heavy_facts(orders, orders.tables[0], shop.source, shop.warehouse)
+
+    assert facts == HeavyFacts(cursor_indexed=False)
+
+
+def test_a_switched_community_step_is_still_not_judged(shop):
+    community = ResolvedCommunitySource("source-faker", None, "6.2.0", {})
+    orders = step(INCREMENTAL_ORDERS)
+
+    facts = switched_adapter(shop).heavy_facts(orders, orders.tables[0], community, shop.warehouse)
+
+    assert facts == HeavyFacts(not_judged=True)
+    assert facts.warehouse_switched is False
+
+
+def test_an_adapter_without_the_warehouse_identity_never_reports_a_switch(shop):
+    switched_adapter(shop)
+    orders = step(INCREMENTAL_ORDERS)
+
+    facts = shop.adapter().heavy_facts(orders, orders.tables[0], shop.source, shop.warehouse)
+
+    assert facts.warehouse_switched is False
 
 
 def test_an_unreachable_source_is_measured_as_unknown_never_a_failed_step(shop):

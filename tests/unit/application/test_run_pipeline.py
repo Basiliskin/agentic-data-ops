@@ -93,6 +93,7 @@ from adops.application.run_pipeline import (
     DeployRun,
     DocumentShapeError,
     EmptySourceTableError,
+    HeavyReadStopError,
     InOrderOrchestrator,
     PlannedReverseSyncStep,
     PlannedStep,
@@ -5967,3 +5968,99 @@ def test_a_failed_read_after_a_key_retype_drop_fails_the_step_and_saves_no_snaps
     assert sync.reloaded == [("people", ("customers",))]
     assert store.shapes[FAKER_CUSTOMERS] == TableShape(BIGINT_KEY)
     assert store.saved_record_ids == {}
+
+
+# Heavy Reads after a Warehouse Switch name the change
+
+SWITCHED_BIG = replace(BIG, warehouse_switched=True)
+SWITCH_REFUSAL = (
+    "Step customers: Heavy Read refused. Once a person agrees to the read, put the heavy: line "
+    "shown on the table in its Pipeline:\n"
+    "  customers: 2,000,000 rows and 3.4 GB, limit 1,000,000 rows or 1.0 GB "
+    "(reloaded whole because the Warehouse changed); it has no Heavy Approval; "
+    "add: heavy: {reason: <why it may be read whole>, approved_at_size: 2000000 rows}"
+)
+OUTSIDE_STAGE_AND_PROD = pytest.mark.parametrize(
+    ("environment", "is_branch"),
+    [("dev", False), ("br_feat", True), ("qa", False)],
+    ids=["dev", "branch", "other-name"],
+)
+
+
+def customers_step(
+    environment: str, is_branch: bool = False, pipeline: str = PIPELINE
+) -> PlannedStep:
+    return PlannedStep(
+        load_pipeline(pipeline).steps[0],  # type: ignore[arg-type]
+        ResolvedConnection("h", 1, "d", "u", "p"),
+        ResolvedConnection("h", 1, "d", "u", "w"),
+        "shop",
+        FakeSnapshotStore(),
+        FixedClock(),
+        environment,
+        is_branch=is_branch,
+    )
+
+
+@OUTSIDE_STAGE_AND_PROD
+def test_an_unapproved_switched_read_is_refused_at_step_start_naming_the_switch(
+    environment, is_branch
+):
+    sync = RecordingSync(heavy={"customers": SWITCHED_BIG})
+
+    with pytest.raises(HeavyReadStopError) as raised:
+        customers_step(environment, is_branch)(sync)
+
+    assert str(raised.value) == SWITCH_REFUSAL
+    assert sync.events == [("heavy_facts", "customers")]
+
+
+@OUTSIDE_STAGE_AND_PROD
+def test_a_stale_switched_approval_is_refused_naming_the_switch(environment, is_branch):
+    sync = RecordingSync(heavy={"customers": SWITCHED_BIG})
+    stale = with_approval(PIPELINE, "customers", size="5 rows")
+
+    with pytest.raises(HeavyReadStopError) as raised:
+        customers_step(environment, is_branch, stale)(sync)
+
+    assert "(reloaded whole because the Warehouse changed); it has a Stale Approval" in str(
+        raised.value
+    )
+    assert sync.events == [("heavy_facts", "customers")]
+
+
+@OUTSIDE_STAGE_AND_PROD
+def test_an_approved_switched_read_runs(environment, is_branch):
+    sync = RecordingSync(heavy={"customers": SWITCHED_BIG})
+
+    outcome = customers_step(environment, is_branch, with_approval(PIPELINE, "customers"))(sync)
+
+    assert ("sync", "customers") in sync.events
+    assert not any("heavy" in note for note in outcome.notes)
+
+
+@pytest.mark.parametrize("environment", ["stage", "prod"])
+def test_stage_and_prod_report_the_switched_read_and_go_on(environment):
+    reported: list[tuple[str, ReadKind]] = []
+
+    def report(pipeline, name, step, reads) -> None:
+        reported.extend((read.table, read.verdict.kind) for read in reads)
+
+    sync = RecordingSync(heavy={"customers": SWITCHED_BIG})
+    step = replace(customers_step(environment), on_unapproved_reads=report)
+
+    step(sync)
+
+    assert reported == [("customers", ReadKind.RELOAD_WAREHOUSE_SWITCH)]
+    assert ("sync", "customers") in sync.events
+
+
+def test_a_retry_after_a_switched_load_failed_is_still_refused_without_the_switch_reason():
+    sync = RecordingSync(heavy={"customers": BIG})
+
+    with pytest.raises(HeavyReadStopError) as raised:
+        customers_step("dev")(sync)
+
+    assert str(raised.value) == SWITCH_REFUSAL.replace(
+        " (reloaded whole because the Warehouse changed)", ""
+    )

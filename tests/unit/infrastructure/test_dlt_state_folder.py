@@ -11,7 +11,11 @@ import pytest
 
 from adops.domain.names import IDENTIFIER
 from adops.infrastructure import dlt_state_folder
-from adops.infrastructure.dlt_state_folder import IDENTITY_FILE, ensure_warehouse_identity
+from adops.infrastructure.dlt_state_folder import (
+    IDENTITY_FILE,
+    ensure_warehouse_identity,
+    switched_away,
+)
 
 OLD = "1" * 64
 NEW = "2" * 64
@@ -304,3 +308,100 @@ def test_a_dlt_pipeline_runs_in_a_stamped_folder(state_dir):
     assert (state_dir / "stamped").is_dir()
     with pipeline.sql_client() as client:
         assert client.execute_sql("SELECT count(*) FROM rows") == [(1,)]
+
+
+# A Step whose dlt folder was moved aside by a Warehouse Switch
+
+STEP_FOLDER = "adops_shop_orders"
+
+
+def kept_folder(folder: Path, identity: str | None, *pipelines: str) -> Path:
+    folder.mkdir(parents=True)
+    if identity is not None:
+        (folder / IDENTITY_FILE).write_text(json.dumps({"identity": identity}))
+    for pipeline in pipelines:
+        (folder / pipeline).mkdir()
+    return folder
+
+
+def moved(state_dir: Path, stamp: str) -> Path:
+    return state_dir.with_name(f"{state_dir.name}.moved-{stamp}")
+
+
+def test_no_moved_aside_folder_is_no_switch(state_dir):
+    kept_folder(state_dir, NEW)
+
+    assert not switched_away(state_dir, STEP_FOLDER, NEW)
+
+
+def test_a_missing_dlt_folder_is_no_switch(state_dir):
+    assert not switched_away(state_dir, STEP_FOLDER, NEW)
+
+
+def test_the_newest_moved_folder_holding_the_step_is_a_switch(state_dir):
+    kept_folder(state_dir, NEW)
+    kept_folder(moved(state_dir, "20261202T103000000000Z"), OLD, STEP_FOLDER)
+
+    assert switched_away(state_dir, STEP_FOLDER, NEW)
+
+
+def test_only_an_older_moved_folder_holding_the_step_is_still_a_switch(state_dir):
+    kept_folder(state_dir, NEW)
+    kept_folder(moved(state_dir, "20261201T000000000000Z"), OLD, STEP_FOLDER)
+    kept_folder(moved(state_dir, "20261202T000000000000Z"), "3" * 64, "adops_shop_customers")
+
+    assert switched_away(state_dir, STEP_FOLDER, NEW)
+
+
+def test_a_step_folder_already_in_the_current_folder_is_no_switch(state_dir):
+    kept_folder(state_dir, NEW, STEP_FOLDER)
+    kept_folder(moved(state_dir, "20261202T103000000000Z"), OLD, STEP_FOLDER)
+
+    assert not switched_away(state_dir, STEP_FOLDER, NEW)
+
+
+def test_a_moved_folder_without_the_step_is_no_switch(state_dir):
+    kept_folder(state_dir, NEW)
+    kept_folder(moved(state_dir, "20261202T103000000000Z"), OLD, "adops_shop_customers")
+
+    assert not switched_away(state_dir, STEP_FOLDER, NEW)
+
+
+def test_a_moved_aside_branch_folder_holding_the_step_is_a_switch(tmp_path):
+    branch = tmp_path / ".adops" / "dlt" / "br_feat"
+    kept_folder(branch, NEW)
+    kept_folder(moved(branch, "20261202T103000000000Z"), OLD, STEP_FOLDER)
+
+    assert switched_away(branch, STEP_FOLDER, NEW)
+
+
+def test_a_folder_of_another_environment_whose_name_starts_the_same_never_counts(tmp_path):
+    dev = tmp_path / ".adops" / "dlt" / "dev"
+    kept_folder(dev, NEW)
+    kept_folder(dev.with_name("dev2"), OLD, STEP_FOLDER)
+    kept_folder(moved(dev.with_name("dev2"), "20261202T103000000000Z"), OLD, STEP_FOLDER)
+
+    assert not switched_away(dev, STEP_FOLDER, NEW)
+
+
+def test_a_moved_folder_stamped_for_the_current_warehouse_is_no_switch(state_dir):
+    """A Branch dropped and made again, or a State Folder deleted by hand, on one Warehouse."""
+    kept_folder(state_dir, NEW)
+    kept_folder(moved(state_dir, "20261202T103000000000Z"), NEW, STEP_FOLDER)
+
+    assert not switched_away(state_dir, STEP_FOLDER, NEW)
+
+
+def test_an_unstamped_moved_folder_holding_the_step_is_a_switch(state_dir):
+    kept_folder(state_dir, NEW)
+    kept_folder(moved(state_dir, "20261202T103000000000Z"), None, STEP_FOLDER)
+
+    assert switched_away(state_dir, STEP_FOLDER, NEW)
+
+
+def test_a_moved_folder_whose_stamp_cannot_be_read_does_not_count(state_dir):
+    kept_folder(state_dir, NEW)
+    unreadable = kept_folder(moved(state_dir, "20261202T103000000000Z"), None, STEP_FOLDER)
+    (unreadable / IDENTITY_FILE).mkdir()
+
+    assert not switched_away(state_dir, STEP_FOLDER, NEW)
