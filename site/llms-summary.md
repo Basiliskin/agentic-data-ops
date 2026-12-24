@@ -45,12 +45,16 @@
   privacy for PII protection before load; re-checked 2026-12-13 for 0.11, scores kept: reliability
   for the Heavy Read Stop and the Heavy Read Alert, but still one VM and no failover; re-checked
   2026-12-14 for 0.12, score kept: connectors, as Community Sources read APIs through pinned
-  Airbyte connectors but Full Refresh only and only connectors that run without Docker;
+  Airbyte connectors but at 0.12 were Full Refresh only and only connectors that run without Docker;
   re-checked 2026-12-18 for 0.13, scores kept: data privacy, as pii: now also covers Community
-  Source tables, and connectors, as Community Sources are still Full Refresh only; re-checked
+  Source tables, and connectors, as Community Sources were Full Refresh only at 0.13; re-checked
   2026-12-21 for 0.14, score kept: connectors, as Community tables can now be Incremental but
   only connectors that run without Docker are supported and the warehouse is still Postgres or
-  DuckDB only) against
+  DuckDB only; re-checked 2026-12-24 for 0.15, scores kept: reliability, as after a Warehouse
+  Switch a big SQL or MongoDB table read whole is a Heavy Read named for the switch, stopped in
+  dev and Branch Environments until a heavy: approval is merged and alerted in stage and prod;
+  Community tables are still not judged, and a Step whose dlt folder already exists in the new
+  State Folder gets the plain first-run reason; still one VM and no failover) against
   mature SaaS taken together, then
   a feature table against Fivetran, dbt Cloud, Dagster+, Hightouch, Monte Carlo and DIY Airbyte +
   Airflow.

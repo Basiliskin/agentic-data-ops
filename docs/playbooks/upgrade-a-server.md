@@ -54,6 +54,16 @@ rebuild.
   same way. If that reload fails, the table stays missing until the next good run. A key retype
   accepted with 0.13.0 or earlier is never reloaded. The details are in the README's
   [Upgrading from 0.13.0](https://github.com/Basiliskin/agentic-data-ops#upgrading-from-0130-incremental-community-tables).
+- For 0.14.0 to 0.15.0 there is nothing to fix first, nothing to edit before this rebuild, and no
+  reload on upgrade: a Project that edits no `warehouse:` block gets no change. After a Warehouse
+  Switch, each SQL or MongoDB table a Step reads whole is a Heavy Read with the reason "reloaded
+  whole because the Warehouse changed" (0.14.0 called it a first run). In dev, a Branch Environment
+  and any other Environment except stage and prod, such a table over `heavy_limit` is refused until
+  a person agrees and the usual `heavy:` line is merged in a pull request; stage and prod run on and
+  the Server sends a Heavy Read Alert before the read. Community tables are still not judged. A Step
+  whose dlt folder already exists in the new State Folder gets the plain first-run reason. The
+  details are in the README's
+  [Upgrading from 0.14.0](https://github.com/Basiliskin/agentic-data-ops#upgrading-from-0140-the-warehouse-switch-reason).
 
 ## Rebuild the Server at the merged commit
 

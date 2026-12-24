@@ -19,7 +19,7 @@ One `uv tool install adops` gives you the whole data pipeline: extract and load,
 schedule, deploy and reverse sync, already wired together. You don't have to connect a loader (such
 as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yourself.
 
-> **Status: 0.14.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
+> **Status: 0.15.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
 > through GitHub (pull request → stage → release → prod) is proven on real self-hosted runners.
 > `adops init` starts your own Project with a working Starter Pipeline, and `adops upgrade` keeps
 > it current. Docs and a comparison with SaaS tools: https://basiliskin.github.io/agentic-data-ops/
@@ -505,6 +505,32 @@ before each such read, on every run until the table is approved. The exact rules
 [ADR-0018](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md).
 
 ## Upgrade a Project to a new adops release
+
+### Upgrading from 0.14.0: the Warehouse Switch reason
+
+0.15.0 says why a table is read whole after a Warehouse Switch, a change to an Environment's
+`warehouse:` block in `adops.yaml` (for example from Postgres to DuckDB). Nothing reloads and
+nothing changes on upgrade: a Project that edits no `warehouse:` block sees no difference.
+
+Upgrade the Server first: rebuild it for 0.15.0 as in
+[Upgrade a Server](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/playbooks/upgrade-a-server.md).
+There is nothing to edit before the rebuild.
+
+After a Warehouse Switch, the first run of each Step judges every SQL or MongoDB table it reads
+whole (a Full Refresh, or an Incremental table with no saved cursor) as a
+[Heavy Read](#approve-a-heavy-read) with the reason "reloaded whole because the Warehouse changed".
+0.14.0 already judged these tables, but called them a plain Full Refresh or Incremental first run.
+In dev, a Branch Environment and any other Environment except stage and prod, a table over
+`heavy_limit` without a valid approval is a Heavy Read Stop: the Step note shows the `heavy:` line
+to add, and the fix is that same approval in the Pipeline file, merged through a pull request, as
+for any Heavy Read. In stage and prod the run goes on and the Server sends a Heavy Read Alert before
+the read. A reload after a `pii:` or redaction change or a primary-key retype keeps its own reason,
+and a backfill stays a backfill. Community tables are still not judged and need no `heavy:`.
+
+The known limit: a Step whose dlt folder already exists in the new State Folder, for example after
+a switched run that reached the load and then failed, gets the plain first-run reason. The table is
+still judged the same way. The details are in
+[ADR-0018](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md).
 
 ### Upgrading from 0.13.0: Incremental Community tables
 

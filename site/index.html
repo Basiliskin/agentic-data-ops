@@ -117,9 +117,10 @@ UI. Weigh the rows where adops scores lower before you choose it.</p>
 <caption>Scorecard, out of 5 stars. <span class="as-of">Scored by the adops maintainer, as of 2026-12-04; the Connectors and Observability rows were re-checked on 2026-12-07 for 0.9 (MongoDB Source, volume checks) and kept their scores.
 Re-checked on 2026-12-11 for 0.10, scores kept: Reliability (Heavy Reads keep Yesterday's Table on a failed heavy Full Refresh, but there is still one VM and no failover) and Data privacy (PII hashing, dropping and redaction before load, already scored 5).
 Re-checked on 2026-12-13 for 0.11, scores kept: Reliability (the Heavy Read Stop and the Heavy Read Alert, but there is still one VM and no failover).
-Re-checked on 2026-12-14 for 0.12, score kept: Connectors (Community Sources read APIs through pinned Airbyte connectors, but Full Refresh only and only connectors that run without Docker).
-Re-checked on 2026-12-18 for 0.13, scores kept: Data privacy (pii: now also covers Community Source tables, already scored 5) and Connectors (Community Sources are still Full Refresh only).
+Re-checked on 2026-12-14 for 0.12, score kept: Connectors (Community Sources read APIs through pinned Airbyte connectors, but at 0.12 were Full Refresh only and only connectors that run without Docker).
+Re-checked on 2026-12-18 for 0.13, scores kept: Data privacy (pii: now also covers Community Source tables, already scored 5) and Connectors (Community Sources were Full Refresh only at 0.13).
 Re-checked on 2026-12-21 for 0.14, score kept: Connectors (Community tables can now be Incremental, but only Airbyte connectors that run without Docker, and the Warehouse is still Postgres or DuckDB only).
+Re-checked on 2026-12-24 for 0.15, scores kept: Reliability (after a Warehouse Switch, a big SQL or MongoDB table read whole is a Heavy Read named for the switch, stopped in dev and Branch Environments until a heavy: approval is merged and alerted in stage and prod; Community tables are still not judged, and a Step whose dlt folder already exists in the new State Folder gets the plain first-run reason; there is still one VM and no failover).
 "Mature SaaS" means Fivetran, dbt Cloud, Dagster+, Hightouch and Monte Carlo taken together.</span></caption>
 <thead>
 <tr><th scope="col">Area</th><th scope="col">adops</th><th scope="col">Mature SaaS</th></tr>
