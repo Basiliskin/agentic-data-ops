@@ -1,0 +1,193 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-55-treat-warehouse-switch-reloads-as-heavy-roadmap.json",
+  "roadmapTask": "Treat Warehouse Switch reloads as Heavy Reads and make the docs match the code (MAP #54)",
+  "createdAt": "2026-12-24T05:49:35Z",
+  "updatedAt": "2026-12-24T16:53:20Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "judge-switched-steps-as-warehouse-switch-reloads",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-24T05:49:35Z",
+      "baseRef": "214746bda4d4827ac199b8069801f72b3a74928a",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/{blockers,decisions,discoveries,state}.md, tests/.DS_Store, .DS_Store, docs/.DS_Store, horizon-55 roadmap .json/.md. Changed: src/adops/domain/heavy_read.py, src/adops/application/heavy_reads.py, src/adops/infrastructure/{dlt_state_folder,dlt_sync,environment_warehouse}.py, tests/unit/{application/test_heavy_reads,application/test_run_pipeline,infrastructure/test_dlt_state_folder,infrastructure/test_dlt_sync,infrastructure/test_environment_warehouse,interface/test_server}.py. Change: HeavyFacts.warehouse_switched (placed LAST, after not_judged, not next to saved_cursor, because source_statistics.py/mongo_feed.py and tests build HeavyFacts positionally); dlt_state_folder.switched_away(state_dir, pipeline_name, identity) globs <name>.moved-* siblings, skips a sibling whose stamp cannot be read (OSError); DltSync gains warehouse_identity kwarg (None = never switched), _step_pipeline_name shared with _warehouse_pipeline, heavy_facts sets the flag for SQL+Mongo, Community early return untouched; environment_warehouse._StepPieces passes warehouse_identity(owner warehouse) (unplanned file: the identity has to come from where DltSync is built); read_kind_for returns RELOAD_WAREHOUSE_SWITCH after reload cause and backfill; _cursor_warning keeps the cursor-index note for a switched Incremental table. Server alert dedupe unchanged. accept-schema also gets the Switch wording (it judges the whole Step) — refused set unchanged. Compensation: revert the commit; HeavyFacts.warehouse_switched defaults False, no stored state changes.",
+      "unplannedFiles": [
+        "src/adops/infrastructure/environment_warehouse.py",
+        "tests/unit/infrastructure/test_environment_warehouse.py"
+      ],
+      "gradeResult": {
+        "phaseId": "judge-switched-steps-as-warehouse-switch-reloads",
+        "dimensionScores": [
+          {
+            "dimensionId": "switch-read-kind-precedence",
+            "score": 10,
+            "pass": true,
+            "evidence": "9 new parametrized ids incl. cross-combinations (switched-full-refresh-backfill, key-retype-wins-over-switch-and-backfill); rejudge test checks kind and note; kind never in reload_causes"
+          },
+          {
+            "dimensionId": "switched-away-folder-detection",
+            "score": 10,
+            "pass": true,
+            "evidence": "11 switched_away tests incl. lookalike dev2, current-identity sibling, unstamped, unreadable stamp; pipeline name built once; Step folder not created by measuring"
+          },
+          {
+            "dimensionId": "switch-reason-reaches-every-message",
+            "score": 9,
+            "pass": true,
+            "evidence": "refusal and alert asserted on exact text; one alert after retry; cursor note kept; stale case substring only"
+          },
+          {
+            "dimensionId": "load-path-and-community-unchanged",
+            "score": 9,
+            "pass": true,
+            "evidence": "staged/batched sets asserted; Community NOT_JUDGED in a separate Step; run_pipeline/run_lifecycle unchanged"
+          },
+          {
+            "dimensionId": "switch-signal-layer-placement",
+            "score": 9,
+            "pass": true,
+            "evidence": "only a bool in domain, no fs code in domain/application, port unchanged; one new DltSync kwarg"
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "A->B->A with the Step never run on B gives no Switch wording (the only sibling is stamped with the current identity); judgment stays heavy and correct, only the reason is missing; no test pins it.",
+        "sizeChecks": []
+      },
+      "gateRun": "uv run pytest tests/unit --cov (5927 passed, 100% line+branch); uv run ruff check; uv run python scripts/identifier_guard.py; g7 e2e and g8 connectors are CI only, not run locally",
+      "completedAt": "2026-12-24T06:19:09Z"
+    },
+    {
+      "phaseId": "prove-switch-reason-on-a-real-source",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-24T07:46:35Z",
+      "baseRef": "214746bda4d4827ac199b8069801f72b3a74928a",
+      "baseDirty": true,
+      "notes": "Already dirty at start: phase 1 files (src heavy_read/heavy_reads/dlt_state_folder/dlt_sync/environment_warehouse + their unit tests), memory files, .DS_Store, horizon-55 roadmap/ledger files. Changed (this phase): tests/connectors/conftest.py (ProjectOnDisk.warehouse_files + warehouse_file() + switched(): an Environment can point at another DuckDB file), tests/connectors/test_heavy_reads.py (4 Switch cases x mysql/mssql: refused-until-approved in dev, first-run fallback after the Step ran since the Switch, heavy Incremental after Switch with Switch reason + cursor-index note + no Swap, switch back restoring the orders bookmark while customers Full Refresh gets the Switch reason). One amendment: real Switch via a new DuckDB path instead of a hand rename. Local: mysql 41 passed 46 s, mssql 39 passed 90 s, mongodb 43 passed; with switched_away forced False 3 of 4 Switch cases fail (fallback case passes by design). Graded 9/9/9/10, candid Go; g7 e2e and Community connector job not run locally (CI only).",
+      "amendments": [
+        {
+          "at": "2026-12-24T07:51:30Z",
+          "by": "execute",
+          "reason": "The contract simulated a Switch by renaming .adops/dlt/dev by hand. That keeps the same Warehouse identity, so the moved folder is stamped for the current Warehouse and switched_away correctly says False (phase 1 rule: a sibling stamped with the current identity does not count). A faithful simulation must change the identity: point dev/stage at a new DuckDB file, which needs a warehouse-file override on ProjectOnDisk in conftest.py. The fresh .adops/dlt/dev then exists, so the test asserts it lacks the Step folder instead of asserting it is missing.",
+          "grounding": "src/adops/infrastructure/dlt_state_folder.py _kept_for_another_warehouse (recorded identity != identity); ensure_warehouse_identity moves aside only when the recorded identity differs; tests/connectors/conftest.py ProjectOnDisk.write hard-coded <env>.duckdb",
+          "before": {
+            "filesAffected": [
+              "tests/connectors/test_heavy_reads.py"
+            ],
+            "changes": [
+              "Add a helper that simulates a Warehouse Switch: after a first successful run, rename the project's `.adops/dlt/dev` folder to `.adops/dlt/dev` + '.moved-' + a UTC timestamp in the format dlt_state_folder uses. Always also move the Warehouse DuckDB file aside (or use a new path) in the helper, because dlt restores saved state from the destination (restore_from_destination) and the cursor would come back.",
+              "Add a case where an unapproved heavy Full Refresh that is rerun after the simulated Switch is refused in dev with text containing 'reloaded whole because the Warehouse changed', and passes once a heavy: approval is added.",
+              "Add a case where an Incremental table over the heavy limit, rerun after the simulated Switch, gets the Switch reason in its heavy note, still gets its cursor-index note when the cursor has no index, and loads straight in with no Staging Copy.",
+              "Add a case where a second run after the switched run has already recreated the Step folder gets plain first-run or Full Refresh wording. This pins the documented limit.",
+              "Keep the new cases inside the existing heavy_project fixture and the 15-minute connector job limit.",
+              "Add a case for a switch back to a Warehouse that still holds its old dlt state: Incremental tables keep INCREMENTAL_CURSOR (bookmark restored from the destination), Full Refresh tables get the Switch reason."
+            ]
+          },
+          "after": {
+            "filesAffected": [
+              "tests/connectors/test_heavy_reads.py",
+              "tests/connectors/conftest.py"
+            ],
+            "changes": [
+              "Add a helper that makes a real Warehouse Switch: point the Environment at a new DuckDB file (ProjectOnDisk.switched in tests/connectors/conftest.py), so the next run moves .adops/dlt/<env> aside itself to <env>.moved-<%Y%m%dT%H%M%S%fZ> stamped for the old Warehouse, and the new file has no dlt state to restore a bookmark from. Tests assert the moved folder name (MOVED_INFIX + stamp) and that it keeps adops_shop_sync_orders while the fresh folder does not.",
+              "Add a case where an unapproved heavy Full Refresh that is rerun after the simulated Switch is refused in dev with text containing 'reloaded whole because the Warehouse changed', and passes once a heavy: approval is added.",
+              "Add a case where an Incremental table over the heavy limit, rerun after the simulated Switch, gets the Switch reason in its heavy note, still gets its cursor-index note when the cursor has no index, and loads straight in with no Staging Copy.",
+              "Add a case where a second run after the switched run has already recreated the Step folder gets plain first-run or Full Refresh wording. This pins the documented limit.",
+              "Keep the new cases inside the existing heavy_project fixture and the 15-minute connector job limit.",
+              "Add a case for a switch back to a Warehouse that still holds its old dlt state: Incremental tables keep INCREMENTAL_CURSOR (bookmark restored from the destination), Full Refresh tables get the Switch reason."
+            ]
+          }
+        }
+      ],
+      "completedAt": "2026-12-24T08:02:58Z",
+      "gateRun": [
+        {
+          "name": "g1-unit-coverage",
+          "command": "uv run pytest tests/unit --cov",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g2-identifier-guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g3-ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g8-connector-mysql",
+          "command": "uv run pytest tests/connectors -k mysql",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g8-connector-mssql",
+          "command": "uv run pytest tests/connectors -k mssql",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g8-connector-mongodb",
+          "command": "uv run pytest tests/connectors -k mongodb",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "prove-switch-reason-on-a-real-source",
+        "dimensionScores": [
+          {
+            "dimensionId": "faithful-switch-simulation",
+            "score": 9,
+            "pass": true,
+            "evidence": "Real Switch via new DuckDB path; MOVED_INFIX prefix, stamp regex, Step folder kept in moved folder, absent from fresh one. Not 10: stamp regex hand-copied."
+          },
+          {
+            "dimensionId": "switch-reason-on-real-source",
+            "score": 9,
+            "pass": true,
+            "evidence": "Whole masked refusal text asserted; real approval reason; Incremental notes [UNAPPROVED+SWITCHED, NO_CURSOR_INDEX]; swaps empty, rows 3. Not 10: no-staging via recorded call, not a Warehouse fact."
+          },
+          {
+            "dimensionId": "fallback-and-switch-back-pinned",
+            "score": 9,
+            "pass": true,
+            "evidence": "Fallback asserts FAILED with plain REFUSED+ADD_APPROVAL; switch-back asserts 2 move-asides, orders no notes, customers UNAPPROVED+SWITCHED. Not 10: empty orders notes do not positively prove a cursor run."
+          },
+          {
+            "dimensionId": "cases-run-in-existing-sql-jobs",
+            "score": 10,
+            "pass": true,
+            "evidence": "All 4 cases on mysql+mssql via heavy_project; measured added time 5.8 s mysql, 11.4 s mssql vs 15 min limit: the written 10 bar."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The swaps fixture is copied from test_staged_loads.py:40-50 instead of shared in conftest.py, and swaps == [] holds by construction for an Incremental table (staged_tables is Full Refresh only).",
+        "sizeChecks": [],
+        "lessonsApplied": []
+      }
+    },
+    {
+      "phaseId": "document-warehouse-switch-heavy-reads",
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "startedAt": "2026-12-24T16:51:08Z",
+      "baseRef": "214746bda4d4827ac199b8069801f72b3a74928a",
+      "baseDirty": true,
+      "notes": "Already dirty at start (phases 1-2 uncommitted + memory): docs/roadmaps/agentic-dataops/blockers.md,docs/roadmaps/agentic-dataops/decisions.md,docs/roadmaps/agentic-dataops/discoveries.md,docs/roadmaps/agentic-dataops/state.md,src/adops/application/heavy_reads.py,src/adops/domain/heavy_read.py,src/adops/infrastructure/dlt_state_folder.py,src/adops/infrastructure/dlt_sync.py,src/adops/infrastructure/environment_warehouse.py,tests/.DS_Store,tests/connectors/conftest.py,tests/connectors/test_heavy_reads.py,tests/unit/application/test_heavy_reads.py,tests/unit/application/test_run_pipeline.py,tests/unit/infrastructure/test_dlt_state_folder.py,tests/unit/infrastructure/test_dlt_sync.py,tests/unit/infrastructure/test_environment_warehouse.py,tests/unit/interface/test_server.py,.DS_Store,docs/.DS_Store,docs/roadmaps/agentic-dataops/horizons/horizon-55-treat-warehouse-switch-reloads-as-heavy-roadmap.json,docs/roadmaps/agentic-dataops/horizons/horizon-55-treat-warehouse-switch-reloads-as-heavy-roadmap.md,docs/roadmaps/agentic-dataops/horizons/horizon-55-treat-warehouse-switch-reloads-as-heavy-roadmap.status.json,docs/roadmaps/agentic-dataops/horizons/horizon-55-treat-warehouse-switch-reloads-as-heavy-roadmap.status.last_good.json | Changed (this phase): GLOSSARY.md, docs/adr/0004,0017,0018,0019 (+ commits of phases 1-2 code on branch h55-warehouse-switch-heavy-reads: 198f1b2 code, 2322c51 docs). Change: ADR-0018 Switch reason + stop bullet + known-limits paragraph; GLOSSARY Warehouse Switch heavy consequence + Branch rule + Heavy Read Stop list; dated ADR-0024 notes on 0004/0017/0019 (added lines only). identifier_guard ok, build_site ok (glossary page has new wording). PR #16 against main opened; CI running."
+    }
+  ]
+}

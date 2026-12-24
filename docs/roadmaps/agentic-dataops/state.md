@@ -116,3 +116,5 @@
 - 2026-12-21 | horizon 53 | completed — 6/6 phases (Community Incremental + backfill via Connector Bookmark), 1 amendment; uncommitted, ends in a PR
 - 2026-12-21 | horizon 54 | planned — 2 phases (ship 0.14.0 = h52+h53+PR #14, ask before push and tag), template of horizon 51
 - 2026-12-22 | horizon 54 | completed — 2 phases; 0.14.0 on PyPI, tag v0.14.0 on 261cee8, ci 50874275509 + pages 50874275217 + release 50973631402 green first run
+- 2026-12-24 | horizon 55 | planned — 3 phases (per-Step Warehouse Switch reason, real-Source proof, docs + PR), lite path, gate passed after heal (0 blockers, 4 majors healed)
+- 2026-12-24 | horizon 55 | completed | 3 phases, 1 amendment | branch h55-warehouse-switch-heavy-reads (198f1b2 code + 2322c51 docs), PR #16 merged to main 79b67e2 (CI green); no release

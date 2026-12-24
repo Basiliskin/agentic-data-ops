@@ -380,3 +380,9 @@
 - 2026-12-19 | horizon 53 | Community Incremental tables name cursor: in YAML (dlt-normalized column); run preflight checks it and the key against the connector catalog and stops on mismatch, never falls back — user choice
 - 2026-12-19 | horizon 53 | First Community Incremental run with no bookmark loads with replace; later runs merge by primary key (Mongo precedent, not SQL's always-merge)
 - 2026-12-22 | horizon 54 | 0.14.0 released from 261cee8 after two separate user yeses (push, then tag after CI green); site history lines saying Community Full Refresh only kept as dated recheck history
+- 2026-12-24 | horizon 55 | Warehouse Switch heavy reads name the change: RELOAD_WAREHOUSE_SWITCH is produced, so note, Heavy Read Stop and Server Heavy Read Alert say 'reloaded whole because the Warehouse changed' — user choice
+- 2026-12-24 | horizon 55 | A Sync Step is switched when its dlt folder adops_<pipeline>_<step> is absent from .adops/dlt/<env> and present in a <env>.moved-* sibling stamped for another Warehouse (unstamped — see horizon-55 roadmap.md
+- 2026-12-24 | horizon 55 | The Switch is judged at Step start in read_kind_for, never as a reload_causes entry: explicit pii/redaction/key-retype causes win, a backfill stays BACKFILL, a restored cursor stays INCREMENTAL_CURSOR
+- 2026-12-24 | horizon 55 | Warehouse Switch reloads get no extra Staging Copy: only heavy Full Refresh stays staged (h44), Incremental first runs load straight in; Community stays NOT_JUDGED — user choice
+- 2026-12-24 | horizon 55 | Horizon 55 ends with a tested pull request; no version bump, tag or PyPI release — user choice
+- 2026-12-24 | horizon 55 | Stale old ADRs (0004/0017/0019) get dated 'Amended by ADR-0024' notes; original text kept, no renames, no new ADR
