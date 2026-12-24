@@ -246,7 +246,7 @@ A hash of where an Environment's Warehouse is: its type, host, port and database
 _Avoid_: warehouse id, connection hash
 
 **Warehouse Switch**:
-A change to an Environment's `warehouse:` block in `adops.yaml` that changes its Warehouse Identity, for example from Postgres to DuckDB. On the next run adops renames the old dlt State Folder to `<env>.moved-<UTC time>`, keeps it, prints `Warehouse changed for <env>: old dlt state kept at …; starting fresh` and starts dlt state afresh. A folder with no Warehouse Identity stamp (made before adops stamped them) counts as a Warehouse Switch only when none of the running Pipeline's raw tables are in the Warehouse; otherwise it is adopted and stamped. A Branch's folder is always adopted.
+A change to an Environment's `warehouse:` block in `adops.yaml` that changes its Warehouse Identity, for example from Postgres to DuckDB. On the next run adops renames the old dlt State Folder to `<env>.moved-<UTC time>`, keeps it, prints `Warehouse changed for <env>: old dlt state kept at …; starting fresh` and starts dlt state afresh. A folder with no Warehouse Identity stamp (made before adops stamped them) counts as a Warehouse Switch only when none of the running Pipeline's raw tables are in the Warehouse; otherwise it is adopted and stamped. For a Branch, an unstamped folder is always adopted, and a folder stamped for another Warehouse is moved aside the same way. The next run of each Step after a Warehouse Switch judges each big SQL or MongoDB table it reads whole (a Full Refresh, or an Incremental table with no saved cursor) as a Heavy Read "reloaded whole because the Warehouse changed"; Community tables are not judged. Only the first run of the Step after the change knows the reason; a later run uses first-run wording.
 _Avoid_: migration, warehouse move
 
 **Secret Reference**:
@@ -394,7 +394,7 @@ What adops decides about one table's read before reading it: light, approved, un
 _Avoid_: heavy check (it is not a Check: it is decided before the read, and `skip_checks` does not apply to it)
 
 **Heavy Read Stop**:
-The refusal that fails a Sync Step with an unapproved or stale Heavy Read in every Environment except stage and prod, so also in dev, a Branch Environment and any other name (from 0.11.0). A Full Refresh, a first run or a backfill is refused before the Source is read; a `pii` or redaction reload, found later, before the Step drops or loads anything (a MongoDB Step may first finish an interrupted earlier load). It is never retried and cannot be switched off: the message shows the `heavy:` line to add once a person agrees to the read.
+The refusal that fails a Sync Step with an unapproved or stale Heavy Read in every Environment except stage and prod, so also in dev, a Branch Environment and any other name (from 0.11.0). A Full Refresh, a first run, a Warehouse Switch reload or a backfill is refused before the Source is read; a `pii` or redaction reload, found later, before the Step drops or loads anything (a MongoDB Step may first finish an interrupted earlier load). It is never retried and cannot be switched off: the message shows the `heavy:` line to add once a person agrees to the read.
 _Avoid_: heavy block, heavy read error, size check failure
 
 **Heavy Read Alert**:
