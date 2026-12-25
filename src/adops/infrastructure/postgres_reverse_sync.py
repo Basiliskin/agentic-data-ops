@@ -20,7 +20,7 @@ from adops.application.ports import (
 from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.reverse_sync_diff import Diff, Row, compute_diff, normalize_value
 from adops.infrastructure.dbt_transform import TARGET_SCHEMA
-from adops.infrastructure.dlt_sync import (
+from adops.infrastructure.warehouse_connections import (
     local_state_dir,
     warehouse_client,
     warehouse_destination,

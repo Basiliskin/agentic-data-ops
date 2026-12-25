@@ -73,8 +73,8 @@ from adops.infrastructure.background_runs import (
 )
 from adops.infrastructure.clock import SystemClock
 from adops.infrastructure.connection_probe import DriverConnectionProbe
-from adops.infrastructure.dlt_sync import duckdb_file
 from adops.infrastructure.run_log_store import run_log_dir
+from adops.infrastructure.warehouse_connections import duckdb_file
 from adops.interface import run_command
 from adops.interface.accept_schema_command import (
     SchemaAcceptance,

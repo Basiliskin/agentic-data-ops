@@ -66,7 +66,7 @@ from adops.infrastructure.clock import SystemClock
 from adops.infrastructure.dagster_orchestrator import DagsterOrchestrator, JobCompileError
 from adops.infrastructure.disk_space import DiskSpace
 from adops.infrastructure.dlt_state_folder import IDENTITY_FILE
-from adops.infrastructure.dlt_sync import CursorRewind, DltSync, _resource, source_engine
+from adops.infrastructure.dlt_sync import CursorRewind, DltSync
 from adops.infrastructure.heavy_read_slot import (
     DAGSTER_PG_SETTINGS,
     FileHeavyReadSlot,
@@ -75,6 +75,8 @@ from adops.infrastructure.heavy_read_slot import (
 )
 from adops.infrastructure.otel_export import OtlpRunTelemetry
 from adops.infrastructure.project_tree import ProjectTree
+from adops.infrastructure.sql_table_load import _resource
+from adops.infrastructure.warehouse_connections import source_engine
 from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT
 from adops.infrastructure.warehouse_schemas import WarehouseSchemaAdmin
 from adops.interface import cli, mcp_server, run_command

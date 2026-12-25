@@ -22,7 +22,7 @@ from adops.infrastructure.adops_store import (
     LOAD_HISTORY_TABLE,
     WarehouseLoadHistoryStore,
 )
-from adops.infrastructure.dlt_sync import warehouse_destination
+from adops.infrastructure.warehouse_connections import warehouse_destination
 from adops.infrastructure.warehouse_schemas import create_adops_tables, scratch_client
 from adops_store.conftest import (
     UNREACHABLE,

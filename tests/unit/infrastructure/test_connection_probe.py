@@ -26,7 +26,7 @@ from adops.infrastructure.airbyte_connector import (
     ProgramTimedOut,
 )
 from adops.infrastructure.connection_probe import DriverConnectionProbe
-from adops.infrastructure.dlt_sync import UnknownConnectionKindError
+from adops.infrastructure.warehouse_connections import UnknownConnectionKindError
 
 
 def closed_port() -> int:

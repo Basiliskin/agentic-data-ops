@@ -46,7 +46,7 @@ from adops.domain.redaction import RuleTimedOut
 from adops.domain.schema_snapshot import BreakingChange, BreakingChangeKind, normalize_column_type
 from adops.domain.secret_reference import SecretReference
 from adops.domain.warehouse_identity import warehouse_identity
-from adops.infrastructure import dlt_sync
+from adops.infrastructure import dlt_sync, pending_load, warehouse_connections
 from adops.infrastructure.adops_store import WarehouseSnapshotStore
 from adops.infrastructure.airbyte_connector import ProgramFailed
 from adops.infrastructure.community_bookmark import saved_bookmark
@@ -461,7 +461,7 @@ def leave_an_unfinished_load(shop: CommunityShop, sync_step: SyncStep, plan: Pii
     pipeline = adapter._warehouse_pipeline(sync_step, shop.warehouse)
     table = sync_step.tables[0]
     read = adapter._community_read(sync_step, table, source)
-    dlt_sync._save_marker(pipeline, adapter._marker(sync_step))
+    pending_load._save_marker(pipeline, adapter._marker(sync_step))
     treatments = plan.treatments(sync_step.name, table.name)
     pipeline.extract(read.resource({}, treatments, plan.salt))
     pipeline.normalize()
@@ -653,7 +653,7 @@ def test_a_killed_incremental_load_is_replayed_and_its_bookmark_sent_next(shop):
     adapter.preflight(sync_step, source, shop.warehouse)
     pipeline = adapter._warehouse_pipeline(sync_step, shop.warehouse)
     read = adapter._community_read(sync_step, sync_step.tables[0], source)
-    dlt_sync._save_marker(pipeline, adapter._marker(sync_step))
+    pending_load._save_marker(pipeline, adapter._marker(sync_step))
     read.resume_from(pipeline)
     pipeline.extract(read.resource({}))
     pipeline.normalize()
@@ -681,7 +681,7 @@ def test_a_connector_crash_after_a_state_keeps_the_previous_bookmark(shop):
 
 def test_a_lost_local_state_folder_restores_the_bookmark_from_the_warehouse(shop):
     run_users(shop, ADA, BOB)
-    shutil.rmtree(dlt_sync.local_state_dir(shop.project, "dev"))
+    shutil.rmtree(warehouse_connections.local_state_dir(shop.project, "dev"))
 
     _, result = run_users(shop, CY)
 
@@ -724,7 +724,7 @@ def test_a_reload_clears_the_bookmark_so_the_next_run_replaces(shop):
 
 
 def test_a_state_folder_moved_aside_for_a_new_warehouse_reads_with_no_bookmark(duckdb_shop):
-    state_dir = dlt_sync.local_state_dir(duckdb_shop.project, "dev")
+    state_dir = warehouse_connections.local_state_dir(duckdb_shop.project, "dev")
     identity = warehouse_identity(DuckDbConnection(type="duckdb", path=WAREHOUSE_FILE))
     ensure_warehouse_identity(state_dir, identity)
     run_users(duckdb_shop, ADA, BOB)
@@ -861,7 +861,7 @@ def test_a_date_bookmark_is_rewound_to_the_start_day(duckdb_shop):
 
 def test_a_lost_local_state_folder_still_backfills_from_the_warehouse_bookmark(duckdb_shop):
     run_users(duckdb_shop, ADA, BOB)
-    shutil.rmtree(dlt_sync.local_state_dir(duckdb_shop.project, "dev"))
+    shutil.rmtree(warehouse_connections.local_state_dir(duckdb_shop.project, "dev"))
 
     duckdb_shop.run(
         incremental_step(), users(duckdb_shop, CY, state_kind="datetime"), rewind=rewind_users()

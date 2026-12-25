@@ -21,8 +21,12 @@ from adops.infrastructure.airbyte_connector import (
     ProcessRunner,
     popen_runner,
 )
-from adops.infrastructure.dlt_sync import duckdb_file, duckdb_file_locked, source_engine
 from adops.infrastructure.mongo_source import ClientFactory, answers_ping, mongo_client
+from adops.infrastructure.warehouse_connections import (
+    duckdb_file,
+    duckdb_file_locked,
+    source_engine,
+)
 
 
 class DriverConnectionProbe:

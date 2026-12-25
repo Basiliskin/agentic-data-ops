@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from adops.application.ports import ResolvedDuckDb
-from adops.infrastructure.dlt_sync import duckdb_file, local_state_dir
+from adops.infrastructure.warehouse_connections import duckdb_file, local_state_dir
 
 
 @dataclass(frozen=True)

@@ -14,7 +14,7 @@ from dlt.destinations.sql_client import SqlClientBase
 from adops.application.ports import ResolvedWarehouse, WarehouseUnreachable
 from adops.domain.branch_environment import BRANCH_PREFIX, STAGE
 from adops.infrastructure.dlt_state_folder import ensure_warehouse_identity
-from adops.infrastructure.dlt_sync import (
+from adops.infrastructure.warehouse_connections import (
     DEFAULT_LAYOUT,
     NAMING,
     local_state_dir,

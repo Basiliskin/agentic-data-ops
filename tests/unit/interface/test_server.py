@@ -64,9 +64,9 @@ from adops.infrastructure.dagster_server import (
 )
 from adops.infrastructure.dbt_transform import profile_renderer
 from adops.infrastructure.disk_space import DiskSpace
-from adops.infrastructure.dlt_sync import duckdb_file
 from adops.infrastructure.otel_export import OtlpRunTelemetry
 from adops.infrastructure.run_liveness import ENVIRONMENT_TAG, LIVENESS_HELD, LIVENESS_TAG
+from adops.infrastructure.warehouse_connections import duckdb_file
 from adops.infrastructure.warehouse_lock import (
     DEFAULT_LOCK_TIMEOUT,
     warehouse_lock,

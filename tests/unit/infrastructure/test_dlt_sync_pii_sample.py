@@ -11,7 +11,7 @@ from adops.application.ports import ResolvedConnection, ResolvedDuckDb, SyncResu
 from adops.domain.pii import PiiTreatment, SampledPiiCount
 from adops.domain.pipeline import SyncStep
 from adops.domain.redaction import BUILTIN_RULES
-from adops.infrastructure import dlt_sync
+from adops.infrastructure import sql_table_load
 from adops.infrastructure.dlt_sync import DltSync
 from adops.infrastructure.pii_redact import Match
 
@@ -202,7 +202,7 @@ def test_loaded_rows_and_types_are_the_same_with_and_without_sampling(tmp_path, 
         with_typed_rows(shop)
 
     result = sampled.sync(typed)
-    monkeypatch.setattr(dlt_sync, "_counted", lambda _sample, row: row)
+    monkeypatch.setattr(sql_table_load, "_counted", lambda _sample, row: row)
     unsampled.sync(typed)
 
     assert result.sampled_pii == (count("typed", "note", "email", 1, 3),)

@@ -7,7 +7,6 @@ import sqlalchemy as sa
 
 from adops.domain.heavy_read import HeavyFacts
 from adops.domain.pipeline import SyncTable
-from adops.infrastructure.dlt_sync import source_engine
 from adops.infrastructure.source_statistics import (
     MSSQL_SIZE,
     MYSQL_SIZE,
@@ -17,6 +16,7 @@ from adops.infrastructure.source_statistics import (
     table_facts,
     table_size,
 )
+from adops.infrastructure.warehouse_connections import source_engine
 
 SENTINEL = "S3NTINEL-statistics"
 LEAKY = f"db.example:5432 password={SENTINEL}"
