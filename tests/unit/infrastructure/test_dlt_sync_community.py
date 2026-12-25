@@ -46,7 +46,7 @@ from adops.domain.redaction import RuleTimedOut
 from adops.domain.schema_snapshot import BreakingChange, BreakingChangeKind, normalize_column_type
 from adops.domain.secret_reference import SecretReference
 from adops.domain.warehouse_identity import warehouse_identity
-from adops.infrastructure import dlt_sync, warehouse_connections
+from adops.infrastructure import dlt_sync, pending_load, warehouse_connections
 from adops.infrastructure.adops_store import WarehouseSnapshotStore
 from adops.infrastructure.airbyte_connector import ProgramFailed
 from adops.infrastructure.community_bookmark import saved_bookmark
@@ -461,7 +461,7 @@ def leave_an_unfinished_load(shop: CommunityShop, sync_step: SyncStep, plan: Pii
     pipeline = adapter._warehouse_pipeline(sync_step, shop.warehouse)
     table = sync_step.tables[0]
     read = adapter._community_read(sync_step, table, source)
-    dlt_sync._save_marker(pipeline, adapter._marker(sync_step))
+    pending_load._save_marker(pipeline, adapter._marker(sync_step))
     treatments = plan.treatments(sync_step.name, table.name)
     pipeline.extract(read.resource({}, treatments, plan.salt))
     pipeline.normalize()
@@ -653,7 +653,7 @@ def test_a_killed_incremental_load_is_replayed_and_its_bookmark_sent_next(shop):
     adapter.preflight(sync_step, source, shop.warehouse)
     pipeline = adapter._warehouse_pipeline(sync_step, shop.warehouse)
     read = adapter._community_read(sync_step, sync_step.tables[0], source)
-    dlt_sync._save_marker(pipeline, adapter._marker(sync_step))
+    pending_load._save_marker(pipeline, adapter._marker(sync_step))
     read.resume_from(pipeline)
     pipeline.extract(read.resource({}))
     pipeline.normalize()

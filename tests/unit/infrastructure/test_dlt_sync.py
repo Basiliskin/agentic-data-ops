@@ -60,18 +60,16 @@ from adops.domain.schema_snapshot import (
     normalize_column_type,
 )
 from adops.domain.warehouse_identity import warehouse_identity
-from adops.infrastructure import dlt_sync, warehouse_connections
+from adops.infrastructure import dlt_sync, pending_load, warehouse_connections
 from adops.infrastructure.adops_store import WarehouseSnapshotStore
 from adops.infrastructure.dlt_state_folder import ensure_warehouse_identity
 from adops.infrastructure.dlt_sync import (
-    SCHEMA_RACE_ATTEMPTS,
     CursorRewind,
     DltSync,
     _resource,
-    _run,
-    should_replay,
 )
 from adops.infrastructure.mongo_feed import MongoFeed
+from adops.infrastructure.pending_load import SCHEMA_RACE_ATTEMPTS, _run, should_replay
 from adops.infrastructure.warehouse_connections import (
     UnknownConnectionKindError,
     _silence_dlt_logger,
@@ -2360,11 +2358,11 @@ def leave_an_unfinished_pii_load(shop: Shop, contacts: SyncStep, plan: PiiPlan |
     pipeline = adapter._warehouse_pipeline(contacts, shop.warehouse)
     table = contacts.tables[0]
     engine = source_engine("sqlite", shop.source)
-    pii = dlt_sync.NO_TABLE_PII
+    pii = pending_load.NO_TABLE_PII
     if plan is not None:
         treatments = plan.treatments(contacts.name, table.name)
-        pii = dlt_sync._TablePii(treatments, plan.salt, adapter._marker(contacts))
-        dlt_sync._save_marker(pipeline, pii.marker)
+        pii = pending_load._TablePii(treatments, plan.salt, adapter._marker(contacts))
+        pending_load._save_marker(pipeline, pii.marker)
     try:
         pipeline.extract(_resource(engine, table, pii))
         pipeline.normalize()
@@ -2398,7 +2396,7 @@ def test_a_pending_load_left_by_an_older_adops_counts_as_made_with_no_pii(shop):
     contacts = with_contacts(shop)
     shop.adapter().sync(contacts, shop.source, shop.warehouse)
     pipeline_dir = shop.project / ".adops" / "dlt" / "dev" / "adops_shop_contacts"
-    (pipeline_dir / dlt_sync.PII_MARKER_FILE).unlink()
+    (pipeline_dir / pending_load.PII_MARKER_FILE).unlink()
     shop.execute("INSERT INTO contacts VALUES (3, 3, 'c@x')")
     leave_an_unfinished_pii_load(shop, contacts, None)
 
@@ -2448,7 +2446,7 @@ def test_the_salt_is_written_nowhere_under_the_state_folder(shop):
 
     state = shop.project / ".adops"
     files = [path for path in state.rglob("*") if path.is_file()]
-    assert any(path.name == dlt_sync.PII_MARKER_FILE for path in files)
+    assert any(path.name == pending_load.PII_MARKER_FILE for path in files)
     assert not [path for path in files if PII_SALT.encode() in path.read_bytes()]
 
 
@@ -2456,7 +2454,7 @@ def test_a_dltsync_without_a_plan_writes_the_empty_plan_marker(shop):
     shop.sync(CUSTOMERS_STEP)
 
     marker = shop.project / ".adops" / "dlt" / "dev" / "adops_shop_customers"
-    assert (marker / dlt_sync.PII_MARKER_FILE).read_text() == dlt_sync.NO_PII
+    assert (marker / pending_load.PII_MARKER_FILE).read_text() == pending_load.NO_PII
 
 
 def mongo_pii(**columns: str) -> PiiPlan:
