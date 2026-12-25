@@ -121,3 +121,4 @@
 - 2026-12-24 | horizon 56 | planned | 2 phases | template of horizon 54 | release 0.15.0 = h55
 - 2026-12-25 | horizon 56 | completed — 2 phases; 0.15.0 on PyPI, tag v0.15.0 on 9204857, ci 51735186347 + pages 51735186585 + release 51737490440 green first run
 - 2026-12-25 | horizon 57 | planned | 5 phases | full path, gate passed (0 blockers, 1 major healed, 9 minor accepted, 4 fixed) | split dlt_sync.py into 6 modules, PR only, no release
+- 2026-12-25 | horizon 57 | completed | 5 phases | dlt_sync.py split 1,202 -> 486 lines into 6 modules; PR #17 merged to main cf0f3d2, CI green, no release

@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-57-split-dlt-sync-load-path-roadmap.json",
   "roadmapRevision": 0,
   "createdAt": "2026-12-25T06:46:56Z",
-  "updatedAt": "2026-12-25T16:07:04Z",
+  "updatedAt": "2026-12-25T16:29:02Z",
   "phases": [
     {
       "phaseId": "split-warehouse-connections",
@@ -301,9 +301,72 @@
     },
     {
       "phaseId": "open-and-merge-the-split-pr",
-      "status": "not-started",
-      "attempts": 0,
-      "compensationInvoked": false
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-25T16:08:26Z",
+      "baseRef": "a1caab67ede1f176a09ddf9eba63f146d946b0f6",
+      "baseDirty": true,
+      "notes": "already dirty at start: tests/.DS_Store, .DS_Store, docs/.DS_Store (not this phase); pushed branch h57-split-dlt-sync-load-module, opened PR #17 (body: dlt_sync.py 1,202 -> 486, names the 6 modules); CI run 51812151166 all 8 jobs green on head a1caab6, no reruns; user said yes to merge in session after CI; merged with gh pr merge --merge --match-head-commit a1caab6 -> merge commit cf0f3d2 on main (parents 52402d8, a1caab6); no source files changed; no version bump/tag/release; graded 10/9/9/10, candid Go; compensation known: git revert -m 1 cf0f3d2 on main (proved clean in scratch worktree)",
+      "unplannedFiles": [
+        "docs/roadmaps/agentic-dataops/horizons/horizon-57-split-dlt-sync-load-path-roadmap.status.json (ledger, uncommitted)"
+      ],
+      "completedAt": "2026-12-25T16:29:02Z",
+      "gateRun": [
+        {
+          "name": "ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ci-pr-17",
+          "command": "gh pr checks 17 (run 51812151166, attempt 1, headSha a1caab6)",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "open-and-merge-the-split-pr",
+        "dimensionScores": [
+          {
+            "dimensionId": "ci-green-on-the-merged-head",
+            "score": 10,
+            "pass": true,
+            "evidence": "All 8 jobs pass on run 51812151166 attempt 1, headSha a1caab6 = cf0f3d2^2; merged after run finished; --match-head-commit a1caab6 guarded the head."
+          },
+          {
+            "dimensionId": "pr-body-line-counts-match-main",
+            "score": 9,
+            "pass": true,
+            "evidence": "Body has 1,202 -> 486; git show cf0f3d2:dlt_sync.py | wc -l = 486; names all 6 modules; attribution line present."
+          },
+          {
+            "dimensionId": "no-release-side-effects",
+            "score": 9,
+            "pass": true,
+            "evidence": "Version files/site unchanged (0.15.0); no tag on cf0f3d2; newest release.yml run is v0.15.0; user's yes before merge orchestrator-reported."
+          },
+          {
+            "dimensionId": "merge-is-revertable",
+            "score": 10,
+            "pass": true,
+            "evidence": "cf0f3d2 has 2 parents; scratch-worktree git revert -m 1 clean, dlt_sync.py back to 1202 and the 6 modules removed; remote branch = merged head."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The 'user said yes before merge' check rests only on the orchestrator's report; nothing in git or GitHub records the question.",
+        "sizeChecks": []
+      }
     }
   ],
   "roadmapTask": "MAP #55 — Split src/adops/infrastructure/dlt_sync.py (1,202 lines) along its real seams into small infrastructure modules, keeping DltSync as the thin coordinator behind the Sync port; behaviour unchanged; finished as a tested PR merged to main, no release."

@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-57-split-dlt-sync-load-path-roadmap.json",
   "roadmapRevision": 0,
   "createdAt": "2026-12-25T06:46:56Z",
-  "updatedAt": "2026-12-25T15:48:32Z",
+  "updatedAt": "2026-12-25T16:27:44Z",
   "phases": [
     {
       "phaseId": "split-warehouse-connections",
@@ -225,22 +225,92 @@
     },
     {
       "phaseId": "split-sql-and-document-loaders",
-      "status": "awaiting-verification",
+      "status": "done",
       "attempts": 1,
       "compensationInvoked": false,
       "startedAt": "2026-12-25T15:28:55Z",
       "baseRef": "0c5ffa672c1d196dd6144992512592d94ea5fd47",
       "baseDirty": true,
-      "notes": "already dirty at start: tests/.DS_Store, .DS_Store, docs/.DS_Store; commit 482503b: new sql_table_load.py (CursorRewind, sample_counter, _resource/_AfterIncremental/_counted/_disposition, _load_table/_load_stream/_load_staged) and document_load.py (document_samples, _unmarked_document_column, _load_documents, _load_staged_documents); dlt_sync.py 1,202 (main) -> 501 lines; tests retargeted (test_community_feed, test_dlt_sync, test_dlt_sync_pii_sample, test_mongo_feed_pii_sample, test_pii_reset, test_run_command). Local: ruff clean, unit 5927 passed cov 100%, e2e test_server and duckdb 4 passed. test_dlt_sync_pii_sample passes WITHOUT the _counted patch (it compares loads only, asserts never depend on the patch), so rubric line 2 cannot hold without an assert change; user chose 2026-12-25 to keep asserts unchanged; throwaway probe proved setattr(sql_table_load,_counted) gives sampled_pii == () and setattr(dlt_sync,_counted) would be a no-op (dlt_sync has no _counted). Connector suites not run: no ADOPS_TEST_* DSNs set.",
+      "notes": "already dirty at start: tests/.DS_Store, .DS_Store, docs/.DS_Store; commit 7f2d9ee: new sql_table_load.py (CursorRewind, sample_counter, _resource/_AfterIncremental/_counted/_disposition, _load_table/_load_stream/_load_staged) and document_load.py (document_samples, _unmarked_document_column, _load_documents, _load_staged_documents); dlt_sync.py 1,202 (main) -> 486 lines; tests retargeted (test_community_feed, test_dlt_sync, test_dlt_sync_pii_sample, test_mongo_feed_pii_sample, test_pii_reset, test_run_command). Local: ruff clean, unit 5927 passed cov 100%, e2e test_server and duckdb 4 passed. test_dlt_sync_pii_sample passes WITHOUT the _counted patch (it compares loads only, asserts never depend on the patch), so rubric line 2 cannot hold without an assert change; user chose 2026-12-25 to keep asserts unchanged; throwaway probe proved setattr(sql_table_load,_counted) gives sampled_pii == () and setattr(dlt_sync,_counted) would be a no-op (dlt_sync has no _counted). Connector suites not run: no ADOPS_TEST_* DSNs set.; graded 9/9/8/9, candid Go; compensation: reset branch to 0c5ffa6 (nothing pushed).",
       "unplannedFiles": [
         "docs/roadmaps/agentic-dataops/discoveries.md"
+      ],
+      "completedAt": "2026-12-25T16:07:04Z",
+      "gradeResult": {
+        "phaseId": "split-sql-and-document-loaders",
+        "dimensionScores": [
+          {
+            "dimensionId": "dlt-sync-is-thin-coordinator",
+            "score": 9,
+            "pass": true,
+            "evidence": "only MissingCommunityFeedError, DltSync, _rule_timed_out; DltSync body diff vs main empty; AST compare of 16 defs identical; dlt_sync.py 486 (main 1202), sql_table_load 156, document_load 99; ruff clean. Not 10: ledger after-count said 501 (fixed to 486)."
+          },
+          {
+            "dimensionId": "import-direction-holds",
+            "score": 9,
+            "pass": true,
+            "evidence": "only environment_warehouse.py:66 imports dlt_sync (CursorRewind, DltSync); no sibling imports; sys.modules check exits 0; tests/connectors unchanged."
+          },
+          {
+            "dimensionId": "counted-patch-retargeted-and-other-patches-intact",
+            "score": 8,
+            "pass": true,
+            "evidence": "line 205 targets sql_table_load; dlt_sync has no _counted; reset_table/MongoFeed/source_engine patches unchanged; imports retargeted in 5 tests. Bullet 2 does not hold: test passes with the patch removed (no assert depends on it); probe with an added sampled_pii==() assert passed, proving the patch reaches its target; user chose to keep asserts unchanged."
+          },
+          {
+            "dimensionId": "loader-behaviour-proven-locally",
+            "score": 9,
+            "pass": true,
+            "evidence": "e2e test_server and duckdb 4 passed (421 s, 69-70 GiB free); no assert/def test_/@pytest lines changed; branch not on remote; moved bodies diff to zero vs main. Not 10: no connector suites (no DSNs set)."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "test_dlt_sync_pii_sample's _counted patch carries no assert: the test passes with the patch deleted, so a later move or rename of _counted could make it patch nothing while staying green.",
+        "sizeChecks": [],
+        "simplerPath": ""
+      },
+      "gateRun": [
+        {
+          "name": "ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "unit-cov",
+          "command": "uv run pytest tests/unit --cov --cov-report=term-missing",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "e2e-duckdb",
+          "command": "uv run pytest tests/e2e -m e2e -k 'test_server and duckdb'",
+          "exit": 0,
+          "pass": true
+        }
       ]
     },
     {
       "phaseId": "open-and-merge-the-split-pr",
-      "status": "not-started",
-      "attempts": 0,
-      "compensationInvoked": false
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-25T16:08:26Z",
+      "baseRef": "a1caab67ede1f176a09ddf9eba63f146d946b0f6",
+      "baseDirty": true,
+      "notes": "already dirty at start: tests/.DS_Store, .DS_Store, docs/.DS_Store (not this phase); pushed branch h57-split-dlt-sync-load-module, opened PR #17 (body: dlt_sync.py 1,202 -> 486, names the 6 modules); CI run 51812151166 all 8 jobs green on head a1caab6, no reruns; user said yes to merge in session after CI; merged with gh pr merge --merge --match-head-commit a1caab6 -> merge commit cf0f3d2 on main (parents 52402d8, a1caab6); no source files changed; no version bump/tag/release",
+      "unplannedFiles": [
+        "docs/roadmaps/agentic-dataops/horizons/horizon-57-split-dlt-sync-load-path-roadmap.status.json (ledger, uncommitted)"
+      ]
     }
   ],
   "roadmapTask": "MAP #55 — Split src/adops/infrastructure/dlt_sync.py (1,202 lines) along its real seams into small infrastructure modules, keeping DltSync as the thin coordinator behind the Sync port; behaviour unchanged; finished as a tested PR merged to main, no release."
