@@ -386,3 +386,4 @@
 - 2026-12-24 | horizon 55 | Warehouse Switch reloads get no extra Staging Copy: only heavy Full Refresh stays staged (h44), Incremental first runs load straight in; Community stays NOT_JUDGED — user choice
 - 2026-12-24 | horizon 55 | Horizon 55 ends with a tested pull request; no version bump, tag or PyPI release — user choice
 - 2026-12-24 | horizon 55 | Stale old ADRs (0004/0017/0019) get dated 'Amended by ADR-0024' notes; original text kept, no renames, no new ADR
+- 2026-12-25 | horizon 56 | 0.15.0 released from 9204857 after two separate user yeses (push, then tag after CI green); ci 51735186347 + pages 51735186585 + release 51737490440 green first run

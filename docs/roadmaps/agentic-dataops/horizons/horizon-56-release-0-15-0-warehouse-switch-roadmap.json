@@ -1,0 +1,528 @@
+{
+  "task": "Ship adops 0.15.0 (horizon 55: Warehouse Switch reloads judged as Heavy Reads with the reason 'reloaded whole because the Warehouse changed', docs fixes) with release wording, upgrade notes, CI-gated tag and PyPI publish; ask before the push and before the tag.",
+  "analysis": {
+    "objective": "Publish adops 0.15.0 to PyPI so that, after a Warehouse Switch, SQL and MongoDB tables a Step reads whole (Full Refresh, or Incremental with no saved cursor) are judged as Heavy Reads with the reason 'reloaded whole because the Warehouse changed' in the Step note, the Heavy Read Stop and the Server Heavy Read Alert. Community tables stay unjudged. The work is merged since v0.14.0 (horizon 55, PR #16, merge 79b67e2, closure be6734b). Same shape as horizon 54: a version bump with public and upgrade wording, then a CI-gated tag and the PyPI publish.",
+    "successDefinition": "(1) One local commit on main sets __version__ = \"0.15.0\". In the same commit README.md (status 0.15.x, new 'Upgrading from 0.14.0' section above the 0.13.0 one), docs/playbooks/upgrade-a-server.md (0.14.0 to 0.15.0 bullet), site/index.html and site/llms-summary.md (dated 0.15 re-check line, scores kept unless a row really changes; the 'still Full Refresh only' wording in the dated 0.12 and 0.13 re-check history made past-tense) say exactly what the code and the horizon 55 decisions allow: a Warehouse Switch reload of a SQL or MongoDB table read whole is a Heavy Read with the reason naming the Warehouse change; a dev run may now be refused after a switch with that reason, and the fix is the usual heavy: approval line in Git; stage and prod run on and the Server sends a Heavy Read Alert; the switch is told by a dlt folder missing from .adops/dlt/<env> and present in a moved-aside sibling stamped for another Warehouse (known limits in ADR-0018); explicit pii/redaction/key-retype reasons win and a backfill stays a backfill; Community tables stay NOT_JUDGED; no extra Staging Copy. Ruff, Identifier Guard, build_site.py (0 broken links, softwareVersion 0.15.0) and the unit gate pass. (2) After the user's yes, push to main; all 8 ci.yml jobs and pages.yml are green on that exact Release Commit. (3) After a second yes, tag v0.15.0 on that commit; release.yml passes its version check and publishes. (4) A clean Python 3.13 venv: pip install adops==0.15.0, adops --version = 0.15.0, adops validate on the pinned-Community Incremental Project from h54 still exits 0 with no .adops/connectors/ folder; the live site shows 0.15.0 and the new wording; neither site text still says Community tables are 'still' Full Refresh only.",
+    "domainShape": "technical",
+    "ubiquitousLanguage": [
+      {
+        "term": "Release Commit",
+        "meaning": "The exact main commit with 0.15.0, all 8 ci.yml jobs and pages.yml green, tagged v0.15.0."
+      },
+      {
+        "term": "Warehouse Switch",
+        "meaning": "A change to an Environment's warehouse: block that changes its Warehouse Identity; the next run moves the old dlt State Folder aside and starts fresh, so every Sync table is read whole."
+      },
+      {
+        "term": "Heavy Read",
+        "meaning": "A Sync table read bigger than the Heavy Limit (ADR-0018); from 0.15.0 this includes the whole read after a Warehouse Switch, with its own reason."
+      },
+      {
+        "term": "Heavy Read Stop",
+        "meaning": "The refusal at the start of a Sync Step for an unapproved or stale Heavy Read in every Environment except stage and prod (from 0.11.0)."
+      },
+      {
+        "term": "Community Source",
+        "meaning": "A type: airbyte Source read through a pinned Airbyte connector; its tables are never judged as Heavy Reads, switch or not."
+      }
+    ],
+    "risks": [
+      "Public wording overclaims: Community tables judged after a switch, a Switch reason when the dlt folder already exists in the new State Folder (ADR-0018 known limits), or a reload approval for stage/prod that never stops them",
+      "Upgraders on dev are surprised by a new refusal after a Warehouse Switch; the notes must say it is the same heavy: approval fix and that nothing changes unless the Warehouse block was edited",
+      "The tag is irreversible and release.yml runs no tests, so CI must be green on the exact tagged SHA",
+      "Release commit swept up stray files (.DS_Store, docs/roadmaps/.tmp)",
+      "A wall-clock-sensitive CI job (e2e at 30 min, connector-community at 15) flakes; one same-commit rerun is allowed, no timeout loosened"
+    ],
+    "outOfScope": [
+      "Any feature or src change other than the one __version__ line",
+      "Heavy: on Community tables, an extra Staging Copy for switch reloads, covering the known Switch-reason limits in ADR-0018",
+      "Loosening any wall-clock assert or CI timeout; a test-fix phase for flaky tests (none known)",
+      "AWS Server trial or a real Community run on the clean install",
+      "Rewriting older ADRs or the 0.10 to 0.14 upgrade notes; open questions h37-h50 in open-questions.txt",
+      "A PR or branch for the release"
+    ],
+    "assumptions": [
+      "Planned from horizon-54-release-0-14-0-community-incremental-roadmap.json as a template (plan --like)",
+      "Release commits go straight on main; the user is asked before the push to main and again before the tag (decisions.md h47, h54)",
+      "horizon 55 already updated GLOSSARY, ADR-0018 and the ADR-0004/0017/0019 amendment notes; none says 'after 0.14.0' or names an unreleased version, so no version-word edits are needed there (grep found none)",
+      "The previous release's proof (clean venv, source-faker 7.2.4 Incremental validate, no .adops/connectors, live-site curl) is reused unchanged"
+    ]
+  },
+  "discoveryFindings": [
+    {
+      "area": "version source",
+      "finding": "The only version literal is src/adops/__init__.py:1 (0.14.0 now); build_site.py reads it for JSON-LD, release.yml compares it with the tag, tests/unit/test_package.py checks installed metadata.",
+      "filePath": "src/adops/__init__.py",
+      "implication": "One-line bump, then uv sync --reinstall-package adops before the unit gate."
+    },
+    {
+      "area": "llms.txt",
+      "finding": "llms.txt is generated into _site/ by scripts/build_site.py from site/llms-summary.md, playbooks, GLOSSARY and ADRs; there is no site/llms.txt source.",
+      "filePath": "scripts/build_site.py",
+      "implication": "Never list site/llms.txt among the files."
+    },
+    {
+      "area": "stale Full Refresh history",
+      "finding": "site/index.html:120-121 and site/llms-summary.md:48,50 still say Community Sources are 'but Full Refresh only' / 'still Full Refresh only' inside the dated 0.12 and 0.13 re-check history (the h54 candid worry; still present on main).",
+      "filePath": "site/llms-summary.md",
+      "implication": "Phase 1 rewrites them in the past tense ('were Full Refresh only at 0.13'), which supersedes the h54 keep-as-history line."
+    },
+    {
+      "area": "Warehouse Switch wording already merged",
+      "finding": "h55 put the switch reason in ADR-0018 (:11, :99, :102), GLOSSARY.md and the ADR-0004/0017/0019 amendment notes; README.md and the site say nothing on it, and upgrade-a-server.md:53 only lists 'a Warehouse switch' as a reload.",
+      "filePath": "docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md",
+      "implication": "Public wording and upgrade notes are the only places left to write."
+    },
+    {
+      "area": "README upgrade notes",
+      "finding": "README.md has '### Upgrading from 0.13.0: Incremental Community tables' at :509 under 'Upgrade a Project to a new adops release'; status line :22 reads 'Status: 0.14.x'.",
+      "filePath": "README.md",
+      "implication": "Add 'Upgrading from 0.14.0' above :509; keep older sections."
+    },
+    {
+      "area": "upgrade playbook",
+      "finding": "docs/playbooks/upgrade-a-server.md holds bullets up to 0.13.0 to 0.14.0 (:45-56).",
+      "filePath": "docs/playbooks/upgrade-a-server.md",
+      "implication": "Add a 0.14.0 to 0.15.0 bullet after it."
+    },
+    {
+      "area": "CI shape",
+      "finding": "ci.yml has 8 jobs; e2e jobs have timeout-minutes 30; connector jobs 15. The 0.14.0 release ran all 8 green first try (e2e Postgres 16m16s, DuckDB 15m18s, connector-community 3m34s).",
+      "filePath": ".github/workflows/ci.yml",
+      "implication": "Record durations; h55 asked to confirm the MariaDB job on the merge."
+    },
+    {
+      "area": "previous release proof",
+      "finding": "h54 proved the same release: ask before push, CI green on the exact SHA, ask before tag, release.yml run, clean 3.13 venv with source-faker 7.2.4 Incremental validate and no .adops/connectors, curl of the live site.",
+      "filePath": "docs/roadmaps/agentic-dataops/horizons/horizon-54-release-0-14-0-community-incremental-roadmap.status.json",
+      "implication": "Reuse the proof steps unchanged."
+    }
+  ],
+  "repoGuards": [
+    {
+      "id": "g1",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (unit)",
+      "effect": "blocks",
+      "enforces": "uv sync --locked, ruff, Identifier Guard, unit tests with 100% branch coverage on Postgres 17",
+      "trigger": "on pull request / push to main",
+      "paths": [],
+      "command": "uv run pytest tests/unit --cov --cov-report=term-missing"
+    },
+    {
+      "id": "g2",
+      "mechanism": "git-hook",
+      "source": ".githooks/pre-commit",
+      "effect": "blocks",
+      "enforces": "Identifier Guard on staged docs/**, *.md, site/**",
+      "trigger": "pre-commit",
+      "paths": [
+        "docs/**",
+        "*.md",
+        "site/**"
+      ],
+      "command": "uv run python scripts/identifier_guard.py --staged"
+    },
+    {
+      "id": "g3",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/release.yml",
+      "effect": "requires",
+      "enforces": "tag == v+__version__; publishes to PyPI at once, no tests",
+      "trigger": "on tag v*",
+      "paths": [
+        "src/adops/__init__.py"
+      ],
+      "command": "uv build && uv publish --trusted-publishing always"
+    },
+    {
+      "id": "g4",
+      "mechanism": "written-rule",
+      "source": "decisions.md h47",
+      "effect": "requires",
+      "enforces": "ask before push to main and again before the tag; release commits straight on main",
+      "trigger": "before git push to main / before git tag",
+      "paths": []
+    },
+    {
+      "id": "g5",
+      "mechanism": "ci-gate",
+      "source": "ci.yml e2e x2",
+      "effect": "blocks",
+      "enforces": "Docker demo e2e within 30 min each",
+      "trigger": "on pull request / push to main",
+      "paths": [
+        "tests/e2e/"
+      ],
+      "command": "uv run pytest tests/e2e -m e2e -k <matrix.select>"
+    },
+    {
+      "id": "g6",
+      "mechanism": "ci-gate",
+      "source": "ci.yml connector jobs x5",
+      "effect": "blocks",
+      "enforces": "real-service connector suites incl. connector-community (< 11 s unreachable assert)",
+      "trigger": "on pull request / push to main",
+      "paths": [
+        "tests/connectors/"
+      ],
+      "command": "uv run pytest tests/connectors -k <kind>"
+    },
+    {
+      "id": "g7",
+      "mechanism": "ci-gate",
+      "source": "pages.yml",
+      "effect": "rewrites",
+      "enforces": "site deploys on every push to main, before any tag",
+      "trigger": "push to main",
+      "paths": [
+        "site/",
+        "docs/",
+        "GLOSSARY.md"
+      ]
+    },
+    {
+      "id": "g8",
+      "mechanism": "written-rule",
+      "source": "decisions.md h39/h45",
+      "effect": "blocks",
+      "enforces": "no skip/xfail of a flaky test; prove by repeated local passes then CI green before the tag",
+      "trigger": "when fixing a flaky test",
+      "paths": [
+        "tests/"
+      ]
+    },
+    {
+      "id": "g9",
+      "mechanism": "written-rule",
+      "source": "decisions.md h1",
+      "effect": "blocks",
+      "enforces": "no pragma: no cover except TYPE_CHECKING",
+      "trigger": "always",
+      "paths": [
+        "src/adops/"
+      ]
+    },
+    {
+      "id": "g10",
+      "mechanism": "written-rule",
+      "source": "decisions.md h5",
+      "effect": "requires",
+      "enforces": "Postgres/connector fixtures fail, never skip, without DSN",
+      "trigger": "on test run",
+      "paths": [
+        "tests/unit/",
+        "tests/connectors/"
+      ]
+    },
+    {
+      "id": "g11",
+      "mechanism": "lint-rule",
+      "source": "test_application_purity.py",
+      "effect": "blocks",
+      "enforces": "domain/application import no framework",
+      "trigger": "on unit test run",
+      "paths": [
+        "src/adops/application/",
+        "src/adops/domain/"
+      ]
+    },
+    {
+      "id": "g12",
+      "mechanism": "lint-rule",
+      "source": "pyproject ruff",
+      "effect": "blocks",
+      "enforces": "E,F,W,I,B,UP, line 100",
+      "trigger": "on lint (CI unit job)",
+      "paths": []
+    },
+    {
+      "id": "g13",
+      "mechanism": "lint-rule",
+      "source": "tests/unit/test_package.py",
+      "effect": "requires",
+      "enforces": "__version__ == installed metadata",
+      "trigger": "on unit test run",
+      "paths": [
+        "src/adops/__init__.py"
+      ]
+    },
+    {
+      "id": "g14",
+      "mechanism": "written-rule",
+      "source": "decisions.md h15",
+      "effect": "blocks",
+      "enforces": "Skills never quote banned commands",
+      "trigger": "on Skill edits",
+      "paths": [
+        "src/adops/templates/"
+      ]
+    }
+  ],
+  "requiredMaterials": [],
+  "phases": [
+    {
+      "id": "bump-version-and-0-15-warehouse-switch-wording",
+      "order": 0,
+      "name": "Change version and Warehouse Switch wording to 0.15.0",
+      "goal": "src/adops/__init__.py says 0.15.0, and README, the two site texts and the upgrade playbook say from 0.15.0 that a Warehouse Switch reload of a SQL or MongoDB table read whole is judged as a Heavy Read with the reason 'reloaded whole because the Warehouse changed' (Step note, Heavy Read Stop in dev and other Environments, Server Heavy Read Alert in stage and prod), Community tables stay unjudged, with upgrade notes giving the dev fix, and the 'still Full Refresh only' wording in the dated 0.12/0.13 site history is made past-tense.",
+      "rationale": "A version on PyPI can never be replaced, so the version line and public wording must be right before publishing. Horizon 55 merged the Warehouse Switch reason but README and the site still say 0.14.x and never mention that a dev run can now be refused after a switch. This is one small slice across the version line and five wording files, built on the 0.14.0 release pattern (horizon 54).",
+      "filesAffected": [
+        "src/adops/__init__.py",
+        "README.md",
+        "site/index.html",
+        "site/llms-summary.md",
+        "docs/playbooks/upgrade-a-server.md",
+        "GLOSSARY.md (only if a grep for 'after 0.14.0' or a stale Warehouse Switch sentence finds one; none expected)"
+      ],
+      "changes": [
+        "Set `__version__ = \"0.15.0\"` in src/adops/__init__.py, then run `uv sync --reinstall-package adops` so the installed metadata agrees. Edit no version tests; they read __version__.",
+        "README.md: change the status line (:22) to 'Status: 0.15.x'. Add an '### Upgrading from 0.14.0: Warehouse Switch reloads count as Heavy Reads' section above the 0.13.0 one (:509), keeping older sections. It says: upgrade the Server first (rebuild per the playbook); nothing reloads and nothing changes on upgrade unless an Environment's warehouse: block is edited; after a Warehouse Switch (for example Postgres to DuckDB) each SQL or MongoDB table read whole (Full Refresh, or Incremental with no saved cursor) is a Heavy Read with the reason 'reloaded whole because the Warehouse changed'; in dev, a Branch Environment or any other name an unapproved or stale one is a Heavy Read Stop shown in the Step note with the heavy: line to paste, the fix being the same heavy: approval in the Pipeline YAML through a pull request as for any Heavy Read; in stage and prod the run goes on and the Server sends a Heavy Read Alert before the read; explicit pii/redaction/key-retype reasons win and a backfill stays a backfill; Community tables stay unjudged and need no approval; known limit: a Step whose dlt folder already exists in the new State Folder is not told as switched (point to ADR-0018). Add one clause to the existing Heavy Read paragraph near :647 or :474 only if it still lists the reload reasons without the switch.",
+        "site/index.html: add a dated '2026-12-24 for 0.15' re-check line to the scorecard caption (:117-122) keeping all scores (say why: a Warehouse Switch now needs a heavy: approval like any other whole read, which changes no score row); reword :121 'Community Sources are still Full Refresh only' to 'Community Sources were Full Refresh only at 0.13' (and :120 'but Full Refresh only' to past-tense 'at 0.12 were Full Refresh only') so the dated history cannot be quoted as current. Change no competitor cell and no price date.",
+        "site/llms-summary.md: make the same past-tense fixes at :48 and :50, add the matching 0.15 re-check line, mirror the scores of index.html; do not create site/llms.txt (build_site.py generates it).",
+        "docs/playbooks/upgrade-a-server.md: after the 0.13.0 to 0.14.0 bullet (:45-56) add a 0.14.0 to 0.15.0 bullet: nothing to fix first, no reload on upgrade; the first run after a Warehouse Switch can now be refused in dev with the Warehouse reason until the usual heavy: line is merged, while stage and prod run on and send a Heavy Read Alert; link to the README section. Keep the older notes.",
+        "Run `grep -rn \"after 0.14.0\\|Full Refresh only\" README.md site GLOSSARY.md docs/adr docs/playbooks` afterwards; the only 'Full Refresh only' hits left must be past-tense and dated, and leave docs/roadmaps alone.",
+        "Claim no more than ships: no Community Switch judgement, no extra Staging Copy for switch reloads, no coverage of a Step whose dlt folder already exists in the new State Folder.",
+        "Run `uv run ruff check`, the unit gate with ADOPS_TEST_POSTGRES_DSN=postgresql://postgres:adops@localhost:55432/postgres, `uv run python scripts/identifier_guard.py` and `uv run python scripts/build_site.py` (0 broken links, softwareVersion 0.15.0). Make one local commit on main with explicit paths, never docs/roadmaps/.tmp or any .DS_Store. Do not push."
+      ],
+      "boundedContext": "Release packaging and public wording",
+      "layer": "cross-cutting",
+      "blastRadius": "small",
+      "inputs": [
+        "Horizon 55 decisions in decisions.md (2026-12-24 lines) and the h55 ledger",
+        "ADR-0018 :11, :99, :102 (Switch reason and its known limits) and GLOSSARY.md Warehouse Switch / Heavy Read entries",
+        "The 0.14.0 release commit 261cee8 as the pattern for the file list",
+        "The user's recorded wish to be asked before the push and the tag"
+      ],
+      "expectedResult": "One local commit on main: version 0.15.0, Warehouse Switch Heavy Read wording and upgrade notes in five files, the site history made past-tense, all local gates green.",
+      "dependsOn": [],
+      "guardNotes": [
+        "g1: the unit gate (100% line and branch) must pass on the commit.",
+        "g2: the pre-commit Identifier Guard scans staged docs/**, *.md and site/** and blocks.",
+        "g3: release.yml compares the tag with __version__.",
+        "g4: do not push in this phase."
+      ],
+      "rubric": [
+        {
+          "id": "version-agrees-everywhere",
+          "label": "0.15.0 reads the same in the package, its metadata and the built site",
+          "ruleStatement": "One version string flows to every place that reports it. 10 = __version__ is 0.15.0, installed metadata agrees, the built site's softwareVersion is 0.15.0 and README says 0.15.x; 8 = all agree but the site build was not rerun after the last wording edit; below 7 = any place still says 0.14.",
+          "passCriteria": [
+            "src/adops/__init__.py contains exactly `__version__ = \"0.15.0\"`.",
+            "After `uv sync --reinstall-package adops`, `uv run python -c \"import importlib.metadata as m; print(m.version('adops'))\"` prints 0.15.0 and tests/unit/test_package.py passes.",
+            "`uv run python scripts/build_site.py` ends with its '0 broken links' line and the generated home page JSON-LD has \"softwareVersion\": \"0.15.0\".",
+            "README.md's status line reads 'Status: 0.15.x.'",
+            "`grep -rn \"0\\.14\\.x\" README.md site` finds nothing."
+          ],
+          "failureExamples": [
+            "Version bumped but uv sync not rerun, so installed metadata still says 0.14.0 and test_package fails.",
+            "build_site.py run before the last site edit, so a broken anchor to the new README section ships.",
+            "Status line left at 0.14.x."
+          ],
+          "minScore": 9
+        },
+        {
+          "id": "only-the-version-line-changes-in-src",
+          "label": "No code or test changes ride along with the release commit",
+          "ruleStatement": "The release commit changes wording and one version literal, nothing else. 10 = `git show --stat HEAD` lists only the planned files and src/ shows only the __version__ line; 8 = same with one extra wording file named in the ledger; below 8 = any other src/ or tests/ change or a stray file.",
+          "passCriteria": [
+            "`git show --stat HEAD` lists no path under tests/, scripts/, .github/ or site/llms.txt.",
+            "`git diff HEAD~1 -- src/` shows exactly one changed line, in src/adops/__init__.py.",
+            "`git show --stat HEAD` lists no file under docs/roadmaps/ and no .DS_Store."
+          ],
+          "failureExamples": [
+            "`git add -A` sweeps in docs/roadmaps/.tmp or tests/.DS_Store.",
+            "A typo fix in a src/ template committed 'while here'.",
+            "A test relaxed to make the unit gate pass."
+          ],
+          "minScore": 9
+        },
+        {
+          "id": "claims-match-what-ships",
+          "label": "Public wording claims exactly what the Warehouse Switch Heavy Read does in 0.15.0",
+          "ruleStatement": "Every new sentence about the switch reason is backed by the horizon 55 decisions, ADR-0018 and the code. 10 = every edited file says: SQL and MongoDB tables read whole after a switch are Heavy Reads with the reason 'reloaded whole because the Warehouse changed'; a dev/Branch run can be refused until the heavy: line is merged; stage and prod run on with a Heavy Read Alert; explicit pii/redaction/key-retype reasons win and a backfill stays a backfill; Community tables stay unjudged; the dlt-folder-already-exists limit is named or linked; 8 = all true but one file omits a limit; below 7 = any over-claim (Community judged, an extra Staging Copy, a stage/prod stop) or any file still saying Community tables are 'still' Full Refresh only. (h54 scored 8 for a limit stated in README but missing in the playbook or site: check each file.)",
+          "passCriteria": [
+            "README, the playbook bullet and the site re-check line each name the dev refusal and the heavy: fix; none says stage or prod stop.",
+            "No edited file says Community tables are judged as Heavy Reads or need heavy: approval after a switch.",
+            "`grep -rn -i \"full refresh only\" site README.md` shows only past-tense dated history lines (0.12, 0.13), none saying 'still'.",
+            "The README section and ADR-0018 :99/:102 agree on the known limit; no sentence contradicts GLOSSARY.md Warehouse Switch."
+          ],
+          "failureExamples": [
+            "README says the switch is judged everywhere but omits that Community stays unjudged.",
+            "Site line says a switch 'needs approval in stage and prod', which only alerts.",
+            "The 0.13 history reworded but llms-summary.md :50 left saying 'still'."
+          ],
+          "minScore": 9
+        },
+        {
+          "id": "upgrade-notes-give-the-order",
+          "label": "Upgraders learn that nothing reloads on upgrade and what a post-switch dev refusal means",
+          "ruleStatement": "A person on 0.14.0 can act on the notes alone. 10 = README and the playbook both say upgrade the Server first; nothing changes unless the warehouse: block is edited; the first run after a switch can be refused in dev with the Warehouse reason until a heavy: line is merged in a pull request; stage and prod only alert; 8 = all facts in one file and the other links to it; below 7 = the dev refusal is missing.",
+          "passCriteria": [
+            "README.md has an 'Upgrading from 0.14.0' section placed above 'Upgrading from 0.13.0'; older sections remain.",
+            "docs/playbooks/upgrade-a-server.md has a 0.14.0 to 0.15.0 bullet after the 0.13.0 to 0.14.0 bullet, which stays, and it links the README section by its real anchor (build_site.py reports 0 broken links).",
+            "Both notes say a Project that edits no warehouse: block gets no change from the upgrade.",
+            "Neither note tells the reader to edit anything before the rebuild."
+          ],
+          "failureExamples": [
+            "Playbook bullet links an anchor that does not exist.",
+            "Notes say 'switch reloads are now judged' without saying what a dev user must do about a refusal.",
+            "The 0.13.0 to 0.14.0 bullet shortened to make room."
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "site-files-stay-in-step",
+          "label": "The two site sources agree with each other and keep scores honest",
+          "ruleStatement": "site/index.html and site/llms-summary.md tell the same story with the same numbers. 10 = both carry a dated 0.15 re-check entry with a reason, identical scores, the 0.12/0.13 history made past-tense in both, competitor rows and price dates untouched, and llms.txt only generated by build_site.py; 8 = same but the re-check entry gives no reason for keeping the scores; below 7 = scores differ between files or site/llms.txt is committed by hand.",
+          "passCriteria": [
+            "The scorecard caption in site/index.html and the re-check history in site/llms-summary.md each gain one dated entry 'for 0.15'.",
+            "The scores in the index.html scorecard (aria-label 'N out of 5') equal the figures in site/llms-summary.md.",
+            "`git diff HEAD~1 -- site/index.html` changes no competitor cell and no price date.",
+            "`git ls-files site | grep llms.txt` finds nothing."
+          ],
+          "failureExamples": [
+            "index.html history fixed but llms-summary.md left, so an LLM still quotes 'still Full Refresh only'.",
+            "A score changed in one file only.",
+            "A competitor cell reworded while editing the caption."
+          ],
+          "minScore": 9
+        }
+      ],
+      "healerHint": "The likeliest failure is a README anchor or an Identifier Guard hit on new prose; rerun build_site.py to find the broken link and rephrase the flagged line, never skip the hook."
+    },
+    {
+      "id": "publish-adops-0-15-0",
+      "order": 1,
+      "name": "Test and publish adops 0.15.0 to PyPI",
+      "goal": "The local commit is pushed to main after the user says yes, all 8 ci.yml jobs and pages.yml pass on that exact Release Commit, and after a second yes tag v0.15.0 on it makes release.yml publish adops 0.15.0. A clean Python 3.13 install then reports 0.15.0 and validates a Project with a pinned Community Source whose table is Incremental without installing a connector.",
+      "rationale": "The publishing workflow runs no tests, so green CI on the tagged commit is the only proof before an upload that can never be replaced. The push also deploys the public site, so the user approves both the push and the tag. This is one small slice across git, CI and PyPI, built on the 0.14.0 publish pattern (horizon 54).",
+      "filesAffected": [
+        "git main branch (push)",
+        "git tag v0.15.0",
+        "docs/roadmaps/agentic-dataops/state.md",
+        "docs/roadmaps/agentic-dataops/decisions.md",
+        "docs/roadmaps/agentic-dataops/horizons/ (the release horizon roadmap files)"
+      ],
+      "changes": [
+        "Read the latest ci.yml run on origin/main first (the horizon 55 merge 79b67e2 and closure be6734b at planning time); if main has moved or a job is red, diagnose before pushing.",
+        "Run the local gates again on the release commit, then ask the user for the go-ahead because the push makes the public site say 0.15.0. After a yes, `git push origin main` (fast-forward, no force).",
+        "Wait until all 8 ci.yml jobs (unit, e2e DuckDB, e2e Postgres, connector-mysql MySQL 8.4, connector-mysql MariaDB 11.4, connector-mssql, connector-mongo, connector-community) and pages.yml are green on that exact commit; record run ids, e2e durations (0.14.0: 16m16s Postgres, 15m18s DuckDB of 30) and connector-community (0.14.0: 3m34s of 15), and watch the MariaDB job that h55 asked to confirm. One rerun of the same commit is allowed for an infrastructure timeout; a real failure is diagnosed and fixed in a new commit, and no wall-clock assert or timeout is loosened. Never tag an older commit.",
+        "Check `git show <sha>:src/adops/__init__.py` reads 0.15.0, then ask the user once more before pushing the tag, quoting the green CI result, because release.yml has no approval step. After a yes, `git tag v0.15.0 <sha>` and `git push origin v0.15.0` as a separate command, and watch release.yml through its version check and publish. On an upload outage, rerun only the failed job.",
+        "In the scratchpad, outside the repo, make a Python 3.13 venv and run `uv pip install --no-cache adops==0.15.0`. Check `adops --version` prints 0.15.0, and that `adops validate` on the small Project with a Community Source pinned to source-faker 7.2.4 and a table with mode: incremental, primary_key and cursor: updated_at exits 0 and creates no .adops/connectors/ install (recreate it from the h54 ledger notes).",
+        "Check with curl that the live home page shows softwareVersion 0.15.0 and the 0.15 re-check line, and that llms.txt carries the 0.15 line and no 'still' Full Refresh only line about Community tables. Record the tag commit and run ids in state.md and one decisions.md line as part of closing the horizon, committed with explicit paths, never docs/roadmaps/.tmp."
+      ],
+      "boundedContext": "Release pipeline (CI, tag, PyPI, GitHub Pages)",
+      "layer": "cross-cutting",
+      "blastRadius": "medium",
+      "inputs": [
+        "The local release commit from the earlier phase",
+        "release.yml with PyPI Trusted Publishing, already working for 0.14.0",
+        "The user's yes before the push to main, and again before the tag"
+      ],
+      "expectedResult": "adops 0.15.0 on PyPI, published from tag v0.15.0 on a main commit whose 8 ci.yml jobs and pages.yml are all green, confirmed by a clean Python 3.13 install that validates a pinned Community Source with an Incremental table.",
+      "dependsOn": [
+        "bump-version-and-0-15-warehouse-switch-wording"
+      ],
+      "guardNotes": [
+        "g1: the unit job must be green on the exact commit before it is tagged.",
+        "g2: the pre-commit Identifier Guard scans the state.md and decisions.md record, which hold only run ids and commit ids.",
+        "g3: release.yml compares the tag with __version__ and publishes at once with no tests.",
+        "g4: ask before git push origin main and again before git push origin v0.15.0.",
+        "g5: the e2e jobs keep timeout-minutes 30.",
+        "g6: connector-community keeps its 11 s unreachable assert and 15-minute timeout.",
+        "g7: pages.yml deploys on the push, before the tag."
+      ],
+      "rubric": [
+        {
+          "id": "tag-only-on-green-release-commit",
+          "label": "v0.15.0 sits on the exact commit whose CI and Pages runs are all green",
+          "ruleStatement": "The tag is placed only after every gate passed on that same SHA. 10 = all 8 ci.yml jobs and pages.yml green on the tagged SHA, the tagged __version__ is 0.15.0, and release.yml's version check and publish passed; 8 = same with one documented infrastructure rerun; below 8 = any job on a different SHA, a red job, or a loosened timeout.",
+          "passCriteria": [
+            "`git rev-list -n1 v0.15.0` equals the SHA pushed to origin/main.",
+            "`gh run list --commit <sha> --workflow ci.yml` shows success, and its jobs are unit, e2e (DuckDB), e2e (Postgres), connector-mysql (mysql 8.4), connector-mysql (mariadb 11.4), connector-mssql, connector-mongo and connector-community, all green.",
+            "`gh run list --commit <sha> --workflow pages.yml` shows success.",
+            "`git show <sha>:src/adops/__init__.py` prints `__version__ = \"0.15.0\"`.",
+            "`gh run list --workflow release.yml` shows a success for v0.15.0, past the 'Tag matches package version' step.",
+            "ci.yml still has `timeout-minutes: 30` on both e2e jobs and 15 on connector jobs (`git diff v0.14.0 v0.15.0 -- .github` is empty)."
+          ],
+          "failureExamples": [
+            "Tag placed on a SHA whose CI run was for the previous commit.",
+            "A flaky job 'fixed' by raising its timeout.",
+            "A second rerun treated as one documented rerun."
+          ],
+          "minScore": 9
+        },
+        {
+          "id": "user-approves-push-and-tag",
+          "label": "The push and the tag each happen only after the user's yes",
+          "ruleStatement": "Two separate approvals gate the two irreversible steps. 10 = the push to main and the tag push each follow their own explicit yes, the tag yes comes after CI is green and quotes its result, and the push is a fast-forward; 8 = both yes answers recorded but one asked before CI finished; below 8 = either step done without its own yes.",
+          "passCriteria": [
+            "The ledger notes name two separate user answers, one before `git push origin main` and one before `git push origin v0.15.0`, with the second after the CI result.",
+            "`git log origin/main --first-parent` shows the push as a fast-forward of the release commit, with no force push.",
+            "release.yml's start time is later than the ci.yml completion time on the tagged SHA.",
+            "The branch push and the tag push are separate commands."
+          ],
+          "failureExamples": [
+            "One yes reused for both the push and the tag.",
+            "`git push --follow-tags` used so the tag rides with the branch.",
+            "The tag question asked while CI is still running."
+          ],
+          "minScore": 9
+        },
+        {
+          "id": "clean-install-validates-community-incremental",
+          "label": "A clean install from PyPI reports 0.15.0 and still validates an Incremental Community table",
+          "ruleStatement": "The published wheel works from an empty environment. 10 = Python 3.13 venv, `adops --version` prints 0.15.0, validate with mode: incremental and cursor: on a pinned Community table exits 0 and creates no .adops/connectors/; 8 = version right but the Community Project was not validated; below 8 = installed from the repo or any extra step needed.",
+          "passCriteria": [
+            "`uv pip install --no-cache adops==0.15.0` runs in a new venv under the scratchpad, outside the repo.",
+            "`adops --version` prints 0.15.0.",
+            "`adops validate` on the Community Project (source-faker 7.2.4, table with mode: incremental and cursor:) exits 0 and `ls .adops/connectors` finds nothing.",
+            "The venv's Python is 3.13 (`python --version`)."
+          ],
+          "failureExamples": [
+            "`uv pip install -e .` from the repo, which proves nothing about the wheel.",
+            "Validate run in the repo's own venv.",
+            "Index lag makes adops==0.15.0 unresolvable and the check is skipped instead of retried."
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "live-site-matches-release",
+          "label": "The live site and llms.txt show 0.15.0 and the new wording, with no 'still Full Refresh only'",
+          "ruleStatement": "The deployed pages say what shipped. 10 = curl of the live home page shows softwareVersion 0.15.0 and the 0.15 re-check line, llms.txt carries it, and neither says Community tables are 'still' Full Refresh only; 8 = home page right, llms.txt checked by a different command; below 8 = any live page still on 0.14. (h54 scored 8 because a literal grep for 'Full Refresh only' hit dated history; phase 1 makes that history past-tense so the grep is clean.)",
+          "passCriteria": [
+            "`curl -s <site url> | grep softwareVersion` prints 0.15.0.",
+            "`curl -s <site url>/llms.txt | grep -ci \"still Full Refresh only\"` prints 0.",
+            "`curl -s <site url>/llms.txt` contains the 0.15 re-check line.",
+            "The closure record in state.md and decisions.md (tag SHA, run ids) is committed with explicit paths and the Identifier Guard passes on it."
+          ],
+          "failureExamples": [
+            "curl done before pages.yml finished so the cache shows 0.14.0.",
+            "llms.txt checked only for the version, not the re-check line.",
+            "The closure commit adds docs/roadmaps/.tmp."
+          ],
+          "minScore": 9
+        }
+      ],
+      "healerHint": "The likeliest failure is a CI infrastructure timeout or a PyPI index lag on the clean install; rerun only that job or wait a few minutes before the install, and never loosen a timeout."
+    }
+  ],
+  "successCriteria": [
+    "(1) One local commit on main sets __version__ = \"0.15.0\". In the same commit README.md (status 0.15.x, new 'Upgrading from 0.14.0' section above the 0.13.0 one), docs/playbooks/upgrade-a-server.md (0.14.0 to 0.15.0 bullet), site/index.html and site/llms-summary.md (dated 0.15 re-check line, scores kept unless a row really changes; the 'still Full Refresh only' wording in the dated 0.12 and 0.13 re-check history made past-tense) say exactly what the code and the horizon 55 decisions allow: a Warehouse Switch reload of a SQL or MongoDB table read whole is a Heavy Read with the reason naming the Warehouse change; a dev run may now be refused after a switch with that reason, and the fix is the usual heavy: approval line in Git; stage and prod run on and the Server sends a Heavy Read Alert; the switch is told by a dlt folder missing from .adops/dlt/<env> and present in a moved-aside sibling stamped for another Warehouse (known limits in ADR-0018); explicit pii/redaction/key-retype reasons win and a backfill stays a backfill; Community tables stay NOT_JUDGED; no extra Staging Copy. Ruff, Identifier Guard, build_site.py (0 broken links, softwareVersion 0.15.0) and the unit gate pass. (2) After the user's yes, push to main; all 8 ci.yml jobs and pages.yml are green on that exact Release Commit. (3) After a second yes, tag v0.15.0 on that commit; release.yml passes its version check and publishes. (4) A clean Python 3.13 venv: pip install adops==0.15.0, adops --version = 0.15.0, adops validate on the pinned-Community Incremental Project from h54 still exits 0 with no .adops/connectors/ folder; the live site shows 0.15.0 and the new wording; neither site text still says Community tables are 'still' Full Refresh only.",
+    "Change version and Warehouse Switch wording to 0.15.0: One local commit on main: version 0.15.0, Warehouse Switch Heavy Read wording and upgrade notes in five files, the site history made past-tense, all local gates green.",
+    "Test and publish adops 0.15.0 to PyPI: adops 0.15.0 on PyPI, published from tag v0.15.0 on a main commit whose 8 ci.yml jobs and pages.yml are all green, confirmed by a clean Python 3.13 install that validates a pinned Community Source with an Incremental table."
+  ],
+  "deferred": [
+    "Any feature or src change other than the one __version__ line",
+    "Heavy: on Community tables, an extra Staging Copy for switch reloads, covering the known Switch-reason limits in ADR-0018",
+    "Loosening any wall-clock assert or CI timeout; a test-fix phase for flaky tests (none known)",
+    "AWS Server trial or a real Community run on the clean install",
+    "Rewriting older ADRs or the 0.10 to 0.14 upgrade notes; open questions h37-h50 in open-questions.txt",
+    "A PR or branch for the release",
+    "Warehouse Switch judging for Community tables — out of scope: they stay NOT_JUDGED (horizon 55 decision)",
+    "Switch-reason limits in ADR-0018 (dlt folder already present in the new State Folder) — a feature fix, not a release item",
+    "Open questions from open-questions.txt (h37-h50: heavy reads, Mongo batching, wall-clock asserts, float hashing) — none gates a release"
+  ],
+  "revision": 0
+}

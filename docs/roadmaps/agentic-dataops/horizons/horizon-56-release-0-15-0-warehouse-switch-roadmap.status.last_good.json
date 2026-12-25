@@ -1,0 +1,84 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-56-release-0-15-0-warehouse-switch-roadmap.json",
+  "roadmapTask": "Ship adops 0.15.0 (horizon 55: Warehouse Switch reloads judged as Heavy Reads with the reason 'reloaded whole because the Warehouse changed', docs fixes) with release wording, upgrade notes, CI-gated tag and PyPI publish; ask before the push and before the tag.",
+  "createdAt": "2026-12-24T19:05:10Z",
+  "updatedAt": "2026-12-25T06:13:43Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "bump-version-and-0-15-warehouse-switch-wording",
+      "status": "done",
+      "attempts": 1,
+      "baseRef": "be6734b7e9f137863b51cde837820e204ec34c0e",
+      "baseDirty": true,
+      "startedAt": "2026-12-24T19:05:10Z",
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/state.md, tests/.DS_Store, .DS_Store, docs/.DS_Store, horizon-56 roadmap json+md | committed 90eca24 (local, not pushed): src/adops/__init__.py, README.md, site/index.html, site/llms-summary.md, docs/playbooks/upgrade-a-server.md — version 0.15.0, README Upgrading from 0.14.0: the Warehouse Switch reason (title differs from the contract suggestion because 0.14.0 already stopped/alerted these tables as first runs; only the reason is new), playbook 0.14.0 to 0.15.0 bullet, 0.15 re-check line + past-tense 0.12/0.13 history in both site files. GLOSSARY unchanged (grep found nothing stale). | preHealRef 90eca2461b21b7b80ff01f2fe7cec9733bcf8784 (first grade 10/10/8/9/10) | healer fix amended into release commit 9204857; re-graded claims-match-what-ships only (8->9), other dimensions carried forward",
+      "gateRun": "uv sync --reinstall-package adops; uv run ruff check; ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov (5927 passed, 100%); uv run python scripts/identifier_guard.py; uv run python scripts/build_site.py (0 broken links, softwareVersion 0.15.0)",
+      "failures": [
+        {
+          "at": "2026-12-24T19:34:58Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "grade",
+          "dimensionIds": [
+            "claims-match-what-ships"
+          ],
+          "detail": "claims-match-what-ships 8 < minScore 9: both site 0.15 re-check lines say \"a big table read whole\" with no SQL/MongoDB qualifier, no Community-unjudged exception, no dlt-folder limit",
+          "resolvedBy": "healer-fix",
+          "resolution": "both site 0.15 lines now say SQL or MongoDB, Community still not judged, and name the dlt-folder first-run-wording limit; re-graded 9"
+        }
+      ],
+      "completedAt": "2026-12-24T19:36:00Z",
+      "gradeResult": {
+        "phaseId": "bump-version-and-0-15-warehouse-switch-wording",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "version-agrees-everywhere",
+            "score": 10,
+            "pass": true,
+            "evidence": "__version__, installed metadata, built-site softwareVersion all 0.15.0; site rebuilt by grader on final tree"
+          },
+          {
+            "dimensionId": "only-the-version-line-changes-in-src",
+            "score": 10,
+            "pass": true,
+            "evidence": "git show --stat HEAD: exactly the 5 planned files; src diff is the one version line"
+          },
+          {
+            "dimensionId": "claims-match-what-ships",
+            "score": 9,
+            "pass": true,
+            "evidence": "re-graded after healer fix: every file names SQL/MongoDB scope, dev refusal + heavy: fix, stage/prod alert only, Community unjudged, dlt-folder limit"
+          },
+          {
+            "dimensionId": "upgrade-notes-give-the-order",
+            "score": 9,
+            "pass": true,
+            "evidence": "README section above 0.13.0, playbook bullet after 0.13->0.14; absolute github link slug checked by hand only"
+          },
+          {
+            "dimensionId": "site-files-stay-in-step",
+            "score": 10,
+            "pass": true,
+            "evidence": "identical dated 0.15 entries with reason, identical scores, competitor cells untouched, no llms.txt committed"
+          }
+        ]
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "site re-check lines lacked SQL/MongoDB qualifier and Community exception (fixed by the healer pass)",
+        "sizeChecks": []
+      }
+    },
+    {
+      "phaseId": "publish-adops-0-15-0",
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "startedAt": "2026-12-25T05:36:17Z",
+      "baseRef": "9204857922e85679e955b968b5faf64e29a10e85",
+      "baseDirty": true,
+      "notes": "already dirty at start: docs/roadmaps/agentic-dataops/state.md, tests/.DS_Store, .DS_Store, docs/.DS_Store, horizon-56 roadmap files | origin/main be6734b green before push (ci 51645733321, pages 51645733173). Local gates on 9204857: uv sync --locked, ruff clean, identifier guard, unit 5927 passed 100% coverage. User yes #1 (push) via AskUserQuestion; pushed be6734b..9204857 fast-forward. CI 51735186347 all 8 jobs green first run (e2e Postgres 15m52s, e2e DuckDB 16m49s of 30; connector-community 4m06s of 15; MariaDB 11.4 1m27s green); pages 51735186585 green. git show 9204857:src/adops/__init__.py = 0.15.0. User yes #2 (tag) after CI green; tag v0.15.0 on 9204857 pushed 06:11:33Z as a separate command; release 51737490440 success (Tag matches package version, Build, Publish). Clean venv Python 3.13.2 in scratchpad: uv pip install --no-cache adops==0.15.0, adops --version 0.15.0, validate on faker Project (source-faker 7.2.4, purchases incremental, primary_key id, cursor updated_at) exit 0, no .adops created. Live home softwareVersion 0.15.0 + 0.15 re-check line; llms.txt has the 0.15 line, Full Refresh only lines only in dated 0.12/0.13 history. Closure: decisions.md + state.md lines appended, committed with explicit paths (local, not pushed)."
+    }
+  ]
+}
