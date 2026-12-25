@@ -2,25 +2,65 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-57-split-dlt-sync-load-path-roadmap.json",
   "roadmapRevision": 0,
   "createdAt": "2026-12-25T06:46:56Z",
-  "updatedAt": "2026-12-25T07:06:08Z",
+  "updatedAt": "2026-12-25T09:05:32Z",
   "phases": [
     {
       "phaseId": "split-warehouse-connections",
-      "status": "awaiting-verification",
+      "status": "done",
       "attempts": 1,
       "compensationInvoked": false,
       "startedAt": "2026-12-25T06:46:56Z",
       "baseRef": "177a9bbbdcd49881dfc639453f835f811e9035f4",
       "baseDirty": true,
-      "notes": "already dirty at start: tests/.DS_Store, .DS_Store, docs/.DS_Store (not this phase). Changed: src/adops/infrastructure/adops_store.py\nsrc/adops/infrastructure/connection_probe.py\nsrc/adops/infrastructure/dbt_transform.py\nsrc/adops/infrastructure/disk_space.py\nsrc/adops/infrastructure/dlt_sync.py\nsrc/adops/infrastructure/environment_warehouse.py\nsrc/adops/infrastructure/postgres_reverse_sync.py\nsrc/adops/infrastructure/warehouse_connections.py\nsrc/adops/infrastructure/warehouse_lock.py\nsrc/adops/infrastructure/warehouse_schemas.py\nsrc/adops/interface/mcp_server.py\ntests/connectors/dialects/sql.py\ntests/e2e/test_server.py\ntests/unit/infrastructure/adops_store/test_adops_store_load_history.py\ntests/unit/infrastructure/adops_store/test_adops_store_snapshots.py\ntests/unit/infrastructure/test_connection_probe.py\ntests/unit/infrastructure/test_dbt_transform.py\ntests/unit/infrastructure/test_dlt_sync.py\ntests/unit/infrastructure/test_dlt_sync_community.py\ntests/unit/infrastructure/test_pii_reset.py\ntests/unit/infrastructure/test_postgres_reverse_sync.py\ntests/unit/infrastructure/test_source_statistics.py\ntests/unit/infrastructure/test_staging_load.py\ntests/unit/infrastructure/test_warehouse_schemas.py\ntests/unit/interface/test_run_command.py\ntests/unit/interface/test_server.py. Moved the connection layer (NAMING..duckdb_file_locked, 14 defs + 6 constants + _silence_dlt_logger call) verbatim into warehouse_connections.py; retargeted 9 src + 14 test importers incl. test_pii_reset.py; dlt_sync imports by name only DEFAULT_LAYOUT, NAMING, duckdb_file, local_state_dir, source_engine, warehouse_client, warehouse_destination. Gates run locally: ruff clean; unit 5927 passed 100% cov; e2e test_server and duckdb 4 passed.",
+      "notes": "already dirty at start: tests/.DS_Store, .DS_Store, docs/.DS_Store (not this phase). Changed: src/adops/infrastructure/adops_store.py\nsrc/adops/infrastructure/connection_probe.py\nsrc/adops/infrastructure/dbt_transform.py\nsrc/adops/infrastructure/disk_space.py\nsrc/adops/infrastructure/dlt_sync.py\nsrc/adops/infrastructure/environment_warehouse.py\nsrc/adops/infrastructure/postgres_reverse_sync.py\nsrc/adops/infrastructure/warehouse_connections.py\nsrc/adops/infrastructure/warehouse_lock.py\nsrc/adops/infrastructure/warehouse_schemas.py\nsrc/adops/interface/mcp_server.py\ntests/connectors/dialects/sql.py\ntests/e2e/test_server.py\ntests/unit/infrastructure/adops_store/test_adops_store_load_history.py\ntests/unit/infrastructure/adops_store/test_adops_store_snapshots.py\ntests/unit/infrastructure/test_connection_probe.py\ntests/unit/infrastructure/test_dbt_transform.py\ntests/unit/infrastructure/test_dlt_sync.py\ntests/unit/infrastructure/test_dlt_sync_community.py\ntests/unit/infrastructure/test_pii_reset.py\ntests/unit/infrastructure/test_postgres_reverse_sync.py\ntests/unit/infrastructure/test_source_statistics.py\ntests/unit/infrastructure/test_staging_load.py\ntests/unit/infrastructure/test_warehouse_schemas.py\ntests/unit/interface/test_run_command.py\ntests/unit/interface/test_server.py. Moved the connection layer (NAMING..duckdb_file_locked, 14 defs + 6 constants + _silence_dlt_logger call) verbatim into warehouse_connections.py; retargeted 9 src + 14 test importers incl. test_pii_reset.py; dlt_sync imports by name only DEFAULT_LAYOUT, NAMING, duckdb_file, local_state_dir, source_engine, warehouse_client, warehouse_destination. Gates run locally: ruff clean; unit 5927 passed 100% cov; e2e test_server and duckdb 4 passed. Graded by fresh helper: 10/9/9/10, candid Go. Compensation: revert 798e86f on the branch.",
       "unplannedFiles": [],
-      "gateRun": "uv run ruff check; ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov --cov-report=term-missing; uv run pytest tests/e2e -m e2e -k \"test_server and duckdb\""
+      "gateRun": "ruff; identifier_guard; uv sync --locked + wheel; unit+cov 100% (5927 passed); e2e test_server and duckdb (4 passed); g7 connectors not run locally (no DSNs) - CI on PR",
+      "completedAt": "2026-12-25T07:19:02Z",
+      "gradeResult": {
+        "phaseId": "split-warehouse-connections",
+        "dimensionScores": [
+          {
+            "dimensionId": "connections-module-stands-alone",
+            "score": 10,
+            "pass": true,
+            "evidence": "AST walk: exactly the 20 moved names + _silence_dlt_logger() call, only imports otherwise; all greps and the sys.modules check pass"
+          },
+          {
+            "dimensionId": "importers-retargeted-everywhere",
+            "score": 9,
+            "pass": true,
+            "evidence": "no moved name imported from dlt_sync anywhere; test_pii_reset retargeted; ruff clean, no noqa"
+          },
+          {
+            "dimensionId": "monkeypatch-targets-still-bite",
+            "score": 9,
+            "pass": true,
+            "evidence": "bare source_engine calls in DltSync; community patch line 287 unchanged; SOURCE_ENGINES setitem on warehouse_connections; unit green"
+          },
+          {
+            "dimensionId": "moved-code-byte-identical",
+            "score": 10,
+            "pass": true,
+            "evidence": "AST segment compare vs 177a9bb: 0 diffs over all moved items; no test assert/name/fixture line changed; e2e 4 passed"
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "Nothing enforces that warehouse_connections never imports dlt_sync; a later phase could add a cycle unnoticed.",
+        "sizeChecks": []
+      }
     },
     {
       "phaseId": "split-pending-load",
-      "status": "not-started",
-      "attempts": 0,
-      "compensationInvoked": false
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-25T08:45:46Z",
+      "baseRef": "e4bc79763ea1b2641939c1c5711ef212d5ace868",
+      "baseDirty": true,
+      "notes": "Already dirty at start: tests/.DS_Store, .DS_Store, docs/.DS_Store (not this phase). Commit 625a7aa. Changed: src/adops/infrastructure/pending_load.py (new), src/adops/infrastructure/dlt_sync.py, tests/unit/infrastructure/test_dlt_sync.py, tests/unit/infrastructure/test_dlt_sync_community.py. Moved verbatim (scripted line-range move; AST compare vs e4bc797: 18 items, 0 diffs) DLT_TABLE_PREFIX, PII_MARKER_FILE, NO_PII, SCHEMA_RACE_ATTEMPTS, is_schema_race, _TablePii, NO_TABLE_PII and _run.._save_cursor into pending_load.py; dlt_sync imports by name NO_TABLE_PII, _TablePii, _finish_pending_load, _remove_loaded_packages, _run, _save_cursor, _save_marker. Tests retargeted; 2 assert lines changed only by dlt_sync.X -> pending_load.X reference retargets (PII_MARKER_FILE, NO_PII), as the contract requires. Gates run locally: ruff clean; unit 5927 passed 100% cov (Postgres DSN set; pending/killed/marker/replay 19 passed, 0 skipped); e2e test_server and duckdb 4 passed; connectors mysql 41, mssql 39, mongodb 43 passed (mongo:8 throwaway on 57017). Compensation: revert 625a7aa on the branch."
     },
     {
       "phaseId": "split-source-reads-and-measurement",
