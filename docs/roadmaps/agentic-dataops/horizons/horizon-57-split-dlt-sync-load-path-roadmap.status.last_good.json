@@ -2,17 +2,19 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-57-split-dlt-sync-load-path-roadmap.json",
   "roadmapRevision": 0,
   "createdAt": "2026-12-25T06:46:56Z",
-  "updatedAt": "2026-12-25T06:46:56Z",
+  "updatedAt": "2026-12-25T07:06:08Z",
   "phases": [
     {
       "phaseId": "split-warehouse-connections",
-      "status": "in-progress",
+      "status": "awaiting-verification",
       "attempts": 1,
       "compensationInvoked": false,
       "startedAt": "2026-12-25T06:46:56Z",
       "baseRef": "177a9bbbdcd49881dfc639453f835f811e9035f4",
       "baseDirty": true,
-      "notes": "already dirty at start: tests/.DS_Store, .DS_Store, docs/.DS_Store (not this phase)"
+      "notes": "already dirty at start: tests/.DS_Store, .DS_Store, docs/.DS_Store (not this phase). Changed: src/adops/infrastructure/adops_store.py\nsrc/adops/infrastructure/connection_probe.py\nsrc/adops/infrastructure/dbt_transform.py\nsrc/adops/infrastructure/disk_space.py\nsrc/adops/infrastructure/dlt_sync.py\nsrc/adops/infrastructure/environment_warehouse.py\nsrc/adops/infrastructure/postgres_reverse_sync.py\nsrc/adops/infrastructure/warehouse_connections.py\nsrc/adops/infrastructure/warehouse_lock.py\nsrc/adops/infrastructure/warehouse_schemas.py\nsrc/adops/interface/mcp_server.py\ntests/connectors/dialects/sql.py\ntests/e2e/test_server.py\ntests/unit/infrastructure/adops_store/test_adops_store_load_history.py\ntests/unit/infrastructure/adops_store/test_adops_store_snapshots.py\ntests/unit/infrastructure/test_connection_probe.py\ntests/unit/infrastructure/test_dbt_transform.py\ntests/unit/infrastructure/test_dlt_sync.py\ntests/unit/infrastructure/test_dlt_sync_community.py\ntests/unit/infrastructure/test_pii_reset.py\ntests/unit/infrastructure/test_postgres_reverse_sync.py\ntests/unit/infrastructure/test_source_statistics.py\ntests/unit/infrastructure/test_staging_load.py\ntests/unit/infrastructure/test_warehouse_schemas.py\ntests/unit/interface/test_run_command.py\ntests/unit/interface/test_server.py. Moved the connection layer (NAMING..duckdb_file_locked, 14 defs + 6 constants + _silence_dlt_logger call) verbatim into warehouse_connections.py; retargeted 9 src + 14 test importers incl. test_pii_reset.py; dlt_sync imports by name only DEFAULT_LAYOUT, NAMING, duckdb_file, local_state_dir, source_engine, warehouse_client, warehouse_destination. Gates run locally: ruff clean; unit 5927 passed 100% cov; e2e test_server and duckdb 4 passed.",
+      "unplannedFiles": [],
+      "gateRun": "uv run ruff check; ADOPS_TEST_POSTGRES_DSN=... uv run pytest tests/unit --cov --cov-report=term-missing; uv run pytest tests/e2e -m e2e -k \"test_server and duckdb\""
     },
     {
       "phaseId": "split-pending-load",
