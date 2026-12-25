@@ -11,7 +11,8 @@ from adops.application.ports import ResolvedDuckDb, ResolvedMongo
 from adops.domain.pii import PiiTreatment, SampledPiiCount
 from adops.domain.pipeline import SyncStep
 from adops.domain.redaction import BUILTIN_RULES, resolve
-from adops.infrastructure.dlt_sync import DltSync, document_samples
+from adops.infrastructure.dlt_sync import DltSync
+from adops.infrastructure.document_load import document_samples
 from adops.infrastructure.mongo_feed import MongoFeed
 from adops.infrastructure.pii_redact import Match
 

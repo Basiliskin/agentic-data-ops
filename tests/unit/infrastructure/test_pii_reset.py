@@ -19,10 +19,11 @@ from adops.domain.pii import PiiTreatment
 from adops.domain.pipeline import SyncStep
 from adops.domain.schema_snapshot import normalize_column_type
 from adops.infrastructure import dlt_sync, pii_reset
-from adops.infrastructure.dlt_sync import DltSync, _resource
+from adops.infrastructure.dlt_sync import DltSync
 from adops.infrastructure.mongo_cursor import saved_cursor
 from adops.infrastructure.mongo_feed import MongoFeed
 from adops.infrastructure.pii_reset import ABORTED_FOR_RELOAD
+from adops.infrastructure.sql_table_load import _resource
 from adops.infrastructure.warehouse_connections import source_engine
 
 SALT = "pepper-for-reset-tests"

@@ -66,10 +66,10 @@ from adops.infrastructure.dlt_state_folder import ensure_warehouse_identity
 from adops.infrastructure.dlt_sync import (
     CursorRewind,
     DltSync,
-    _resource,
 )
 from adops.infrastructure.mongo_feed import MongoFeed
 from adops.infrastructure.pending_load import SCHEMA_RACE_ATTEMPTS, _run, should_replay
+from adops.infrastructure.sql_table_load import _resource
 from adops.infrastructure.warehouse_connections import (
     UnknownConnectionKindError,
     _silence_dlt_logger,

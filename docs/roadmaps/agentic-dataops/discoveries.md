@@ -361,3 +361,4 @@
 - 2026-12-25 | horizon 57 | test_dlt_sync_pii_sample.py:205 patches dlt_sync._counted, which _resource looks up in its own module: moving _resource silently makes that test test nothing
 - 2026-12-25 | horizon 57 | dlt_sync calls _silence_dlt_logger() at import time; the 9 other src modules importing dlt_sync get the dlt log silencing only as that side effect
 - 2026-12-25 | horizon 57 | Choosing staged tables lives in domain/heavy_read.py (STAGED_OUTCOMES) and application/heavy_reads.py, tied to heavy verdicts: MAP #56 will change those, not only the split modules
+- 2026-12-25 | horizon 57 | missed-prereq: test_dlt_sync_pii_sample _counted patch test passes with or without the patch (compares loads only); probe proved sql_table_load target works — plan assumed the test would fail

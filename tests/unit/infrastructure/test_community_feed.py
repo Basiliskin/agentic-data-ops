@@ -26,9 +26,9 @@ from adops.infrastructure.community_feed import (
     connector_name,
     stream_facts,
 )
-from adops.infrastructure.dlt_sync import sample_counter
 from adops.infrastructure.pii_redact import hash_value
 from adops.infrastructure.pii_sample import PiiSampleCounter
+from adops.infrastructure.sql_table_load import sample_counter
 
 
 def step(*tables: str, name: str = "faker") -> SyncStep:
