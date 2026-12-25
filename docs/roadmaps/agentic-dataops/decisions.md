@@ -387,3 +387,6 @@
 - 2026-12-24 | horizon 55 | Horizon 55 ends with a tested pull request; no version bump, tag or PyPI release — user choice
 - 2026-12-24 | horizon 55 | Stale old ADRs (0004/0017/0019) get dated 'Amended by ADR-0024' notes; original text kept, no renames, no new ADR
 - 2026-12-25 | horizon 56 | 0.15.0 released from 9204857 after two separate user yeses (push, then tag after CI green); ci 51735186347 + pages 51735186585 + release 51737490440 green first run
+- 2026-12-25 | horizon 57 | dlt_sync.py split moves code unchanged into 6 infrastructure modules; DltSync stays the one Sync adapter and imports by name what it uses — user choice: full split now
+- 2026-12-25 | horizon 57 | No re-export shim when splitting dlt_sync: importers and tests are pointed at the new module in the phase that moves a name; only DltSync and CursorRewind stay in dlt_sync
+- 2026-12-25 | horizon 57 | h57 done bar: 100% unit coverage and local e2e test_server and duckdb per phase, then a PR with all 8 CI jobs green, merged after asking the user; no version bump or release — user choice
