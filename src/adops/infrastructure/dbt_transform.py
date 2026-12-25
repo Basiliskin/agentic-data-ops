@@ -24,7 +24,7 @@ from adops.application.ports import (
 from adops.domain.branch_environment import raw_schema_var
 from adops.domain.transform import DbtTestFacts, DbtTestStatus, TransformStep
 from adops.infrastructure.connection_probe import DriverConnectionProbe
-from adops.infrastructure.dlt_sync import UnknownConnectionKindError, duckdb_file
+from adops.infrastructure.warehouse_connections import UnknownConnectionKindError, duckdb_file
 from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT, dbt_lock
 
 PASSWORD_ENV = "ADOPS_DBT_WAREHOUSE_PASSWORD"

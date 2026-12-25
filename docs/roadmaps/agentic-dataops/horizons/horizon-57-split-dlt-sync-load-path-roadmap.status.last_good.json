@@ -1,0 +1,43 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-57-split-dlt-sync-load-path-roadmap.json",
+  "roadmapRevision": 0,
+  "createdAt": "2026-12-25T06:46:56Z",
+  "updatedAt": "2026-12-25T06:46:56Z",
+  "phases": [
+    {
+      "phaseId": "split-warehouse-connections",
+      "status": "in-progress",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-25T06:46:56Z",
+      "baseRef": "177a9bbbdcd49881dfc639453f835f811e9035f4",
+      "baseDirty": true,
+      "notes": "already dirty at start: tests/.DS_Store, .DS_Store, docs/.DS_Store (not this phase)"
+    },
+    {
+      "phaseId": "split-pending-load",
+      "status": "not-started",
+      "attempts": 0,
+      "compensationInvoked": false
+    },
+    {
+      "phaseId": "split-source-reads-and-measurement",
+      "status": "not-started",
+      "attempts": 0,
+      "compensationInvoked": false
+    },
+    {
+      "phaseId": "split-sql-and-document-loaders",
+      "status": "not-started",
+      "attempts": 0,
+      "compensationInvoked": false
+    },
+    {
+      "phaseId": "open-and-merge-the-split-pr",
+      "status": "not-started",
+      "attempts": 0,
+      "compensationInvoked": false
+    }
+  ],
+  "roadmapTask": "MAP #55 — Split src/adops/infrastructure/dlt_sync.py (1,202 lines) along its real seams into small infrastructure modules, keeping DltSync as the thin coordinator behind the Sync port; behaviour unchanged; finished as a tested PR merged to main, no release."
+}

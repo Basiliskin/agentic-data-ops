@@ -6,7 +6,7 @@ from typing import Any
 import sqlalchemy as sa
 
 from adops.application.ports import ResolvedConnection
-from adops.infrastructure.dlt_sync import source_engine
+from adops.infrastructure.warehouse_connections import source_engine
 
 PRIMARY_KEY = "id"
 INTEGER_TYPE = "integer"

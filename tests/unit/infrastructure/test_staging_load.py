@@ -13,13 +13,14 @@ from adops.application.run_pipeline import SyncFailedError
 from adops.domain.branch_environment import SchemaLayout
 from adops.domain.pii import PiiTreatment
 from adops.domain.pipeline import SyncStep
-from adops.infrastructure.dlt_sync import DltSync, local_state_dir, warehouse_destination
+from adops.infrastructure.dlt_sync import DltSync
 from adops.infrastructure.staging_load import (
     REPLACE_STRATEGY,
     open_staging,
     staging_pipeline_name,
     staging_schema,
 )
+from adops.infrastructure.warehouse_connections import local_state_dir, warehouse_destination
 
 CUSTOMERS = {"name": "customers", "mode": "full_refresh", "primary_key": "id"}
 ORDERS = {"name": "orders", "mode": "full_refresh", "primary_key": "id"}

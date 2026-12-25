@@ -23,7 +23,7 @@ from adops.infrastructure.adops_store import (
     ReadOnlySnapshotStoreError,
     WarehouseSnapshotStore,
 )
-from adops.infrastructure.dlt_sync import warehouse_destination
+from adops.infrastructure.warehouse_connections import warehouse_destination
 
 ORDERS = TableShape({"id": "integer", "amount": "numeric(10, 2)"})
 ORDERS_RETYPED = TableShape({"id": "bigint", "amount": "numeric(12, 2)", "note": "text"})

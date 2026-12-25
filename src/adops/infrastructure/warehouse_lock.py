@@ -16,7 +16,7 @@ from adops.application.ports import (
     WarehouseLocked,
     WarehouseUnreachable,
 )
-from adops.infrastructure.dlt_sync import duckdb_file, duckdb_file_locked
+from adops.infrastructure.warehouse_connections import duckdb_file, duckdb_file_locked
 
 DEFAULT_LOCK_TIMEOUT = 30 * 60
 DEFAULT_POLL_SECONDS = 1.0

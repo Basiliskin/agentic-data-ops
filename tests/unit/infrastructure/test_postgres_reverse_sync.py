@@ -20,8 +20,8 @@ from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.reverse_sync_diff import compute_diff
 from adops.domain.transform import TransformStep
 from adops.infrastructure.dbt_transform import TARGET_SCHEMA, DbtTransform
-from adops.infrastructure.dlt_sync import warehouse_destination
 from adops.infrastructure.postgres_reverse_sync import PostgresReverseSync
+from adops.infrastructure.warehouse_connections import warehouse_destination
 
 MODEL = "customer_stats"
 BRANCH_ANALYTICS = "br_x__analytics"

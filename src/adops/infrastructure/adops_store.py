@@ -24,7 +24,11 @@ from adops.domain.freshness import AlertedState
 from adops.domain.pii import ColumnTreatment, PiiTreatment
 from adops.domain.redaction import Redaction
 from adops.domain.schema_snapshot import TableShape
-from adops.infrastructure.dlt_sync import DEFAULT_LAYOUT, duckdb_file, warehouse_destination
+from adops.infrastructure.warehouse_connections import (
+    DEFAULT_LAYOUT,
+    duckdb_file,
+    warehouse_destination,
+)
 from adops.infrastructure.warehouse_schemas import (
     create_adops_tables,
     scratch_client,

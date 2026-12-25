@@ -60,23 +60,25 @@ from adops.domain.schema_snapshot import (
     normalize_column_type,
 )
 from adops.domain.warehouse_identity import warehouse_identity
-from adops.infrastructure import dlt_sync
+from adops.infrastructure import dlt_sync, warehouse_connections
 from adops.infrastructure.adops_store import WarehouseSnapshotStore
 from adops.infrastructure.dlt_state_folder import ensure_warehouse_identity
 from adops.infrastructure.dlt_sync import (
     SCHEMA_RACE_ATTEMPTS,
     CursorRewind,
     DltSync,
-    UnknownConnectionKindError,
     _resource,
     _run,
+    should_replay,
+)
+from adops.infrastructure.mongo_feed import MongoFeed
+from adops.infrastructure.warehouse_connections import (
+    UnknownConnectionKindError,
     _silence_dlt_logger,
     duckdb_file,
-    should_replay,
     source_engine,
     warehouse_destination,
 )
-from adops.infrastructure.mongo_feed import MongoFeed
 
 SENTINEL_PASSWORD = "s3cr3t-dlt-sentinel"
 SENTINEL_CURSOR = 918273645
@@ -1583,7 +1585,7 @@ def test_one_sync_picks_each_steps_source_engine_from_its_source_type(shop, monk
         return engine
 
     for kind in ("mysql", "mssql"):
-        monkeypatch.setitem(dlt_sync.SOURCE_ENGINES, kind, recording(kind))
+        monkeypatch.setitem(warehouse_connections.SOURCE_ENGINES, kind, recording(kind))
     adapter = DltSync(shop.project, "shop", environment="dev", warehouse_kind="duckdb")
     orders = step(INCREMENTAL_ORDERS)
     customers = step(FULL_REFRESH_CUSTOMERS, name="customers")

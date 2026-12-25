@@ -34,8 +34,8 @@ from adops.infrastructure.adops_store import (
     WarehouseLoadHistoryStore,
     WarehouseSnapshotStore,
 )
-from adops.infrastructure.dlt_sync import warehouse_destination
 from adops.infrastructure.staging_load import staging_schema
+from adops.infrastructure.warehouse_connections import warehouse_destination
 from adops.infrastructure.warehouse_lock import PIPELINE_LOCK_NAMESPACE
 from adops.infrastructure.warehouse_schemas import (
     ADOPS_DDL_LOCK_KEY,

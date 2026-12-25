@@ -49,7 +49,8 @@ from adops.infrastructure.dbt_transform import (
     render_duckdb_profile,
     render_postgres_profile,
 )
-from adops.infrastructure.dlt_sync import DltSync, UnknownConnectionKindError
+from adops.infrastructure.dlt_sync import DltSync
+from adops.infrastructure.warehouse_connections import UnknownConnectionKindError
 from adops.infrastructure.warehouse_lock import dbt_lock
 
 PASSWORD = "s3cr3t-dbt-warehouse-sentinel"
