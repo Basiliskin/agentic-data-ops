@@ -54,7 +54,11 @@
   Switch a big SQL or MongoDB table read whole is a Heavy Read named for the switch, stopped in
   dev and Branch Environments until a heavy: approval is merged and alerted in stage and prod;
   Community tables are still not judged, and a Step whose dlt folder already exists in the new
-  State Folder gets the plain first-run reason; still one VM and no failover) against
+  State Folder gets the plain first-run reason; still one VM and no failover; re-checked
+  2026-12-26 for 0.16, scores kept: reliability, as Steps no longer share a staging schema, so one
+  heavy load cannot drop another's rows, and rows left by a killed run no longer reach a heavy
+  table before its Checks, but light tables still have no Yesterday's Table guarantee; still one VM
+  and no failover) against
   mature SaaS taken together, then
   a feature table against Fivetran, dbt Cloud, Dagster+, Hightouch, Monte Carlo and DIY Airbyte +
   Airflow.

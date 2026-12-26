@@ -64,6 +64,23 @@ rebuild.
   whose dlt folder already exists in the new State Folder gets the plain first-run reason. The
   details are in the README's
   [Upgrading from 0.14.0](https://github.com/Basiliskin/agentic-data-ops#upgrading-from-0140-the-warehouse-switch-reason).
+- For 0.15.0 to 0.16.0 rebuild the Server first; there is nothing to edit before this rebuild and no
+  reload on upgrade, but a table can change without an edit. New values of a type change you accepted
+  earlier now always go to `<column>__v_<type>`, even when they fit the old column; the
+  primary key of a SQL or Community table is the exception and keeps its own column. To see which
+  columns this touches before the rebuild, run `grep -rn retyped pipelines/accepted/` in the Project.
+  After the first runs, point dbt models and declared Checks at the new column: a `not_null` Check on
+  the old one fails (on an Incremental table from the first run that loads new rows), and an
+  `accepted_values` Check on it passes without judging the new values. Two clean-ups are by hand, once. An
+  old shared `heavy_<source>` schema may remain, because a Step's next heavy load drops only its own
+  tables from it: run `DROP SCHEMA heavy_<source> CASCADE`, but only once every Server and Project
+  runs 0.16.0. A dev table stuck on an accepted `pii: hash` of a number column, which only a heavy
+  load had ever filled, needs `DROP TABLE raw_<source>.<table>`; the next run loads it hashed. The
+  known limits: a renamed, removed or no longer heavy Step leaves its last Staging Copy behind;
+  removing `pii: hash` from a number column sends new values to a new column; a MongoDB cursor
+  retyped with a `columns:` pin is read again from the change on every run; and a MongoDB field such
+  as `Region__c` still gets an extra empty `region_c` column. The details are in the README's
+  [Upgrading from 0.15.0](https://github.com/Basiliskin/agentic-data-ops#upgrading-from-0150-staged-loads-and-type-changes).
 
 ## Rebuild the Server at the merged commit
 

@@ -19,7 +19,7 @@ One `uv tool install adops` gives you the whole data pipeline: extract and load,
 schedule, deploy and reverse sync, already wired together. You don't have to connect a loader (such
 as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yourself.
 
-> **Status: 0.15.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
+> **Status: 0.16.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
 > through GitHub (pull request → stage → release → prod) is proven on real self-hosted runners.
 > `adops init` starts your own Project with a working Starter Pipeline, and `adops upgrade` keeps
 > it current. Docs and a comparison with SaaS tools: https://basiliskin.github.io/agentic-data-ops/
@@ -505,6 +505,53 @@ before each such read, on every run until the table is approved. The exact rules
 [ADR-0018](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md).
 
 ## Upgrade a Project to a new adops release
+
+### Upgrading from 0.15.0: staged loads and type changes
+
+0.16.0 fixes faults in how a heavy Full Refresh table loads through its hidden Staging Copy, and in
+how an accepted type change loads. Unlike 0.15.0, this upgrade can change a table without any edit
+from you. It reloads nothing by itself, and a Project that never accepted a type change sees no new
+column.
+
+Upgrade the Server first: rebuild it for 0.16.0 as in
+[Upgrade a Server](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/playbooks/upgrade-a-server.md).
+There is nothing to edit before the rebuild. Then check these three things:
+
+1. **A type change you accepted earlier may now show a new column.** New values that happened to fit
+   the old column (text `12` in a `bigint` column) used to go on loading into it. From the first run
+   on 0.16.0 they go to `<column>__v_<type>`, for example `amount__v_text`. A decimal column that
+   grew works the same way (`price__v_decimal`). The old column stays but gets no new values: on a
+   Full Refresh table it is empty in every row, on an Incremental table only in the new rows. So
+   point dbt models and declared Checks at the new column. Until you do, a `not_null` Check on the
+   old column fails (on an Incremental table from the first run that loads new rows), and an
+   `accepted_values` Check on it passes without judging the new values. The exception is the primary
+   key of a SQL or Community table, which keeps its own column; a MongoDB `_id` does not. To find
+   the columns before you upgrade, run `grep -rn retyped pipelines/accepted/` in the Project: type
+   changes accepted for dev, stage or prod are recorded there. One accepted with
+   `adops accept-schema --branch` is not, so check that Branch Environment's tables yourself.
+2. **An old shared `heavy_<source>` schema may remain.** Each Step now has a staging schema of its
+   own, `heavy_<source>_<token>`. A Step's next heavy load drops only its own tables from the old
+   schema, because an older adops version may still be loading there. Once every Server and Project
+   runs 0.16.0, and not before, drop it by hand: `DROP SCHEMA heavy_<source> CASCADE`.
+3. **A dev table may be stuck on an accepted `pii: hash`.** This happens when the hash of a number
+   column was accepted under an older version, on a table that only a heavy load had ever filled: its
+   load keeps failing. Drop the table by hand once (`DROP TABLE raw_<source>.<table>`); the next run
+   loads it hashed.
+
+The known limits:
+
+- A Step that is renamed, removed or no longer heavy does not drop a Staging Copy it left behind;
+  drop that schema by hand.
+- Removing `pii: hash` from a loaded number column sends the new plain values to a new column
+  (`phone__v_bigint`) and leaves the old one empty.
+- A MongoDB cursor whose type was changed with a `columns:` pin loads the right rows, but each run
+  reads everything since the change again.
+
+These, and how to find a leftover schema, are in
+[ADR-0018](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md).
+One older MongoDB limit is not fixed in 0.16.0 either: a field with a double underscore in its name
+(`Region__c`) loads into `region__c` but also gets an empty `region_c` column, and a `not_null` Check
+on `region_c` fails.
 
 ### Upgrading from 0.14.0: the Warehouse Switch reason
 
