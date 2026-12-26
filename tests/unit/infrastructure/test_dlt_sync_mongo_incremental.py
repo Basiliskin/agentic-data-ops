@@ -20,7 +20,7 @@ from adops.application.ports import (
     StepStatus,
 )
 from adops.application.run_pipeline import PlannedStep, SyncFailedError, run_step
-from adops.domain.checks import CheckName, CheckStatus
+from adops.domain.checks import CheckName, CheckStatus, evaluate_load_checks
 from adops.domain.environment import DuckDbConnection
 from adops.domain.heavy_read import HeavyFacts
 from adops.domain.pii import PiiTreatment
@@ -353,6 +353,51 @@ def test_a_killed_load_into_existing_tables_is_replayed_before_the_cursor_is_rea
     assert result.notes == ()
     assert shop.ids() == ["A", "B", "C"]
     assert shop.items_of("C") == ["c1"]
+
+
+def retyped_order(order_id: str, day: int, qty: object) -> dict[str, Any]:
+    return {**order(order_id, day), "qty": qty, "items": [{"sku": "s", "size": qty}]}
+
+
+@pytest.mark.parametrize("mode", [INCREMENTAL, FULL_REFRESH], ids=["incremental", "full_refresh"])
+@pytest.mark.parametrize("changed", ["both", "child"])
+def test_a_load_killed_with_a_changed_type_is_dropped_and_its_documents_read_again(
+    shop, mode, changed
+):
+    shop.seed(retyped_order("A", 1, 1))
+    shop.run(step(mode))
+    documents = [retyped_order("A", 1, "one"), retyped_order("B", 2, "two")]
+    if changed == "child":
+        documents = [{**document, "qty": 5} for document in documents]
+    shop.seed(*documents)
+    leave_an_unfinished_load(shop, step(mode))
+    shop.seed(*documents)
+
+    _, result = shop.run(step(mode))
+    shop.seed(*documents)
+    _, again = shop.run(step(mode))
+
+    tables = "orders, orders__items" if changed == "both" else "orders__items"
+    assert result.notes == (
+        f"Dropped an unfinished load for {tables}: a column type changed since the table was "
+        "loaded; the rows will be read again",
+    )
+    assert again.notes == ()
+    assert shop.ids() == ["A", "B"]
+    sizes = shop.rows("SELECT size, size__v_text FROM raw_shop.orders__items ORDER BY 2")
+    assert sizes == [(None, "one"), (None, "two")]
+
+
+def test_a_retyped_document_key_still_fails_primary_key_not_null(shop):
+    shop.seed(order("A", 1))
+    shop.run()
+    shop.seed({"_id": 7, "updated_at": at(2)})
+
+    _, result = shop.run()
+
+    [table] = step().tables
+    judged = {r.check: r.status for r in evaluate_load_checks(table, result.load_facts["orders"])}
+    assert judged[CheckName.PRIMARY_KEY_NOT_NULL] is CheckStatus.FAIL
 
 
 def test_a_state_folder_moved_aside_for_a_new_warehouse_reads_every_document(duckdb_shop):
@@ -692,3 +737,24 @@ def test_measuring_leaves_an_unfinished_load_for_the_sync_to_settle(duckdb_shop)
     assert after == before
     _, result = duckdb_shop.run()
     assert result.notes == DROPPED_ORDERS
+
+
+def test_a_retyped_cursor_is_measured_where_its_new_values_load(shop):
+    by_sequence = {**INCREMENTAL, "cursor": "seq"}
+    shop.seed({"_id": "A", "seq": 1}, {"_id": "B", "seq": 2})
+    shop.run(step(by_sequence))
+    pinned = step({**by_sequence, "columns": {"seq": "numeric"}})
+    shop.seed({"_id": "B", "seq": 2}, {"_id": "C", "seq": 3})
+
+    _, first = shop.run(pinned)
+    shop.seed({"_id": "B", "seq": 2}, {"_id": "C", "seq": 3}, {"_id": "D", "seq": 4})
+    _, second = shop.run(pinned)
+
+    facts = [result.load_facts["orders"] for result in (first, second)]
+    assert [(f.cursor_max_before, f.cursor_max_after) for f in facts] == [(None, 3), (3, 4)]
+    assert shop.rows("SELECT _id, seq, seq__v_decimal FROM raw_shop.orders ORDER BY _id") == [
+        ("A", 1, None),
+        ("B", None, 2),
+        ("C", None, 3),
+        ("D", None, 4),
+    ]

@@ -248,6 +248,7 @@ class RecordingSync:
     heavy: dict[str, HeavyFacts] = field(default_factory=dict)
     fail_heavy_facts: Exception | None = None
     fail_swap: Exception | None = None
+    swap_notes: tuple[str, ...] = ()
     fail_discard: Exception | None = None
     # heavy_facts, preflight, sync, swap, discard and drop_tables_for_reload in call order.
     events: list[tuple[str, str]] = field(default_factory=list)
@@ -316,11 +317,14 @@ class RecordingSync:
             sampled_pii=self.sampled_pii,
         )
 
-    def swap(self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]) -> None:
+    def swap(
+        self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]
+    ) -> tuple[str, ...]:
         self.events.append(("swap", step.name))
         self.staged.append(("swap", staged))
         if self.fail_swap is not None:
             raise self.fail_swap
+        return self.swap_notes
 
     def discard(self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]) -> None:
         self.events.append(("discard", step.name))

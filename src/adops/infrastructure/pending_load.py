@@ -8,8 +8,10 @@ import dlt
 from dlt.pipeline.exceptions import PipelineStepFailed
 from dlt.pipeline.helpers import retry_schema_update
 
+from adops.domain.document_shape import is_child_table
 from adops.domain.pipeline import SyncTable
 from adops.infrastructure.pii_rows import Treatments, plan_marker
+from adops.infrastructure.raw_tables import ColumnType, visible_types
 from adops.infrastructure.warehouse_connections import warehouse_client
 
 DLT_TABLE_PREFIX = "_dlt_"
@@ -70,7 +72,38 @@ def should_replay(package_tables: Collection[str], existing: Collection[str]) ->
     return all(name in existing for name in package_tables if not name.startswith(DLT_TABLE_PREFIX))
 
 
-def _finish_pending_load(pipeline: dlt.Pipeline, marker: str) -> tuple[str, ...]:
+def retyped_tables(pipeline: dlt.Pipeline) -> frozenset[str]:
+    """Tables an unfinished load would fill with a type their visible column cannot hold.
+
+    An unfinished load carries the types of the Step's local dlt schema, so those are compared.
+    """
+    if not pipeline.has_pending_data:
+        return frozenset()
+    loading = {
+        name: table["columns"]
+        for name, table in pipeline.default_schema.tables.items()
+        if not name.startswith(DLT_TABLE_PREFIX)
+    }
+    with warehouse_client(pipeline) as client:
+        visible = visible_types(client, loading)
+    return frozenset(
+        table
+        for table, columns in visible.items()
+        if any(
+            (new := ColumnType.of(loading[table].get(column, {}))) is not None
+            and not held.holds(new)
+            for column, held in columns.items()
+        )
+    )
+
+
+def _finish_pending_load(
+    pipeline: dlt.Pipeline,
+    marker: str,
+    *,
+    never_replay: Collection[str] = (),
+    staged: Collection[str] = (),
+) -> tuple[str, ...]:
     # A run killed mid-load leaves its package behind, and pipeline.run would then load only that
     # package and skip this run's data. Into a Warehouse that has its tables it is finished: the
     # incremental cursor in the local state has already moved past its rows. Otherwise (a new
@@ -85,6 +118,20 @@ def _finish_pending_load(pipeline: dlt.Pipeline, marker: str) -> tuple[str, ...]
             "the rows will be read again",
         )
     tables = _pending_tables(pipeline)
+    if retyped := _of_tables(tables, never_replay):
+        # Replayed, it would fail on every run: its values do not fit the visible column.
+        pipeline.abort_packages()
+        return (
+            f"Dropped an unfinished load for {', '.join(retyped)}: a column type changed since "
+            "the table was loaded; the rows will be read again",
+        )
+    if waiting := _of_tables(tables, staged):
+        # Replayed, its rows would be visible before the Checks and the Swap.
+        pipeline.abort_packages()
+        return (
+            f"Dropped an unfinished load for {', '.join(waiting)}: heavy tables load through a "
+            "Staging Copy; the rows will be read again",
+        )
     existing = _existing_tables(pipeline)
     if should_replay(tables, existing):
         pipeline.normalize()
@@ -97,6 +144,15 @@ def _finish_pending_load(pipeline: dlt.Pipeline, marker: str) -> tuple[str, ...]
     return (
         f"Dropped an unfinished load for {', '.join(missing)}: its tables are not in this "
         "Warehouse; the rows will be read again",
+    )
+
+
+def _of_tables(names: Collection[str], tables: Collection[str]) -> list[str]:
+    """The `names` that are one of `tables` or a Child table of one."""
+    return sorted(
+        name
+        for name in names
+        if name in tables or any(is_child_table(name, table) for table in tables)
     )
 
 

@@ -122,7 +122,7 @@
 - 2026-12-10 | horizon 44 | What would routing light replace tables through the Staging Copy + Swap cost in time and disk, and would it change Step Fingerprints, Run Log output or test expectations?
 - 2026-12-10 | horizon 44 | Can the DuckDB Warehouse flock be released while a heavy table loads, given dlt state restore and readers (dbt, WarehouseBusy checks, Assistant) that expect the whole-run lock?
 - 2026-12-10 | horizon 44 | Can the SQL preflight exact COUNT(*) be replaced by a statistics estimate now that the Staging Copy row count is measured before the Swap, without weakening source_rows?
-- 2026-12-10 | horizon 44 | With drop-first kept, a failed heavy pii reload leaves the table missing until the next run; is that acceptable, or should pii reloads also use the Swap?
+- 2026-12-10 | horizon 44 | With drop-first kept, a failed heavy pii reload leaves the table missing until the next run; is that acceptable, or should pii reloads also use the Swap? — resolved 2026-12-25: reloads stay drop-first, user choice
 - 2026-12-10 | horizon 44 | Does the alerts path (application/alerts.py, webhook_alerts.py) need a warning carrier before a stage/prod heavy-read alert can exist? Today it sends only failures. — resolved by decision 2026-12-12
 - 2026-12-11 | horizon 45 | Loosen or rework these wall-clock asserts if they flake on CI? test_pii_redact.py:102,159; test_otel_export.py:379,428,438; test_connection_probe.py:78; test_run_command.py:2940-2945
 - 2026-12-14 | horizon 48 | Leave Community Source settings out of settings_marker now that they are in the Step Fingerprint, so a version bump reruns from its Sync Step on deploy? — resolved by replan rev 2 — see horizon-48 roadmap.md
@@ -138,6 +138,6 @@
 - 2026-12-18 | horizon 51 | site/llms-summary.md:21 contradicts :57: says pii: refused on Community tables; site-only fix, no release needed — resolved
 - 2026-12-21 | horizon 53 | Community Incremental docs say 'after 0.13.0'; the release horizon must say from 0.14.0 in ADR-0024, ADR-0018 and GLOSSARY — resolved 2026-12-24: h55 recheck found GLOSSARY, ADR-0024 — see horizon-53 roadmap.md
 - 2026-12-25 | horizon 57 | Should a light Full Refresh table staged for Keep Yesterday's Table also take the Heavy Read Slot, Batches and the Free-Space Check, which today all follow from STAGED_OUTCOMES?
-- 2026-12-25 | horizon 57 | A light read of zero rows makes no Staging Copy table: under Keep Yesterday's Table, keep yesterday's table, empty it, or fail the Step?
-- 2026-12-25 | horizon 57 | Can Community tables be staged at all? _sync_community stages nothing and _load_stream has no staged variant.
+- 2026-12-25 | horizon 57 | A light read of zero rows makes no Staging Copy table: under Keep Yesterday's Table, keep yesterday's table, empty it, or fail the Step? — resolved 2026-12-25: same as heavy: source_not_empty keeps the table, a skipped Check empties it
+- 2026-12-25 | horizon 57 | Can Community tables be staged at all? _sync_community stages nothing and _load_stream has no staged variant. — resolved 2026-12-25: not for now, SQL and MongoDB only, user choice
 - 2026-12-25 | horizon 57 | Would staging light tables change Step Fingerprints, Run Log text, Step notes, LoadFacts or test expectations?

@@ -675,7 +675,7 @@ update the Server with [Upgrade a Server](https://github.com/Basiliskin/agentic-
   before it (up to 0.10.0 both only added a Step note). An unmeasured size, an unplanned big
   Incremental run and a cursor without an index stay Step notes everywhere. The Heavy Read Slot
   allows one Heavy Read per Server at a time. A heavy Full Refresh loads into a Staging Copy
-  (`heavy_<source>`) and a Swap after the Checks keeps Yesterday's Table on failure; on DuckDB a
+  (`heavy_<source>_<token>`, one per Step) and a Swap after the Checks keeps Yesterday's Table on failure; on DuckDB a
   Free-Space Check (1.5x the staged size) fails the Step before reading, and on Postgres it is
   skipped with a note. MongoDB loads heavy collections in Batches of 10,000 documents from one
   cursor.

@@ -208,7 +208,8 @@ def find_schema_changes(
 def _key_retypes(
     step: SyncStep, source: ResolvedSource, table: str, changes: tuple[BreakingChange, ...]
 ) -> Mapping[str, BreakingChange]:
-    # A SQL or Mongo key, like any other retyped column, keeps its Variant Column path.
+    # Only a Community key reloads its table: a retyped SQL key keeps its own column, and a
+    # Mongo key goes to its Variant Column.
     if not isinstance(source, ResolvedCommunitySource):
         return {}
     return tables_to_reload_for_key_retype(step, {table: changes})

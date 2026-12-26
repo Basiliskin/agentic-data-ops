@@ -167,8 +167,11 @@ class RecordingSync:
         facts = {t.name: self.load_facts.get(t.name, load()) for t in step.tables}
         return SyncResult({n: f.warehouse_rows_after for n, f in facts.items()}, facts)
 
-    def swap(self, step: SyncStep, warehouse: ResolvedConnection, staged: frozenset[str]) -> None:
+    def swap(
+        self, step: SyncStep, warehouse: ResolvedConnection, staged: frozenset[str]
+    ) -> tuple[str, ...]:
         self.calls.append(("swap", step.name))
+        return ()
 
     def discard(
         self, step: SyncStep, warehouse: ResolvedConnection, staged: frozenset[str]

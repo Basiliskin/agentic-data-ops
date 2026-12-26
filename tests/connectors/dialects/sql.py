@@ -87,3 +87,19 @@ def source_secrets(connection: ResolvedConnection) -> dict[str, str]:
 
 def unreachable(connection: ResolvedConnection, password: str) -> ResolvedConnection:
     return replace(connection, host="127.0.0.1", port=1, password=password)
+
+
+def create_typed_table(
+    connection: ResolvedConnection, table: str, types: dict[str, tuple[str, str]]
+) -> None:
+    """`table` with an id and one column per entry of `types`; the last row has only an id."""
+    declared = ", ".join(f"{column} {kind}" for column, (kind, _) in types.items())
+    values = ", ".join(value for _, value in types.values())
+    empty = ", ".join("NULL" for _ in types)
+    execute(
+        connection,
+        [
+            f"CREATE TABLE {table} (id INT PRIMARY KEY, {declared})",
+            f"INSERT INTO {table} VALUES (1, {values}), (2, {values}), (3, {empty})",
+        ],
+    )

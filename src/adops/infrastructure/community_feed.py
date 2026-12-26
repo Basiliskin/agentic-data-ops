@@ -133,6 +133,8 @@ class CountedRead:
         self._bookmark: ConnectorState | None = None
         self._names: dict[str, str] = {}
         self.records = 0
+        # The variant column the cursor's values load into, known once `resource` was called.
+        self.retyped_cursor: str | None = None
 
     def resume_from(self, pipeline: dlt.Pipeline) -> None:
         """Takes the saved bookmark; call it only once an unfinished load is settled, since
@@ -164,6 +166,8 @@ class CountedRead:
             hints.pop(column, None)
         hints.update((c, hint) for c, hint in text_hints(treatments).items() if c in hints)
         variants = _variants(self._stream, loaded_types, self._primary_key, treatments)
+        if self._cursor is not None:
+            self.retyped_cursor = variants.get(self._cursor)
         for column, variant in variants.items():
             hints[variant] = {**hints.pop(column), "name": variant}
         return dlt.resource(

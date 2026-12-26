@@ -578,8 +578,9 @@ class PlannedStep:
             except CheckFailedError as error:
                 error.notes = (*error.notes, *sampled_notes)
                 raise
+            swap_notes: tuple[str, ...] = ()
             if staged:
-                self._guard(lambda: sync.swap(self.step, self.warehouse, staged))
+                swap_notes = self._guard(lambda: sync.swap(self.step, self.warehouse, staged))
         except Exception:
             self._discard(sync, staged)
             raise
@@ -589,7 +590,7 @@ class PlannedStep:
             for found in accepted.values()
             for record_id in found.record_ids
         )
-        notes = (*applied, *dropped_notes, *result.notes, *sampled_notes)
+        notes = (*applied, *dropped_notes, *result.notes, *swap_notes, *sampled_notes)
         return StepOutcome(tuple(checks), dict(result.rows_loaded), notes=notes)
 
     def _load_checks(
@@ -626,7 +627,8 @@ class PlannedStep:
     def _key_retypes(
         self, accepted: Mapping[str, AcceptedChanges]
     ) -> Mapping[str, BreakingChange]:
-        # A SQL or Mongo key, like any other retyped column, keeps its Variant Column path.
+        # Only a Community key reloads its table: a retyped SQL key keeps its own column, and a
+        # Mongo key goes to its Variant Column.
         if not isinstance(self.source, ResolvedCommunitySource):
             return {}
         found = {table: changes.changes for table, changes in accepted.items()}

@@ -977,3 +977,58 @@ def test_a_community_backfill_is_marked_skips_its_volume_check_and_gets_no_heavy
     assert planned.load_baseline.reads == []
     assert not [note for note in report.notes if "heavy" in note.lower()]
     assert (record.table, record.backfill) == ("users", True)
+
+
+# Column names as the connector spells them, and a cursor that changes type
+
+
+@pytest.mark.parametrize("spelled", ["Region__c", "region__c", "region_c"])
+def test_a_key_and_checks_find_a_column_whose_name_has_a_double_underscore(shop, spelled):
+    schema = {
+        "properties": {
+            "order__id": {"type": "integer"},
+            "Region__c": {"type": "string"},
+            "Seen__at": {"type": "string", "format": "date-time"},
+        }
+    }
+    seen = "2026-01-02T00:00:00Z"
+    records = [
+        {"order__id": 7, "Region__c": "EU", "Seen__at": seen},
+        {"order__id": 8, "Region__c": None, "Seen__at": seen},
+    ]
+    table = {
+        "name": "orders",
+        "mode": "full_refresh",
+        "primary_key": "order__id",
+        "checks": [
+            {"type": "not_null", "column": spelled},
+            {"type": "accepted_values", "column": spelled, "values": ["US"]},
+        ],
+    }
+    sync_step = SyncStep.model_validate({"name": "faker", "source": "faker", "tables": [table]})
+
+    _, result = shop.run(sync_step, faker({"orders": {"schema": schema, "records": records}}))
+
+    facts = result.load_facts["orders"]
+    assert set(shop.column_types("orders")) >= {"order_id", "region_c", "seen_at"}
+    assert (facts.warehouse_rows_after, facts.null_keys, facts.duplicate_keys) == (2, 0, 0)
+    assert facts.null_counts == {spelled: 1}
+    assert facts.unexpected_value_counts == {spelled: 1}
+
+
+def test_a_retyped_community_cursor_is_measured_where_its_new_values_load(shop):
+    def events(kind: str, *records: dict) -> ResolvedCommunitySource:
+        schema = {"properties": {"id": {"type": "integer"}, "Seq": {"type": kind}}}
+        stream = incremental(
+            {"schema": schema, "records": list(records)}, default_cursor_field=["Seq"]
+        )
+        return faker({"events": stream}, state_kind="datetime")
+
+    sync_step = incremental_step("events", "Seq")
+    shop.run(sync_step, events("integer", {"id": 1, "Seq": 1}, {"id": 2, "Seq": 2}))
+
+    _, first = shop.run(sync_step, events("number", {"id": 3, "Seq": 1.5}))
+    _, second = shop.run(sync_step, events("number", {"id": 4, "Seq": 3.5}))
+
+    facts = [result.load_facts["events"] for result in (first, second)]
+    assert [(f.cursor_max_before, f.cursor_max_after) for f in facts] == [(None, 1.5), (1.5, 3.5)]

@@ -1258,3 +1258,10 @@ def reloading_run(sync: RecordingSync, reports: ReadReports):
         resume_from="orders",
         on_unapproved_reads=reports,
     )
+
+
+def test_a_note_from_the_swap_reaches_the_step_report():
+    sync = RecordingSync(heavy={"customers": BIG}, swap_notes=("the copy could not be dropped",))
+    step, _ = staged_step(sync)
+
+    assert "the copy could not be dropped" in step(sync).notes

@@ -22,9 +22,10 @@ from adops.domain.names import IDENTIFIER
 from adops.domain.pii import used_rules
 from adops.domain.pipeline import Pipeline, Step
 from adops.domain.redaction import BUILTIN_RULES, RedactionRule, merge_rules
+from adops.infrastructure.staging_load import staging_schema
 
 
-def staging_schema(name: str, source: str) -> str:
+def loader_companion(name: str, source: str) -> str:
     return SchemaLayout.for_branch(name).raw(source) + "_staging"
 
 
@@ -65,11 +66,23 @@ def test_a_branch_name_without_letters_or_digits_is_a_usage_error(branch):
 def test_long_names_are_cut_so_the_longest_branch_schema_fits_63_bytes(branch, source):
     name = branch_environment_name(branch, source)
 
-    assert len(staging_schema(name, source).encode()) <= 63
+    assert len(loader_companion(name, source).encode()) <= 63
     assert re.fullmatch(IDENTIFIER, name)
-    assert re.fullmatch(IDENTIFIER, staging_schema(name, source))
+    assert re.fullmatch(IDENTIFIER, loader_companion(name, source))
     assert not name.endswith("_")
-    assert "___" not in staging_schema(name, source)
+    assert "___" not in loader_companion(name, source)
+
+
+@pytest.mark.parametrize("source", ["s", "shop", "x" * 30])
+def test_a_steps_private_staging_schema_is_as_long_as_the_name_the_budget_reserves(source):
+    name = branch_environment_name("a" * 200, source)
+
+    private = staging_schema(
+        SchemaLayout.for_branch(name), source, "a_long_pipeline", "a_long_step"
+    )
+
+    assert len(private.encode()) == len(loader_companion(name, source).encode()) <= 63
+    assert f"__heavy_{source}_" in private
 
 
 def test_a_name_that_exactly_fits_is_kept_whole():

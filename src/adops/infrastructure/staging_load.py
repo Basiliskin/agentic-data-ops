@@ -1,12 +1,15 @@
 """The Staging Copy a heavy Full Refresh loads into, and the Swap that makes it visible.
 
-A heavy table loads into `heavy_<source>` through a pipeline of its own, so yesterday's table
-stays whole until every Check has passed. The Swap then empties the visible table and copies the
-new rows in, in one transaction, which keeps the table itself, its grants and the views on it.
+A heavy table loads into a schema only its Step uses, through a pipeline of its own, so
+yesterday's table stays whole until every Check has passed. The Swap then empties the visible
+table and copies the new rows in, in one transaction, which keeps the table itself, its grants
+and the views on it.
 """
 
+import base64
+import hashlib
 import shutil
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,20 +17,22 @@ from typing import Any, Self
 
 import dlt
 from dlt.common.destination import Destination
-from dlt.common.normalizers.naming.snake_case import NamingConvention
-from dlt.common.schema.utils import normalize_schema_name
 from dlt.destinations.impl.postgres.sql_client import Psycopg2SqlClient
 from dlt.destinations.sql_client import SqlClientBase
 
 from adops.application.ports import WarehouseBusy, WarehouseUnreachable
 from adops.application.run_pipeline import SyncFailedError
-from adops.domain.branch_environment import SchemaLayout
-from adops.domain.document_shape import is_child_table
+from adops.domain.branch_environment import MAX_IDENTIFIER_BYTES, SchemaLayout
 from adops.domain.pipeline import SyncStep
+from adops.infrastructure.raw_tables import drop_loaded_table
 
-NAMING = NamingConvention()
-DLT_TABLE_PREFIX = "_dlt_"
+# As long as the "_staging" name the Branch name budget reserves: heavy_ + _ + 5 = raw_ + _staging.
+TOKEN_LENGTH = 5
 REPLACE_STRATEGY = "truncate-and-insert"
+CLEAN_UP_FAILED = (
+    "The new rows are visible, but the Staging Copy {schema} could not be dropped; "
+    "the Step's next heavy load drops it"
+)
 
 type Connect = Callable[[], AbstractContextManager[SqlClientBase[Any]]]
 
@@ -43,6 +48,10 @@ _DUCKDB_COLUMNS = (
 )
 
 
+class StagingCopyLostError(RuntimeError):
+    """The Staging Copy of a load that reported rows is gone."""
+
+
 @dataclass(frozen=True)
 class StagingCopy:
     """One Step's Staging Copies: its staging pipeline, local folder and tables in the Warehouse.
@@ -54,8 +63,9 @@ class StagingCopy:
     pipelines_dir: Path
     pipeline_name: str
     schema: str
+    old_shared_schema: str
     where: str
-    loaded_names: Mapping[str, str]
+    tables: tuple[str, ...]
     connect: Connect
 
     @classmethod
@@ -70,31 +80,44 @@ class StagingCopy:
         return cls(
             pipelines_dir,
             staging_pipeline_name(pipeline, step.name),
-            staging_schema(layout, step.source),
+            staging_schema(layout, step.source, pipeline, step.name),
+            _old_shared_schema(layout, step.source),
             f"Pipeline {pipeline}, Step {step.name}",
-            {table.name: NAMING.normalize_table_identifier(table.name) for table in step.tables},
+            tuple(table.name for table in step.tables),
             connect,
         )
 
     def open(self, destination: Destination) -> dlt.Pipeline:
+        """Drops whatever a killed run left for the Step, then opens an empty Staging Copy."""
+        self.clear()
+        self._in_warehouse("clearing its Staging Copy failed", self._leave_old_shared_schema)
         return open_staging(self.pipelines_dir, self.pipeline_name, destination, self.schema)
 
-    def swap(self, tables: Collection[str], children: Collection[str] = ()) -> None:
-        """`children` are the Child tables of a collection, swapped in the same transaction."""
-        loaded = self._loaded(tables) + sorted(children)
-        self._in_warehouse("swap failed", lambda c: swap(c, c.dataset_name, self.schema, loaded))
-        self.clear(tables)
+    def swap(self, rows: Mapping[str, int]) -> tuple[str, ...]:
+        """`rows` are the rows loaded per table, Child tables included, by loaded name.
 
-    def clear(self, tables: Collection[str]) -> None:
+        Returns a note when the Staging Copy could not be dropped afterwards.
+        """
+        self._in_warehouse("swap failed", lambda c: swap(c, c.dataset_name, self.schema, rows))
+        try:
+            self.clear()
+        except (SyncFailedError, WarehouseUnreachable, WarehouseBusy):
+            # The new rows are visible, so the Step has not failed.
+            return (CLEAN_UP_FAILED.format(schema=self.schema),)
+        return ()
+
+    def clear(self) -> None:
         remove_local(self.pipelines_dir, self.pipeline_name)
-        loaded = self._loaded(tables)
         self._in_warehouse(
-            "clearing its Staging Copy failed",
-            lambda client: clear(client, self.schema, self.pipeline_name, loaded),
+            "clearing its Staging Copy failed", lambda client: clear(client, self.schema)
         )
 
-    def _loaded(self, tables: Collection[str]) -> list[str]:
-        return [loaded for name, loaded in self.loaded_names.items() if name in tables]
+    def _leave_old_shared_schema(self, client: SqlClientBase[Any]) -> None:
+        """Older adops versions share one schema between all Steps on a Source and may still be
+        loading there, so only this Step's tables go."""
+        with client.with_alternative_dataset_name(self.old_shared_schema):
+            for table in self.tables:
+                drop_loaded_table(client, table)
 
     def _in_warehouse(self, failed: str, work: Callable[[SqlClientBase[Any]], None]) -> None:
         try:
@@ -107,14 +130,21 @@ class StagingCopy:
             raise SyncFailedError(f"{self.where}: {failed}") from None
 
 
-def staging_schema(layout: SchemaLayout, source: str) -> str:
-    """`heavy_<source>` with the raw schema's Branch prefix.
+def staging_schema(layout: SchemaLayout, source: str, pipeline: str, step: str) -> str:
+    """`heavy_<source>_<token>` with the raw schema's Branch prefix; the token is the Step's own.
 
     Never `<raw>_staging`, which dlt empties at the start of every load, and never `raw_...`,
-    which could be the raw schema of another Source.
+    which could be the raw schema of another Source. A Source name too long for Postgres is cut;
+    the token still tells it apart.
     """
-    prefix = layout.raw(source).removesuffix(f"raw_{source}")
-    return f"{prefix}heavy_{source}"
+    digest = hashlib.sha256("\0".join((pipeline, step, source)).encode()).digest()
+    token = base64.b32encode(digest).decode()[:TOKEN_LENGTH].lower()
+    shared = _old_shared_schema(layout, source)
+    return f"{shared[: MAX_IDENTIFIER_BYTES - TOKEN_LENGTH - 1]}_{token}"
+
+
+def _old_shared_schema(layout: SchemaLayout, source: str) -> str:
+    return f"{layout.prefix}heavy_{source}"
 
 
 def staging_pipeline_name(pipeline: str, step: str) -> str:
@@ -141,54 +171,30 @@ def remove_local(pipelines_dir: Path, name: str) -> None:
     shutil.rmtree(pipelines_dir / name, ignore_errors=True)
 
 
-def swap(client: SqlClientBase[Any], visible: str, staging: str, tables: Sequence[str]) -> None:
-    """Make each table's Staging Copy the visible table, all tables in one transaction."""
-    with client.begin_transaction():
-        for table in tables:
-            _swap_table(client, visible, staging, table)
+def swap(client: SqlClientBase[Any], visible: str, staging: str, tables: Mapping[str, int]) -> None:
+    """Make each table's Staging Copy the visible table, all tables in one transaction.
 
-
-def clear(
-    client: SqlClientBase[Any], schema: str, pipeline_name: str, tables: Collection[str]
-) -> None:
-    """Drop `tables` and their Child tables from the Staging Copy schema with the staging
-    pipeline's dlt rows.
-
-    The schema goes too once no data table is left in it; while another Step's Staging Copy is
-    still there, only this Step's own rows are removed.
+    `tables` maps each table to the rows its load reported.
     """
-    present = _tables(client, schema)
-    if present is None:
-        return
-    dropped = {
-        name
-        for name in present
-        if name in tables or any(is_child_table(name, table) for table in tables)
-    }
-    for table in sorted(dropped):
-        client.execute_sql(f"DROP TABLE {_qualified(client, schema, table)}")
-    others = {t for t in present - dropped if not t.startswith(DLT_TABLE_PREFIX)}
-    if not others:
-        client.execute_sql(f"DROP SCHEMA {client.escape_column_name(schema)} CASCADE")
-        return
-    owners = {
-        "_dlt_loads": ("schema_name", normalize_schema_name(pipeline_name)),
-        "_dlt_version": ("schema_name", normalize_schema_name(pipeline_name)),
-        "_dlt_pipeline_state": ("pipeline_name", pipeline_name),
-    }
-    for table, (column, owner) in owners.items():
-        if table in present:
-            client.execute_sql(
-                f"DELETE FROM {_qualified(client, schema, table)} WHERE {column} = %s", owner
-            )
+    with client.begin_transaction():
+        for table, rows in tables.items():
+            _swap_table(client, visible, staging, table, rows)
 
 
-def _swap_table(client: SqlClientBase[Any], visible: str, staging: str, table: str) -> None:
+def clear(client: SqlClientBase[Any], schema: str) -> None:
+    client.execute_sql(f"DROP SCHEMA IF EXISTS {client.escape_column_name(schema)} CASCADE")
+
+
+def _swap_table(
+    client: SqlClientBase[Any], visible: str, staging: str, table: str, rows: int
+) -> None:
     columns = _columns(client, staging, table)
     present = {name for name, _ in _columns(client, visible, table)}
     target = _qualified(client, visible, table)
     if not columns:
         # dlt creates no table for a read of zero rows, so the new Full Refresh is empty.
+        if rows:
+            raise StagingCopyLostError()
         if present:
             client.execute_sql(_emptied(client, target))
         return
@@ -220,21 +226,6 @@ def _emptied(client: SqlClientBase[Any], target: str) -> str:
 def _columns(client: SqlClientBase[Any], schema: str, table: str) -> list[tuple[str, str]]:
     query = _POSTGRES_COLUMNS if _is_postgres(client) else _DUCKDB_COLUMNS
     return [(name, column_type) for name, column_type in client.execute_sql(query, schema, table)]
-
-
-def _tables(client: SqlClientBase[Any], schema: str) -> set[str] | None:
-    """The tables in `schema`; None when the schema does not exist."""
-    schemas = client.execute_sql(
-        "SELECT count(*) FROM information_schema.schemata "
-        "WHERE catalog_name = current_database() AND schema_name = %s",
-        schema,
-    )
-    if not schemas[0][0]:
-        return None
-    rows = client.execute_sql(
-        "SELECT table_name FROM information_schema.tables WHERE table_schema = %s", schema
-    )
-    return {name for (name,) in rows}
 
 
 def _qualified(client: SqlClientBase[Any], schema: str, table: str) -> str:

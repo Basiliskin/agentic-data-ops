@@ -4,11 +4,22 @@ through one Swap, with a Heavy Limit of two rows so the three seeded orders are 
 Heavy collections load in Batches of two through one cursor (the `mongo_batches` seam).
 """
 
+import hashlib
+import hmac
 import re
+from decimal import Decimal
 from typing import Any
 
 import pytest
-from conftest import SOURCE, FixedFreeSpace, ProjectOnDisk, SourceDatabase
+from conftest import (
+    PII_SALT,
+    SOURCE,
+    SQL_DIALECTS,
+    FixedFreeSpace,
+    ProjectOnDisk,
+    SourceDatabase,
+)
+from dialects.sql import create_typed_table, execute
 
 from adops.application.ports import RunResult, StepReport, StepStatus
 from adops.infrastructure import staging_load
@@ -162,3 +173,151 @@ def test_too_little_free_disk_refuses_the_read_and_keeps_yesterdays_table(
     assert staging_schemas(heavy_project) == []
     if source.kind == "mongodb":
         assert items(heavy_project) == [("a", 1), ("b", 2)]
+
+
+# Changed column types, on a direct load and through a Staging Copy
+
+sql_only = pytest.mark.parametrize("source_kind", SQL_DIALECTS, indirect=True)
+both_paths = pytest.mark.parametrize("limit", [None, LIMIT], ids=["direct", "staged"])
+
+
+def run_with(project: ProjectOnDisk, step: dict[str, Any], limit: dict | None) -> StepReport:
+    [report] = project.run(step, environment=STAGE, heavy_limit=limit).steps
+    return report
+
+
+def passed(report: StepReport) -> StepReport:
+    assert report.status is StepStatus.PASSED, report.error
+    return report
+
+
+def accept_the_reported_change(project: ProjectOnDisk, report: StepReport, table: str) -> None:
+    """Records exactly the changes the halted run named, as a person would."""
+    found = re.search(rf"Breaking Change in {table}: (.+?)(?: — |$)", report.error or "")
+    assert found is not None, report.error
+    project.record("accepted", table, *re.split(r", (?=\w+ (?:dropped|retyped))", found.group(1)))
+
+
+@pytest.mark.parametrize("first", [None, LIMIT], ids=["first direct", "first staged"])
+@sql_only
+def test_no_unchanged_column_of_any_type_gets_an_extra_column(
+    source, project_on_disk, swaps, first
+):
+    types = source.dialect.EVERY_TYPE
+    create_typed_table(source.connection, "typed", types)
+    source.dialect.refresh_statistics(source.connection, "typed")
+    step = orders(source, name="typed")
+    passed(run_with(project_on_disk, step, first))
+    loaded = project_on_disk.columns(STAGE, "typed")
+
+    for limit in (None, None, LIMIT, LIMIT, None):
+        passed(run_with(project_on_disk, step, limit))
+        assert project_on_disk.columns(STAGE, "typed") == loaded
+
+    assert set(loaded) == {"id", *types}
+    assert swaps == [("typed",)] * (2 if first is None else 3)
+    assert project_on_disk.rows(STAGE, "typed", "id", "price")[0] == (1, Decimal("12345678.91"))
+
+
+@both_paths
+@sql_only
+def test_an_accepted_number_to_text_change_loads_beside_the_old_column(
+    source, heavy_project, swaps, limit
+):
+    step = orders(source)
+    passed(run_with(heavy_project, step, limit))
+    source.dialect.retype_column(source.connection, "orders", "amount")
+    execute(source.connection, ["UPDATE orders SET amount = '10 EUR' WHERE id = 1"])
+    source.dialect.refresh_statistics(source.connection, "orders")
+
+    accept_the_reported_change(heavy_project, run_with(heavy_project, step, limit), "orders")
+    for _ in range(2):
+        passed(run_with(heavy_project, step, limit))
+
+        assert heavy_project.rows(STAGE, "orders", "id", "amount", "amount__v_text") == [
+            (1, None, "10 EUR"),
+            (2, None, "20"),
+            (3, None, "30"),
+        ]
+    assert swaps == ([] if limit is None else [("orders",)] * 3)
+
+
+@both_paths
+@sql_only
+def test_a_widened_decimal_keeps_every_digit_in_its_extra_column(
+    source, heavy_project, swaps, limit
+):
+    step = orders(source)
+    source.dialect.change_type(source.connection, "orders", "amount", "DECIMAL(6,2)")
+    source.dialect.refresh_statistics(source.connection, "orders")
+    passed(run_with(heavy_project, step, limit))
+    source.dialect.change_type(source.connection, "orders", "amount", "DECIMAL(12,4)")
+    execute(source.connection, ["UPDATE orders SET amount = 12345678.1234 WHERE id = 1"])
+    source.dialect.refresh_statistics(source.connection, "orders")
+
+    report = run_with(heavy_project, step, limit)
+    if report.status is not StepStatus.PASSED:
+        accept_the_reported_change(heavy_project, report, "orders")
+        passed(run_with(heavy_project, step, limit))
+
+    assert heavy_project.rows(STAGE, "orders", "id", "amount", "amount__v_decimal") == [
+        (1, None, Decimal("12345678.1234")),
+        (2, None, Decimal("20")),
+        (3, None, Decimal("30")),
+    ]
+    assert len(swaps) == (0 if limit is None else 2)
+
+
+def test_hashing_a_number_in_a_table_only_a_swap_ever_filled_leaves_no_plain_value(
+    source, heavy_project, swaps, mongo_batches
+):
+    loaded(source, heavy_project, swaps, mongo_batches)
+    hashed = orders(source, pii={"amount": "hash"})
+
+    accept_the_reported_change(heavy_project, run(heavy_project, hashed), "orders")
+    passed(run(heavy_project, hashed))
+
+    assert "amount" in heavy_project.columns(STAGE, "orders")
+    assert not [c for c in heavy_project.columns(STAGE, "orders") if "__v_" in c]
+    digests = [
+        hmac.new(PII_SALT.encode(), str(amount).encode(), hashlib.sha256).hexdigest()
+        for (amount,) in SEEDED_AMOUNTS
+    ]
+    assert amounts(heavy_project) == sorted((digest,) for digest in digests)
+
+
+@pytest.mark.parametrize("source_kind", ["mongodb"], indirect=True)
+def test_a_list_now_empty_empties_a_child_table_only_a_swap_ever_filled(
+    source, heavy_project, swaps, mongo_batches
+):
+    loaded(source, heavy_project, swaps, mongo_batches)
+    source.dialect.set_items(source.connection, 1, [])
+
+    halted = run(heavy_project, orders(source))
+    accept_the_reported_change(heavy_project, halted, "orders__items")
+    passed(run(heavy_project, orders(source)))
+
+    assert items(heavy_project) == []
+    assert amounts(heavy_project) == SEEDED_AMOUNTS
+
+
+def test_a_cursor_that_becomes_fractional_still_moves_forward(source, heavy_project):
+    step = orders(source, mode="incremental", cursor="amount")
+    passed(run_with(heavy_project, step, None))
+    if source.kind == "mongodb":
+        # A cursor read takes the last loaded document again, so both types are in one run.
+        step = orders(
+            source, mode="incremental", cursor="amount", columns={"amount": "double precision"}
+        )
+    else:
+        source.dialect.change_type(source.connection, "orders", "amount", "DECIMAL(10,2)")
+    source.dialect.insert_orders(source.connection, (4, "2026-01-04 10:00:00", 45.5))
+
+    accept_the_reported_change(heavy_project, run_with(heavy_project, step, None), "orders")
+    passed(run_with(heavy_project, step, None))
+    source.dialect.insert_orders(source.connection, (5, "2026-01-05 10:00:00", 46.5))
+    passed(run_with(heavy_project, step, None))
+
+    key = source.dialect.PRIMARY_KEY
+    [extra] = [c for c in heavy_project.columns(STAGE, "orders") if "__v_" in c]
+    assert heavy_project.rows(STAGE, "orders", key, extra)[-2:] == [(4, 45.5), (5, 46.5)]

@@ -35,6 +35,32 @@ __all__ = [
     "unreachable",
 ]
 
+# One column of every common type, with a value for it.
+EVERY_TYPE = {
+    "tiny": ("TINYINT", "7"),
+    "small": ("SMALLINT", "300"),
+    "medium": ("MEDIUMINT", "70000"),
+    "whole": ("INT UNSIGNED", "3000000000"),
+    "big": ("BIGINT", "4000000000000001"),
+    "flag": ("TINYINT(1)", "1"),
+    "price": ("DECIMAL(10,2)", "12345678.91"),
+    "exact": ("DECIMAL(30,12)", "123456789.123456789012"),
+    "ratio": ("FLOAT", "0.5"),
+    "wide_ratio": ("DOUBLE", "0.1"),
+    "code": ("CHAR(5)", "'abc'"),
+    "label": ("VARCHAR(20)", "'label'"),
+    "body": ("TEXT", "'body'"),
+    "long_body": ("LONGTEXT", "'long body'"),
+    "document": ("JSON", "'{\"a\": 1}'"),
+    "choice": ("ENUM('a','b')", "'a'"),
+    "raw": ("VARBINARY(10)", "'raw'"),
+    "day": ("DATE", "'2026-01-02'"),
+    "at_time": ("TIME", "'10:11:12'"),
+    "at_moment": ("DATETIME", "'2026-01-02 10:11:12'"),
+    "at_micro": ("DATETIME(6)", "'2026-01-02 10:11:12.123456'"),
+    "stamped": ("TIMESTAMP NULL", "'2026-01-02 10:11:12'"),
+}
+
 
 def admin_connection(dsn: str) -> ResolvedConnection:
     return _admin_connection(dsn, "mysql", 3306)
@@ -72,4 +98,8 @@ def refresh_statistics(connection: ResolvedConnection, table: str) -> None:
 
 
 def retype_column(connection: ResolvedConnection, table: str, column: str) -> None:
-    execute(connection, [f"ALTER TABLE {table} MODIFY {column} VARCHAR(20)"])
+    change_type(connection, table, column, "VARCHAR(20)")
+
+
+def change_type(connection: ResolvedConnection, table: str, column: str, new_type: str) -> None:
+    execute(connection, [f"ALTER TABLE {table} MODIFY {column} {new_type}"])

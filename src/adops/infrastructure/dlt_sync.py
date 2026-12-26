@@ -42,7 +42,7 @@ from adops.infrastructure.document_load import (
 from adops.infrastructure.mongo_cursor import cursor_bound, cursor_path, rewind_start, saved_cursor
 from adops.infrastructure.mongo_feed import MongoFeed
 from adops.infrastructure.mongo_source import CursorBound
-from adops.infrastructure.pending_load import _finish_pending_load, _TablePii
+from adops.infrastructure.pending_load import _finish_pending_load, _TablePii, retyped_tables
 from adops.infrastructure.pii_reset import reset_table
 from adops.infrastructure.pii_rows import plan_marker
 from adops.infrastructure.pii_sample import PiiSampleCounter
@@ -50,6 +50,7 @@ from adops.infrastructure.source_reads import _source_facts
 from adops.infrastructure.source_statistics import measure_table
 from adops.infrastructure.sql_table_load import (
     CursorRewind,
+    ExtraColumnTooSmallError,
     _load_staged,
     _load_stream,
     _load_table,
@@ -57,6 +58,7 @@ from adops.infrastructure.sql_table_load import (
 )
 from adops.infrastructure.warehouse_connections import (
     DEFAULT_LAYOUT,
+    NAMING,
     duckdb_file,
     local_state_dir,
     source_engine,
@@ -103,8 +105,7 @@ class DltSync:
         self._source_kind = source_kind
         self._warehouse_kind = warehouse_kind
         self._settled: dict[str, tuple[str, ...]] = {}
-        self._staged: dict[str, frozenset[str]] = {}
-        self._staged_children: dict[str, set[str]] = {}
+        self._staged: dict[str, dict[str, dict[str, int]]] = {}
 
     def heavy_facts(
         self,
@@ -206,7 +207,10 @@ class DltSync:
         sampled: list[PiiSampleCounter] = []
         marker = self._marker(step)
         try:
-            staging = self._open_staging(step, warehouse, staged) if staged else None
+            staging = None
+            if staged:
+                notes += self._settle_before_staging(step, warehouse, staged)
+                staging = self._open_staging(step, warehouse)
             for table in step.tables:
                 pii = _TablePii(self._pii.treatments(step.name, table.name), self._pii.salt, marker)
                 rewind = self._rewind_for(table)
@@ -226,36 +230,63 @@ class DltSync:
                     sample,
                 )
                 notes += aborted
+                if staged_here:
+                    self._remember_staged(step, table, rows_loaded[table.name], {})
         finally:
             engine.dispose()
         counts = tuple(count for sample in sampled for count in sample.counts())
         return SyncResult(rows_loaded, load_facts, tuple(notes), sampled_pii=counts)
 
-    def swap(self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]) -> None:
+    def swap(
+        self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]
+    ) -> tuple[str, ...]:
         """Only tables this adapter loaded into a Staging Copy are swapped."""
-        tables = staged & self._staged.pop(step.name, frozenset())
-        children = self._staged_children.pop(step.name, set())
-        if tables:
-            self._copy(step, warehouse).swap(tables, children)
+        remembered = self._staged.pop(step.name, {}).items()
+        rows = {
+            name: count
+            for table, loaded in remembered
+            if table in staged
+            for name, count in loaded.items()
+        }
+        return self._copy(step, warehouse).swap(rows) if rows else ()
 
     def discard(self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]) -> None:
         self._staged.pop(step.name, None)
-        self._staged_children.pop(step.name, None)
-        self._copy(step, warehouse).clear(staged)
+        self._copy(step, warehouse).clear()
 
-    def _open_staging(
-        self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]
-    ) -> dlt.Pipeline:
-        """Clears every Staging Copy a killed run may have left for the Step, then opens one."""
-        self.discard(step, warehouse, frozenset(table.name for table in step.tables))
-        self._staged[step.name] = staged
-        self._staged_children[step.name] = set()
+    def _settle_before_staging(
+        self, step: SyncStep, warehouse: ResolvedWarehouse, staged: Collection[str]
+    ) -> tuple[str, ...]:
+        first = next(table for table in step.tables if table.name in staged)
+        return self._guarded(step, first, "load failed", self._settle, step, warehouse, staged)
+
+    def _settle(
+        self, step: SyncStep, warehouse: ResolvedWarehouse, staged: Collection[str]
+    ) -> tuple[str, ...]:
+        """Finishes an unfinished load, or drops it when it holds a retyped or staged table."""
+        pipeline = self._warehouse_pipeline(step, warehouse)
+        return _finish_pending_load(
+            pipeline,
+            self._marker(step),
+            never_replay=retyped_tables(pipeline),
+            staged=[NAMING.normalize_table_identifier(name) for name in staged],
+        )
+
+    def _remember_staged(
+        self, step: SyncStep, table: SyncTable, rows: int, child_rows: Mapping[str, int]
+    ) -> None:
+        loaded = {NAMING.normalize_table_identifier(table.name): rows, **child_rows}
+        self._staged[step.name][table.name] = loaded
+
+    def _open_staging(self, step: SyncStep, warehouse: ResolvedWarehouse) -> dlt.Pipeline:
+        self._staged[step.name] = {}
         destination = warehouse_destination(
             self._warehouse_kind,
             warehouse,
             self._project_dir,
-            branch_schemas=self._layout != DEFAULT_LAYOUT,
             replace_strategy=staging_load.REPLACE_STRATEGY,
+            # The Swap looks the schema up by the name adops computed.
+            enable_dataset_name_normalization=False,
         )
         return self._copy(step, warehouse).open(destination)
 
@@ -307,7 +338,7 @@ class DltSync:
                 table,
                 source,
                 warehouse,
-                table.name in batched,
+                batched,
             )
             for table in step.tables
         }
@@ -318,11 +349,11 @@ class DltSync:
         table: SyncTable,
         source: ResolvedMongo,
         warehouse: ResolvedWarehouse,
-        batched: bool,
+        batched: frozenset[str],
     ) -> SourceFacts:
         read = partial(
             self._documents.preflight,
-            batched=batched,
+            batched=table.name in batched,
             pii=self._pii.treatments(step.name, table.name),
         )
         if table.mode is SyncMode.FULL_REFRESH:
@@ -334,10 +365,12 @@ class DltSync:
             start = rewind_start(kind, rewind.start, self._where(step, table), table.cursor)
         # An unfinished load is settled before the cursor is read: an aborted one moves the
         # cursor back, and its rows are only read again if the read starts from there.
-        pipeline = self._warehouse_pipeline(step, warehouse)
-        settled = _finish_pending_load(pipeline, self._marker(step))
+        staged = [
+            t.name for t in step.tables if t.mode is SyncMode.FULL_REFRESH and t.name in batched
+        ]
+        settled = self._settle(step, warehouse, staged)
         self._settled[step.name] = self._settled.get(step.name, ()) + settled
-        after = cursor_bound(pipeline, table)
+        after = cursor_bound(self._warehouse_pipeline(step, warehouse), table)
         if rewind is not None and after is None:
             raise SyncFailedError(
                 f"{self._where(step, table)}: it has never been synced Incrementally, "
@@ -358,16 +391,22 @@ class DltSync:
         notes = list(settled or ())
         marker = self._marker(step)
         sampled: list[PiiSampleCounter] = []
-        staging = self._open_staging(step, warehouse, staged) if staged else None
+        staging = None
+        if staged:
+            if settled is None:
+                settled = self._settle_before_staging(step, warehouse, staged)
+                notes += settled
+            staging = self._open_staging(step, warehouse)
         for table in step.tables:
             pii = _TablePii(self._pii.treatments(step.name, table.name), self._pii.salt, marker)
             fed = self._guarded(step, table, "load failed", self._documents.take, step, table)
             samples = document_samples(table, fed)
             sampled += samples.values()
             load: Callable[..., Any] = _load_documents
-            if staging is not None and table.name in staged:
-                swapped = self._staged_children[step.name]
-                load = partial(_load_staged_documents, staging, swapped)
+            staged_here = staging is not None and table.name in staged
+            child_rows: dict[str, int] = {}
+            if staged_here:
+                load = partial(_load_staged_documents, staging, child_rows)
             rows_loaded[table.name], load_facts[table.name], children, aborted = self._guarded(
                 step,
                 table,
@@ -382,6 +421,8 @@ class DltSync:
             )
             child_load_facts.update(children)
             notes += aborted
+            if staged_here:
+                self._remember_staged(step, table, rows_loaded[table.name], child_rows)
         counts = tuple(count for sample in sampled for count in sample.counts())
         return SyncResult(rows_loaded, load_facts, tuple(notes), child_load_facts, counts)
 
@@ -441,7 +482,7 @@ class DltSync:
             return call(*args)
         except (SourceUnreachable, CollectionKindRefused, WarehouseUnreachable, SyncFailedError):
             raise
-        except UnsupportedFreshnessColumnError as error:
+        except (UnsupportedFreshnessColumnError, ExtraColumnTooSmallError) as error:
             reason = error.reason
         except ConnectorInstallFailed:
             reason = "its Community connector could not be installed"

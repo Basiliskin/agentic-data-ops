@@ -269,12 +269,19 @@ def test_a_column_loaded_with_another_type_goes_into_its_variant_column():
             "items": [{"_adops_parent_id": HEX, "_adops_position_1": 0, "qty__v_text": "two"}],
         }
     ]
-    assert set(resource.columns) == {"_id", "price__v_text"}
-    assert set(resource.nested_hints[("items",)]["columns"]) == {
-        "_adops_parent_id",
-        "_adops_position_1",
-        "qty__v_text",
+    assert {name: hint["data_type"] for name, hint in resource.columns.items()} == {
+        "_id": "text",
+        "price": "decimal",
+        "price__v_text": "text",
     }
+    child = resource.nested_hints[("items",)]["columns"]
+    assert {name: hint["data_type"] for name, hint in child.items()} == {
+        "_adops_parent_id": "text",
+        "_adops_position_1": "bigint",
+        "qty": "bigint",
+        "qty__v_text": "text",
+    }
+    assert all(hint["nullable"] for hint in (*resource.columns.values(), *child.values()))
 
 
 def test_a_list_under_an_object_is_hinted_by_its_own_column_path():

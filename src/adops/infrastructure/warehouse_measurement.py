@@ -72,28 +72,35 @@ class UnsupportedFreshnessColumnError(TypeError):
 
 
 def _measure_warehouse(
-    pipeline: dlt.Pipeline, table: SyncTable, declared: Sequence[DeclaredCheck] = ()
+    pipeline: dlt.Pipeline,
+    table: SyncTable,
+    declared: Sequence[DeclaredCheck] = (),
+    *,
+    cursor_column: str | None = None,
 ) -> _Measurement:
+    """`cursor_column` is where new cursor values load when it is not `table.cursor` itself."""
     name = NAMING.normalize_table_identifier(table.name)
     measured = [check for check in declared if isinstance(check, _MEASURED_CHECKS)]
     with warehouse_client(pipeline) as client:
-        exists = client.execute_sql(
-            "SELECT count(*) FROM information_schema.tables "
+        found = client.execute_sql(
+            "SELECT column_name FROM information_schema.columns "
             "WHERE table_schema = %s AND table_name = %s",
             client.dataset_name,
             name,
         )
-        if not exists[0][0]:
+        columns = {column for (column,) in found}
+        if not columns:
             empty_table = [None if isinstance(c, FreshnessCheck) else 0 for c in measured]
             return _Measurement(0, 0, 0, None, *_declared_facts(measured, empty_table))
-        key = _column(client, table.primary_key)
+        key = _column(client, columns, table.primary_key)
         cursor = "NULL"
-        if table.cursor is not None:
-            cursor = f"max({_column(client, table.cursor)})"
+        measured_cursor = cursor_column or table.cursor
+        if measured_cursor is not None and (cursor_column is None or cursor_column in columns):
+            cursor = f"max({_column(client, columns, measured_cursor)})"
         expressions = [f"count(*), count({key}), count(DISTINCT {key}), {cursor}"]
         parameters: list[str] = []
         for check in measured:
-            expression, values = _declared_expression(client, check)
+            expression, values = _declared_expression(client, columns, check)
             expressions.append(expression)
             parameters.extend(values)
         query = f"SELECT {', '.join(expressions)} FROM {client.make_qualified_table_name(name)}"
@@ -109,14 +116,18 @@ def _measure_warehouse(
     )
 
 
-def _column(client: SqlClientBase[Any], column: str) -> str:
-    return client.escape_column_name(NAMING.normalize_identifier(column))
+def _column(client: SqlClientBase[Any], columns: Collection[str], column: str) -> str:
+    """A Community table loads `Region__c` as `region_c`; other Sources keep the `__`."""
+    exact = NAMING.normalize_path(column)
+    return client.escape_column_name(
+        exact if exact in columns else NAMING.normalize_identifier(column)
+    )
 
 
 def _declared_expression(
-    client: SqlClientBase[Any], check: _MeasuredCheck
+    client: SqlClientBase[Any], columns: Collection[str], check: _MeasuredCheck
 ) -> tuple[str, list[str]]:
-    column = _column(client, check.column)
+    column = _column(client, columns, check.column)
     if isinstance(check, NotNullCheck):
         return f"count(*) - count({column})", []
     if isinstance(check, AcceptedValuesCheck):
@@ -155,7 +166,7 @@ def _as_datetime(column: str, value: object) -> datetime | None:
 
 def _drop_not_null(pipeline: dlt.Pipeline, table: SyncTable, columns: Collection[str]) -> None:
     name = NAMING.normalize_table_identifier(table.name)
-    wanted = {NAMING.normalize_identifier(column) for column in columns}
+    wanted = {NAMING.normalize_path(column) for column in columns}
     with warehouse_client(pipeline) as client:
         _drop_not_null_in_dataset(client, name, wanted)
         # Merge loads land in the staging copy first, which carries the same NOT NULL.
