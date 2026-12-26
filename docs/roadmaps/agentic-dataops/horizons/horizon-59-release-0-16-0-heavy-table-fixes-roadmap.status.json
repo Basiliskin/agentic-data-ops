@@ -1,0 +1,170 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-59-release-0-16-0-heavy-table-fixes-roadmap.json",
+  "roadmapTask": "Ship adops 0.16.0 (horizon 57 internal split, horizon 58 heavy-table and type-change fixes) with upgrade notes, a CI-gated tag and PyPI publish; ask before the push and before the tag.",
+  "createdAt": "2026-12-26T15:43:18Z",
+  "updatedAt": "2026-12-26T17:20:13Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "bump-version-and-0-16-upgrade-notes",
+      "status": "done",
+      "attempts": 2,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-26T15:43:18Z",
+      "baseRef": "91800b485e413b91292126e582d3824d054e2e83",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/state.md, tests/.DS_Store, .DS_Store, docs/.DS_Store, the horizon-59 roadmap .json and .md (planning files). Changed (one local commit on main, not pushed): src/adops/__init__.py, README.md, docs/playbooks/upgrade-a-server.md, site/index.html, site/llms-summary.md. Version 0.16.0, upgrade notes and known limits, dated 0.16 scorecard re-check. GLOSSARY.md needed no edit (:417 already describes heavy_<source>_<token>).\nClaims checked: (1) new __v_ column: sql_table_load.py _load_beside; test_sql_column_retypes.py:115 (value '12' too), :155 (Incremental keeps old values, only new rows move); SQL primary key exception: same function + decisions.md:399. MongoDB _id does NOT share the exception (test_mongo_batches.py test_a_retyped_document_key_still_leaves_the_old_key_empty), so the text says 'SQL table's primary key'. Decimal growth is itself a Breaking Change that must be accepted: test_schema_snapshot.py:90. (2) not_null fails / accepted_values unjudged: test_sql_column_retypes.py test_declared_checks_judge_the_old_column_after_a_type_change (null count 1, unexpected 0) + domain/checks.py _not_null/_accepted_values. (3) old shared schema: staging_load.py _leave_old_shared_schema drops only this Step's tables; staging_schema makes the token; ADR-0018 :122. (4) stuck pii: hash: ADR-0018 :123, pii_reset.py reset_table. (5) limits: ADR-0018 :125. MongoDB double underscore: PR #18 body, and reproduced today in a throwaway test (Region__c gave region__c='north' plus region_c NULL); README does not credit it to ADR-0018. Site reason: ADR-0018 :35 (light tables), :116-119 (own schema, unfinished loads).\nUnit gate run split in 6 parallel parts + lock tests alone, coverage combined: 6187 of 6187 selected, 1 skipped, 100%. preHealRef: d63cb6f. After the first grade the commit was amended to c176fb5 (d63cb6f plus corrections in README and playbook); claims-match-what-ships was re-graded, the other four scores carried forward. Sources for the corrected claims: Community key keeps its column: community_feed.py _variants, test_community_feed.py:265; MongoDB _id does not: test_mongo_batches.py:397; not_null on Incremental: whole-table null count in warehouse_measurement.py _measure_warehouse + the Incremental case in test_sql_column_retypes.py; grep over pipelines/accepted: GLOSSARY.md:106, ADR-0015 (no record for --branch). Retry (attempt 2, asked for by the user): README now says type changes accepted for dev, stage or prod are recorded and ones accepted with --branch are not (ADR-0015:12, accept_schema_command.py accept_branch_schema); commit amended to 85ea42f. Full re-grade of all five dimensions passed at 85ea42f.",
+      "unplannedFiles": [],
+      "gateRun": "unit gate 100% coverage: pass; ruff: pass; identifier guard: pass; site build: pass; installed metadata: pass (e2e and connector suites run in CI after the push, next phase)",
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "A not_null Check on a retyped column will fail a stage or prod Step after the rebuild until the Check is repointed through Git. The notes say it fails and how to find the column, but not to plan for that gap.",
+        "answers": {
+          "rightProblem": "Yes: h57 and h58 are on main but unpublished, and h58 changes table contents without an edit.",
+          "simplest": "Yes: five files, one version literal, no new file or code.",
+          "reliable": "Nothing accumulates: text and one literal only. Both DROP commands match ADR-0018 with a safe moment, and the --branch gap in the grep is stated in README.",
+          "fitsRepo": "Yes: same README, playbook and site pattern as 0.14.0 to 0.15.0."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "git diff 91800b4 HEAD",
+          "ADR-0018 What the fourth round fixes",
+          "sql_table_load.py _load_beside",
+          "community_feed.py _variants",
+          "warehouse_measurement.py",
+          "staging_load.py",
+          "pii_reset.py"
+        ]
+      },
+      "gradeResult": {
+        "phaseId": "bump-version-and-0-16-upgrade-notes",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "version-agrees-everywhere",
+            "score": 10,
+            "pass": true,
+            "evidence": "0.16.0 in __init__.py, installed metadata, README 0.16.x; site rebuilt at the final commit after the last wording edit, 0 broken links, softwareVersion 0.16.0."
+          },
+          {
+            "dimensionId": "only-the-version-line-changes-in-src",
+            "score": 10,
+            "pass": true,
+            "evidence": "Five planned files, one src line, no extra wording file; state.md, .DS_Store and horizon-59 files stayed out of the commit."
+          },
+          {
+            "dimensionId": "claims-match-what-ships",
+            "score": 9,
+            "pass": true,
+            "evidence": "README now separates recorded acceptances (dev, stage, prod) from --branch ones, matching ADR-0015:12; key exception, not_null on Incremental, schema drop, stuck pii: hash table and limits all match the code. Not a 10: the playbook gives the grep without the --branch caveat, and the grep also lists columns that get no new column."
+          },
+          {
+            "dimensionId": "upgrade-notes-give-the-order",
+            "score": 9,
+            "pass": true,
+            "evidence": "Server first, nothing to edit before, how to find affected columns, what to repoint, both DROP commands with the safe moment. Not a 10: no warning that a stage or prod Step with such a not_null Check keeps failing until the repointing change is deployed."
+          },
+          {
+            "dimensionId": "site-files-stay-in-step",
+            "score": 10,
+            "pass": true,
+            "evidence": "Same dated entry and reason in both files, all 14 score pairs equal; the reason names what improved and why the score still does not move."
+          }
+        ]
+      },
+      "failures": [
+        {
+          "at": "2026-12-26T16:02:34Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "grade",
+          "dimensionIds": [
+            "claims-match-what-ships"
+          ],
+          "detail": "claims-match-what-ships 7 < 9: Community primary key missing from the exception; not_null failure wrongly limited to Full Refresh tables",
+          "resolvedBy": "healer-fix",
+          "resolution": "Named Community keys in the exception and said not_null also fails on Incremental tables"
+        },
+        {
+          "at": "2026-12-26T16:07:08Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "grade",
+          "dimensionIds": [
+            "claims-match-what-ships"
+          ],
+          "detail": "re-grade: claims-match-what-ships 8 < 9: 'every accepted type change is recorded' is false for accept-schema --branch; notes do not trace the new claims",
+          "resolvedBy": "manual-fix",
+          "resolution": "README now says --branch acceptances are not recorded; ledger notes trace the added claims"
+        }
+      ],
+      "completedAt": "2026-12-26T16:16:41Z"
+    },
+    {
+      "phaseId": "publish-adops-0-16-0",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-26T16:17:33Z",
+      "baseRef": "85ea42f43586701f8634e020f579631760bc8863",
+      "baseDirty": true,
+      "notes": "Already dirty at start: docs/roadmaps/agentic-dataops/state.md, tests/.DS_Store, .DS_Store, docs/.DS_Store, horizon-59 roadmap files. origin/main 91800b4 green before the push (ci 51968439759, pages 51968439756); git diff v0.15.0..main -- .github scripts empty. Local gates on 85ea42f: uv sync --locked, ruff clean, identifier guard, unit 6186 passed 1 skipped 100% coverage. User yes #1 (push) via AskUserQuestion; pushed 91800b4..85ea42f fast-forward at 16:33:14Z; ci 51975990798, pages 51975990854. CI 51975990798 on 85ea42f: all 8 jobs green first run, completed 16:52:58Z (e2e Postgres 16m02s, e2e DuckDB 14m55s of 30, 0.15.0 baseline 15m52s/16m49s; connector-community 4m15s of 15; unit 19m33s; MariaDB 11.4 2m18s); pages 51975990854 green. git show 85ea42f:src/adops/__init__.py = 0.16.0. User yes #2 (tag) via AskUserQuestion after CI green, question quoted 8 jobs + site deploy green; tag v0.16.0 on 85ea42f pushed 16:54:38Z as a separate command; release 51978556217 created 16:54:41Z success (Tag matches package version, Build, Publish). Clean venv Python 3.13.2 in scratchpad: uv pip install --no-cache adops==0.16.0 first try, adops --version 0.16.0, validate on faker Project (source-faker 7.2.4, purchases incremental, primary_key id, cursor updated_at) exit 0, no .adops created. Live home softwareVersion 0.16.0 + 0.16 re-check line; llms.txt 'for 0.16' count 1. Files changed: decisions.md one closure line; state.md closure line is appended at horizon closure after the grade. Closure commit not made yet, push only after asking. Verifier split the unit suite into 6 parallel parts + 1 serial step; its early red attempts came from the split itself (file paths made tests/unit/interface/conftest.py shadow tests/unit/conftest.py), passing parts cover all 6187 collected tests.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-26T17:20:13Z",
+      "gradeResult": {
+        "phaseId": "publish-adops-0-16-0",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "tag-only-on-green-release-commit",
+            "score": 10,
+            "pass": true,
+            "evidence": "main and v0.16.0 both 85ea42f; ci 51975990798 (8/8), pages 51975990854, release 51978556217 all green on that SHA; .github and scripts diff empty. 10 not 9: all three runs are attempt 1, no rerun used; both PyPI files uploaded, not yanked."
+          },
+          {
+            "dimensionId": "user-approves-push-and-tag",
+            "score": 9,
+            "pass": true,
+            "evidence": "Ledger names two separate yeses, the second quoting green CI; pushed 16:33:15Z (no force), ci completed 16:52:58Z, release created 16:54:41Z, separate pushes. Not 10: the answers carry no timestamps of their own."
+          },
+          {
+            "dimensionId": "clean-install-validates-community-incremental",
+            "score": 10,
+            "pass": true,
+            "evidence": "Python 3.13.2 venv, adops 0.16.0 from PyPI, validate exit 0, no .adops. 10 not 9: installed package is file-for-file identical to a wheel built from the release commit."
+          },
+          {
+            "dimensionId": "live-site-matches-release",
+            "score": 10,
+            "pass": true,
+            "evidence": "softwareVersion 0.16.0 and the 0.16 re-check line live; llms.txt 'for 0.16' = 1. 10 not 9: home page and llms.txt byte-identical to a local build of the release commit; all 34 pages and 11 files return 200."
+          }
+        ]
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "Nothing technical stops a bad release: release.yml publishes on any v* tag with no test or CI check, and the pypi environment has no protection rules. This time only the manual order protected it. Pre-existing, not a blocker.",
+        "answers": {
+          "rightProblem": "Yes: h57+h58 are on PyPI as 0.16.0, built from 85ea42f, and install clean.",
+          "simplest": "Yes: no code, workflow or script added; the planned repo change is closure lines only.",
+          "reliable": "Every step proven on one SHA, first run. After upload only a yank or 0.16.1 helps. Nothing accumulates, so no size check applies.",
+          "fitsRepo": "Yes: same sequence and decisions.md line format as horizon 56."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "gh run view 51975990798 and 51978556217",
+          "gh api activity and environments/pypi",
+          ".github/workflows/release.yml",
+          "https://pypi.org/pypi/adops/0.16.0/json",
+          "git show 85ea42f",
+          "decisions.md:389,401"
+        ]
+      },
+      "gateRun": "lockfile: pass; ruff: pass; identifier guard: pass; unit 6186 passed 1 skipped, 100% combined coverage: pass; site build: pass; live site check: pass; wheel build: pass; e2e x2 and connector x5: pass (CI 51975990798)"
+    }
+  ]
+}

@@ -398,3 +398,4 @@
 - 2026-12-25 | horizon 58 | An accepted SQL column retype loads into a Variant Column (amount__v_text), on direct and staged loads, as GLOSSARY and the Skills already promise and Mongo already does — user choice
 - 2026-12-25 | horizon 58 | A retyped SQL primary key keeps its own column, never a Variant Column (keys that fit keep loading, others fail); MongoDB keys keep today's Variant Column behaviour — user choice
 - 2026-12-25 | horizon 58 | After an accepted SQL retype all new values go to the Variant Column even when they would fit the old one; decimal growth in whole or fraction digits counts as a retype — confirmed by user
+- 2026-12-26 | horizon 59 | 0.16.0 released from 85ea42f after two separate user yeses (push, then tag after CI green); ci 51975990798 + pages 51975990854 + release 51978556217 green first run
