@@ -168,6 +168,97 @@ def test_two_new_pipelines_first_loading_one_raw_schema_at_once_both_pass(
     assert postgres_warehouse.rows("SELECT count(*) FROM raw_shop._dlt_loads") == [(2,)]
 
 
+# 1b. One Pipeline cleans up its Staging Copy while another loads its own from the same Source
+
+
+def _before_dropping_a_schema(before: Callable[[], None]) -> None:
+    """Make this process run `before` just before the next DROP SCHEMA it sends."""
+    execute_sql = Psycopg2SqlClient.execute_sql
+    pending = [True]
+
+    def waiting(self, sql, *args, **kwargs):
+        if pending and str(sql).startswith("DROP SCHEMA"):
+            pending.clear()
+            before()
+        return execute_sql(self, sql, *args, **kwargs)
+
+    Psycopg2SqlClient.execute_sql = waiting
+
+
+def _staged_load(
+    project: Path,
+    table: dict[str, object],
+    source: ResolvedConnection,
+    warehouse: ResolvedConnection,
+    at_clean_up: Barrier,
+    other_loaded: Barrier,
+    cleaned_up: Barrier,
+    results: Queue,
+) -> None:
+    """The customers Pipeline stops inside its clean-up until the orders Pipeline has loaded."""
+    name = str(table["name"])
+    staged, met = frozenset({name}), []
+    adapter = DltSync(
+        project,
+        f"{name}_sync",
+        environment="stage",
+        source_kind="sqlite",
+        warehouse_kind="postgres",
+    )
+
+    def meet(barrier: Barrier, point: str) -> None:
+        barrier.wait(WAIT)
+        met.append(point)
+
+    def pause() -> None:
+        meet(at_clean_up, "clean-up reached")
+        meet(other_loaded, "other copy loaded")
+
+    def cleaning() -> None:
+        adapter.sync(sync_step(table), source, warehouse, staged)
+        _before_dropping_a_schema(pause)
+        adapter.swap(sync_step(table), warehouse, staged)
+        meet(cleaned_up, "clean-up done")
+
+    def loading() -> None:
+        meet(at_clean_up, "clean-up reached")
+        adapter.sync(sync_step(table), source, warehouse, staged)
+        meet(other_loaded, "other copy loaded")
+        meet(cleaned_up, "clean-up done")
+        adapter.swap(sync_step(table), warehouse, staged)
+
+    failure = outcome(cleaning if name == "customers" else loading)
+    results.put((name, failure, met))
+
+
+def test_a_clean_up_never_drops_the_copy_another_pipeline_is_loading(
+    tmp_path: Path, postgres_warehouse: PostgresWarehouse
+) -> None:
+    source = make_source(tmp_path / "shop.db", rows=3)
+    barriers = [SPAWN.Barrier(2) for _ in range(3)]
+    results = SPAWN.Queue()
+    loaders = [
+        SPAWN.Process(
+            target=_staged_load,
+            args=(tmp_path, table, source, postgres_warehouse.connection, *barriers, results),
+        )
+        for table in (CUSTOMERS, {**ORDERS, "mode": "full_refresh", "cursor": None})
+    ]
+    for loader in loaders:
+        loader.start()
+    try:
+        outcomes = {name: rest for name, *rest in (results.get(timeout=WAIT) for _ in loaders)}
+    finally:
+        stop(loaders)
+
+    met = ["clean-up reached", "other copy loaded", "clean-up done"]
+    assert outcomes == {"customers": [None, met], "orders": [None, met]}
+    assert postgres_warehouse.rows("SELECT count(*) FROM raw_shop.customers") == [(3,)]
+    assert postgres_warehouse.rows("SELECT count(*) FROM raw_shop.orders") == [(3,)]
+    left = postgres_warehouse.rows("SELECT schema_name FROM information_schema.schemata")
+    assert not [name for (name,) in left if name.startswith("heavy_")]
+
+
 # 2. One Pipeline's Sync loads raw tables while another Pipeline's dbt Transform reads them
 
 

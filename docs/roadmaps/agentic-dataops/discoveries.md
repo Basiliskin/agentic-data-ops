@@ -375,3 +375,6 @@
 - 2026-12-25 | horizon 58 | A retyped Incremental cursor loads into its extra column but max(cursor) reads the old one: cursor_not_backwards checks nothing [src/adops/infrastructure/warehouse_measurement.py] → fix or document
 - 2026-12-25 | horizon 58 | Removing pii: hash from a loaded number column sends new raw values to phone__v_bigint and leaves phone empty → document in phase 5
 - 2026-12-25 | horizon 58 | The local h37-mssql test container rejects the password in the documented test DSN (login failed for sa); a fresh SQL Server container passes → recreate it before phase 5
+- 2026-12-26 | horizon 58 | Reproduced: before phase 3 a clean-up dropped another Pipeline's staged rows and both runs still passed [tests/unit/infrastructure/test_parallel_runs_postgres.py] → each Step has its own schema now
+- 2026-12-26 | horizon 58 | A private staging schema left by a killed run or failed clean-up goes only on that Step's next staged load; a renamed or now light Step leaves it behind → document, or clean up in the last phase
+- 2026-12-26 | horizon 58 | Docs still name the shared heavy_<source> schema (ADR-0018, GLOSSARY, README) → update in prove-and-document-staging-fixes

@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.json",
   "roadmapTask": "Fix the Staging Copy faults that already affect heavy tables — a pii reload that leaves old values readable, accepted SQL column type changes that fail, copies that parallel runs can delete, and leftover rows that skip the Checks — before light tables use the Staging Copy (MAP #56, next horizon).",
   "createdAt": "2026-12-25T17:10:39Z",
-  "updatedAt": "2026-12-25T18:10:54Z",
+  "updatedAt": "2026-12-26T07:04:28Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -73,23 +73,88 @@
     },
     {
       "phaseId": "variant-columns-from-real-column-types",
-      "status": "awaiting-verification",
+      "status": "done",
       "attempts": 1,
       "compensationInvoked": false,
       "startedAt": "2026-12-25T17:47:04Z",
       "baseRef": "3dd137b1badc78c984d1a43b61e51dce7b2372f7",
       "baseDirty": true,
-      "notes": "Dirty at start (phase 1, uncommitted): docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/next-horizon-brief.md, docs/roadmaps/agentic-dataops/state.md, src/adops/infrastructure/document_load.py, src/adops/infrastructure/pii_reset.py, tests/.DS_Store, tests/unit/infrastructure/test_mongo_batches.py, tests/unit/infrastructure/test_pii_reset.py, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.status.last_good.json, src/adops/infrastructure/raw_tables.py, tests/unit/infrastructure/test_raw_tables.py || CHANGE: accepted SQL and MongoDB type changes load into <column>__v_<type> on direct and staged loads, types compared with the visible Warehouse columns; a leftover load with a changed type is dropped and read again. Files: raw_tables.py, sql_table_load.py, document_load.py, mongo_feed.py, pending_load.py, dlt_sync.py, warehouse_measurement.py (src/adops/infrastructure); comments in accept_schema.py, run_pipeline.py; tests test_sql_column_retypes.py (new), test_raw_tables.py, test_mongo_feed.py, test_mongo_batches.py, test_dlt_sync_mongo_incremental.py. Phase 1 changes (uncommitted, not part of this phase) are also in raw_tables.py (child_tables, drop_loaded_table), document_load.py (child_tables swap), pii_reset.py, test_raw_tables.py, test_mongo_batches.py, test_pii_reset.py. Deviations from the changes text, same intent: names compared with NAMING.normalize_path (what dlt itself uses for columns; normalize_identifier turns a__b into a_b), so _drop_not_null uses it too; visible types looked up directly in the type table of dlt (dbt_to_sct), not via from_destination_type; SQL retype tests are in a new file, not test_dlt_sync.py/test_staging_load.py; the move is in _load_beside, called after _resource.",
+      "notes": "Dirty at start (phase 1, uncommitted): docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/next-horizon-brief.md, docs/roadmaps/agentic-dataops/state.md, src/adops/infrastructure/document_load.py, src/adops/infrastructure/pii_reset.py, tests/.DS_Store, tests/unit/infrastructure/test_mongo_batches.py, tests/unit/infrastructure/test_pii_reset.py, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.status.last_good.json, src/adops/infrastructure/raw_tables.py, tests/unit/infrastructure/test_raw_tables.py || CHANGE: accepted SQL and MongoDB type changes load into <column>__v_<type> on direct and staged loads, types compared with the visible Warehouse columns; a leftover load with a changed type is dropped and read again. Files: raw_tables.py, sql_table_load.py, document_load.py, mongo_feed.py, pending_load.py, dlt_sync.py, warehouse_measurement.py (src/adops/infrastructure); comments in accept_schema.py, run_pipeline.py; tests test_sql_column_retypes.py (new), test_raw_tables.py, test_mongo_feed.py, test_mongo_batches.py, test_dlt_sync_mongo_incremental.py. Phase 1 changes (uncommitted, not part of this phase) are also in raw_tables.py (child_tables, drop_loaded_table), document_load.py (child_tables swap), pii_reset.py, test_raw_tables.py, test_mongo_batches.py, test_pii_reset.py. Deviations from the changes text, same intent: names compared with NAMING.normalize_path (what dlt itself uses for columns; normalize_identifier turns a__b into a_b), so _drop_not_null uses it too; visible types looked up directly in the type table of dlt (dbt_to_sct), not via from_destination_type; SQL retype tests are in a new file, not test_dlt_sync.py/test_staging_load.py; the move is in _load_beside, called after _resource. || Compensation: revert the change; extra columns stay in the Warehouse and are harmless.",
       "unplannedFiles": [
         "tests/unit/infrastructure/test_sql_column_retypes.py",
         "src/adops/infrastructure/warehouse_measurement.py"
-      ]
+      ],
+      "gradeResult": {
+        "phaseId": "variant-columns-from-real-column-types",
+        "dimensionScores": [
+          {
+            "dimensionId": "accepted-retype-goes-beside",
+            "score": 9,
+            "pass": true,
+            "evidence": "10 EUR and 12 over three runs, both paths and Warehouses; return to bigint, path switches, Incremental and Swap-only Mongo covered. Not 10: return to old type only on Full Refresh; retyped cursor untested."
+          },
+          {
+            "dimensionId": "unchanged-columns-never-split",
+            "score": 9,
+            "pass": true,
+            "evidence": "18 column types loaded four times in all direct/staged orders on both Warehouses. Not 10: the unknown Warehouse type is loaded once and only directly."
+          },
+          {
+            "dimensionId": "decimal-growth-counts",
+            "score": 9,
+            "pass": true,
+            "evidence": "All growth cases exact, shrink/no size do nothing, (20,12) after (38,9) fails naming the column. Not 10: no decimal growth test on an Incremental table."
+          },
+          {
+            "dimensionId": "keys-and-pii-keep-their-rules",
+            "score": 9,
+            "pass": true,
+            "evidence": "Key, hash, drop, redact, cursor and Mongo _id cases asserted; Community tests unchanged. Not 10: hash over a loaded number is asserted on hints only."
+          },
+          {
+            "dimensionId": "failed-retype-load-is-not-stuck",
+            "score": 9,
+            "pass": true,
+            "evidence": "Failed SQL loads and killed Mongo loads recover in both modes on both Warehouses. Not 10: the Mongo leftover is a killed load, not one that failed on the type."
+          }
+        ],
+        "overallPass": true
+      },
+      "gateRun": "unit+coverage: pass; ruff: pass; identifier guard: pass; connectors mysql, mssql, mongodb, community: pass (Docker e2e not run: last phase PR)",
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "If the cursor column of an Incremental table is itself retyped (bigint to numeric), rows load but max(cursor) is read from the old, now empty column, so cursor_not_backwards stays frozen and checks nothing.",
+        "answers": {
+          "rightProblem": "Yes: compares Source types with the real Warehouse columns, the root cause.",
+          "simplest": "Yes: one ColumnType, one query, one _load_beside step; no new port or layer.",
+          "reliable": "Later runs, killed loads and path switches proven; nothing accumulates, a few column types are read per load.",
+          "fitsRepo": "Reuses _drop_not_null, _AfterIncremental, abort_packages. Oddity: _measure_warehouse still uses normalize_identifier (a__b becomes a_b)."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "src/adops/infrastructure/sql_table_load.py",
+          "src/adops/infrastructure/raw_tables.py",
+          "src/adops/infrastructure/pending_load.py",
+          "src/adops/infrastructure/warehouse_measurement.py",
+          "probe on both Warehouses: retyped cursor column"
+        ]
+      },
+      "completedAt": "2026-12-25T18:28:44Z"
     },
     {
       "phaseId": "own-staging-schema-per-step",
-      "status": "not-started",
-      "attempts": 0,
-      "compensationInvoked": false
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-26T06:54:39Z",
+      "baseRef": "816e760a9e056db0f48ecd90f3c94de1b3f7a126",
+      "baseDirty": true,
+      "notes": "Dirty at start (not this phase): tests/.DS_Store, .DS_Store, docs/.DS_Store. Each Step gets heavy_<source>_<token>; clean-up is one DROP SCHEMA IF EXISTS; the Swap gets rows per table and fails when a copy with rows is gone; a clean-up error after the Swap is ignored; the Step drops only its own tables from the old shared schema. Files: src staging_load.py, dlt_sync.py, document_load.py; tests test_staging_load.py, test_mongo_batches.py, test_parallel_runs_postgres.py, test_warehouse_schemas.py, test_branch_environment.py; docs discoveries.md. Deviations: warehouse_connections.py unchanged, because dlt_sync.py passes enable_dataset_name_normalization=False as an option; a Source name over 51 characters is cut in the schema name (Postgres 63-byte limit). Run on the pre-phase src, the forced two-process test failed: both runs reported success and raw_shop.orders did not exist.",
+      "unplannedFiles": [
+        "docs/roadmaps/agentic-dataops/discoveries.md"
+      ]
     },
     {
       "phaseId": "settle-leftover-loads-before-staging",

@@ -163,8 +163,8 @@ def test_drop_branch_removes_exactly_the_branchs_schemas(warehouses):
 
 
 def test_drop_branch_drops_the_branchs_staging_copy_and_keeps_stages(warehouses):
-    branch_copy = staging_schema(SchemaLayout.for_branch("br_feat"), "shop")
-    stage_copy = staging_schema(SchemaLayout.default(), "shop")
+    branch_copy = staging_schema(SchemaLayout.for_branch("br_feat"), "shop", "shop", "orders")
+    stage_copy = staging_schema(SchemaLayout.default(), "shop", "shop", "orders")
     warehouses.create({branch_copy, stage_copy})
 
     dropped = drop_branch(

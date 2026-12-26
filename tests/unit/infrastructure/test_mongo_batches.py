@@ -10,7 +10,8 @@ from mongo_fakes import FakeMongo
 
 from adops.application.pii_plan import PiiPlan
 from adops.application.ports import ResolvedConnection, ResolvedDuckDb, ResolvedMongo, StepStatus
-from adops.application.run_pipeline import PlannedStep, run_step
+from adops.application.run_pipeline import PlannedStep, SyncFailedError, run_step
+from adops.domain.branch_environment import SchemaLayout
 from adops.domain.checks import CheckName, CheckStatus
 from adops.domain.document_shape import ChildLoadFacts, CollectionKind, DocumentTally
 from adops.domain.pii import PiiTreatment, SampledPiiCount
@@ -27,6 +28,7 @@ from adops.infrastructure.mongo_batches import (
 from adops.infrastructure.mongo_feed import MongoFeed, document_settings
 from adops.infrastructure.mongo_source import read_document
 from adops.infrastructure.pii_rows import hash_value
+from adops.infrastructure.staging_load import staging_schema
 
 SOURCE = ResolvedMongo("mongodb://adops:s3cret@mongo.example/shop", "shop")
 ORDERS = {"name": "orders", "mode": "full_refresh", "primary_key": "_id"}
@@ -38,6 +40,7 @@ INCREMENTAL = {
     "cursor": "updated_at",
 }
 STAGED = frozenset({"orders"})
+COPY = staging_schema(SchemaLayout.default(), "shop", "shop", "orders")
 BIG_STATS = [{"count": 5_000_000, "size": 10 * 10**9}]
 HEAVY_APPROVAL = {"reason": "nightly full copy", "approved_at_size": "5M rows"}
 SALT = "pepper-for-batch-tests"
@@ -73,6 +76,7 @@ class Shop:
     kind: str
     warehouse: ResolvedDuckDb | ResolvedConnection
     rows: Callable[[str], list[tuple]]
+    execute: Callable[[str], object]
     mongo: FakeMongo
 
     def adapter(self, batch_size: int = 2, pii: PiiPlan | None = None) -> DltSync:
@@ -108,6 +112,10 @@ class Shop:
         return PlannedStep(sync_step, SOURCE, self.warehouse, "shop", store, FixedNow())
 
 
+def assert_no_staging_left(shop: Shop) -> None:
+    assert not any("heavy_" in name for name in shop.schemas())
+
+
 class FixedNow:
     def now(self) -> datetime:
         return datetime(2031, 1, 1, tzinfo=UTC)
@@ -120,7 +128,7 @@ def duckdb_shop_at(project: Path) -> Shop:
         with duckdb.connect(str(path)) as connection:
             return connection.execute(query).fetchall()
 
-    return Shop(project, "duckdb", ResolvedDuckDb(str(path)), rows, FakeMongo())
+    return Shop(project, "duckdb", ResolvedDuckDb(str(path)), rows, rows, FakeMongo())
 
 
 @pytest.fixture
@@ -133,7 +141,9 @@ def shop(request, tmp_path: Path) -> Shop:
     if request.param == "duckdb":
         return duckdb_shop_at(tmp_path)
     postgres = request.getfixturevalue("postgres_warehouse")
-    return Shop(tmp_path, "postgres", postgres.connection, postgres.rows, FakeMongo())
+    return Shop(
+        tmp_path, "postgres", postgres.connection, postgres.rows, postgres.execute, FakeMongo()
+    )
 
 
 class Counted:
@@ -243,7 +253,7 @@ def test_a_heavy_collection_and_its_child_table_load_into_staging_copies_then_sw
 
     assert collection.find_calls == 2 and collection.batch_sizes == [2, 2]
     assert shop.count("raw_shop.orders") == 2 and shop.count("raw_shop.orders__items") == 4
-    assert shop.count("heavy_shop.orders") == 7 and shop.count("heavy_shop.orders__items") == 14
+    assert shop.count(f"{COPY}.orders") == 7 and shop.count(f"{COPY}.orders__items") == 14
     assert result.rows_loaded == {"orders": 7}
     facts = result.load_facts["orders"]
     assert (facts.warehouse_rows_before, facts.warehouse_rows_after, facts.source_rows) == (2, 7, 7)
@@ -254,7 +264,7 @@ def test_a_heavy_collection_and_its_child_table_load_into_staging_copies_then_sw
     assert shop.rows("SELECT min(n), max(n), count(*) FROM raw_shop.orders") == [(11, 17, 7)]
     assert shop.count("raw_shop.orders__items") == 14
     assert shop.rows("SELECT min(sku) FROM raw_shop.orders__items") == [("s11",)]
-    assert "heavy_shop" not in shop.schemas()
+    assert_no_staging_left(shop)
 
 
 def test_discarding_keeps_yesterdays_main_and_child_rows_and_drops_both_copies(shop):
@@ -267,7 +277,7 @@ def test_discarding_keeps_yesterdays_main_and_child_rows_and_drops_both_copies(s
 
     assert shop.rows("SELECT max(n), count(*) FROM raw_shop.orders") == [(2, 2)]
     assert shop.count("raw_shop.orders__items") == 4
-    assert "heavy_shop" not in shop.schemas()
+    assert_no_staging_left(shop)
 
 
 def test_a_child_table_left_by_a_killed_run_is_cleared_before_the_next_staged_load(duckdb_shop):
@@ -280,7 +290,7 @@ def test_a_child_table_left_by_a_killed_run_is_cleared_before_the_next_staged_lo
 
     assert result.child_load_facts == {}
     assert duckdb_shop.count("raw_shop.orders") == 2
-    assert "heavy_shop" not in duckdb_shop.schemas()
+    assert_no_staging_left(duckdb_shop)
 
 
 def test_an_empty_heavy_collection_empties_the_visible_main_and_child_tables(duckdb_shop):
@@ -294,6 +304,22 @@ def test_an_empty_heavy_collection_empties_the_visible_main_and_child_tables(duc
     assert result.rows_loaded == {"orders": 0}
     assert duckdb_shop.count("raw_shop.orders") == 0
     assert duckdb_shop.count("raw_shop.orders__items") == 0
+
+
+@pytest.mark.parametrize("lost", ["orders", "orders__items"])
+def test_a_lost_main_or_child_copy_fails_the_swap_and_keeps_all_yesterdays_rows(shop, lost):
+    shop.mongo.add("orders", orders(2))
+    shop.light()
+    shop.mongo.add("orders", orders(7, start=11))
+    adapter, _ = shop.staged()
+    shop.execute(f"DROP TABLE {COPY}.{lost}")
+
+    with pytest.raises(SyncFailedError) as caught:
+        adapter.swap(step(), shop.warehouse, STAGED)
+
+    assert str(caught.value) == "Pipeline shop, Step orders: swap failed"
+    assert shop.rows("SELECT max(n), count(*) FROM raw_shop.orders") == [(2, 2)]
+    assert shop.count("raw_shop.orders__items") == 4
 
 
 def nested_orders(items: list[dict[str, object]]) -> list[dict[str, object]]:
@@ -449,7 +475,7 @@ def test_a_failed_child_check_keeps_yesterdays_main_and_child_rows(duckdb_shop):
     assert failed == {("orders__items", CheckName.KEY_UNIQUE)}
     assert duckdb_shop.rows("SELECT max(n), count(*) FROM raw_shop.orders") == [(2, 2)]
     assert duckdb_shop.rows("SELECT min(sku), count(*) FROM raw_shop.orders__items") == [("s1", 4)]
-    assert "heavy_shop" not in duckdb_shop.schemas()
+    assert_no_staging_left(duckdb_shop)
 
 
 def test_a_failed_main_check_keeps_yesterdays_main_and_child_rows(duckdb_shop):
@@ -464,7 +490,7 @@ def test_a_failed_main_check_keeps_yesterdays_main_and_child_rows(duckdb_shop):
     assert ("orders", CheckName.PRIMARY_KEY_UNIQUE) in failed
     assert duckdb_shop.rows("SELECT max(n), count(*) FROM raw_shop.orders") == [(2, 2)]
     assert duckdb_shop.count("raw_shop.orders__items") == 4
-    assert "heavy_shop" not in duckdb_shop.schemas()
+    assert_no_staging_left(duckdb_shop)
 
 
 # PII and Incremental first runs
@@ -507,7 +533,7 @@ def test_an_incremental_first_run_reads_in_batches_and_its_next_run_reads_from_t
     assert collection.batch_sizes == [2, 2]
     assert duckdb_shop.count("raw_shop.orders") == 5
     assert duckdb_shop.count("raw_shop.orders__items") == 10
-    assert "heavy_shop" not in duckdb_shop.schemas()
+    assert_no_staging_left(duckdb_shop)
 
     collection.documents.append(order(9))
     duckdb_shop.light(step(INCREMENTAL))

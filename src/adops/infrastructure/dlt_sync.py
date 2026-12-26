@@ -58,6 +58,7 @@ from adops.infrastructure.sql_table_load import (
 )
 from adops.infrastructure.warehouse_connections import (
     DEFAULT_LAYOUT,
+    NAMING,
     duckdb_file,
     local_state_dir,
     source_engine,
@@ -104,8 +105,7 @@ class DltSync:
         self._source_kind = source_kind
         self._warehouse_kind = warehouse_kind
         self._settled: dict[str, tuple[str, ...]] = {}
-        self._staged: dict[str, frozenset[str]] = {}
-        self._staged_children: dict[str, set[str]] = {}
+        self._staged: dict[str, dict[str, dict[str, int]]] = {}
 
     def heavy_facts(
         self,
@@ -207,7 +207,7 @@ class DltSync:
         sampled: list[PiiSampleCounter] = []
         marker = self._marker(step)
         try:
-            staging = self._open_staging(step, warehouse, staged) if staged else None
+            staging = self._open_staging(step, warehouse) if staged else None
             for table in step.tables:
                 pii = _TablePii(self._pii.treatments(step.name, table.name), self._pii.salt, marker)
                 rewind = self._rewind_for(table)
@@ -227,6 +227,8 @@ class DltSync:
                     sample,
                 )
                 notes += aborted
+                if staged_here:
+                    self._remember_staged(step, table, rows_loaded[table.name], {})
         finally:
             engine.dispose()
         counts = tuple(count for sample in sampled for count in sample.counts())
@@ -234,29 +236,35 @@ class DltSync:
 
     def swap(self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]) -> None:
         """Only tables this adapter loaded into a Staging Copy are swapped."""
-        tables = staged & self._staged.pop(step.name, frozenset())
-        children = self._staged_children.pop(step.name, set())
-        if tables:
-            self._copy(step, warehouse).swap(tables, children)
+        remembered = self._staged.pop(step.name, {}).items()
+        rows = {
+            name: count
+            for table, loaded in remembered
+            if table in staged
+            for name, count in loaded.items()
+        }
+        if rows:
+            self._copy(step, warehouse).swap(rows)
 
     def discard(self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]) -> None:
         self._staged.pop(step.name, None)
-        self._staged_children.pop(step.name, None)
-        self._copy(step, warehouse).clear(staged)
+        self._copy(step, warehouse).clear()
 
-    def _open_staging(
-        self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]
-    ) -> dlt.Pipeline:
-        """Clears every Staging Copy a killed run may have left for the Step, then opens one."""
-        self.discard(step, warehouse, frozenset(table.name for table in step.tables))
-        self._staged[step.name] = staged
-        self._staged_children[step.name] = set()
+    def _remember_staged(
+        self, step: SyncStep, table: SyncTable, rows: int, child_rows: Mapping[str, int]
+    ) -> None:
+        loaded = {NAMING.normalize_table_identifier(table.name): rows, **child_rows}
+        self._staged[step.name][table.name] = loaded
+
+    def _open_staging(self, step: SyncStep, warehouse: ResolvedWarehouse) -> dlt.Pipeline:
+        self._staged[step.name] = {}
         destination = warehouse_destination(
             self._warehouse_kind,
             warehouse,
             self._project_dir,
-            branch_schemas=self._layout != DEFAULT_LAYOUT,
             replace_strategy=staging_load.REPLACE_STRATEGY,
+            # The Swap looks the schema up by the name adops computed.
+            enable_dataset_name_normalization=False,
         )
         return self._copy(step, warehouse).open(destination)
 
@@ -361,16 +369,17 @@ class DltSync:
         notes = list(settled or ())
         marker = self._marker(step)
         sampled: list[PiiSampleCounter] = []
-        staging = self._open_staging(step, warehouse, staged) if staged else None
+        staging = self._open_staging(step, warehouse) if staged else None
         for table in step.tables:
             pii = _TablePii(self._pii.treatments(step.name, table.name), self._pii.salt, marker)
             fed = self._guarded(step, table, "load failed", self._documents.take, step, table)
             samples = document_samples(table, fed)
             sampled += samples.values()
             load: Callable[..., Any] = _load_documents
-            if staging is not None and table.name in staged:
-                swapped = self._staged_children[step.name]
-                load = partial(_load_staged_documents, staging, swapped)
+            staged_here = staging is not None and table.name in staged
+            child_rows: dict[str, int] = {}
+            if staged_here:
+                load = partial(_load_staged_documents, staging, child_rows)
             rows_loaded[table.name], load_facts[table.name], children, aborted = self._guarded(
                 step,
                 table,
@@ -385,6 +394,8 @@ class DltSync:
             )
             child_load_facts.update(children)
             notes += aborted
+            if staged_here:
+                self._remember_staged(step, table, rows_loaded[table.name], child_rows)
         counts = tuple(count for sample in sampled for count in sample.counts())
         return SyncResult(rows_loaded, load_facts, tuple(notes), child_load_facts, counts)
 

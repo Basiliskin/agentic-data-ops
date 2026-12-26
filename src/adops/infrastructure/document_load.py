@@ -86,7 +86,7 @@ def _load_documents(
 
 def _load_staged_documents(
     staging: dlt.Pipeline,
-    swapped: set[str],
+    child_rows: dict[str, int],
     pipeline: dlt.Pipeline,
     table: SyncTable,
     fed: FedTable,
@@ -96,19 +96,20 @@ def _load_staged_documents(
 ) -> tuple[int, LoadFacts, Mapping[str, ChildLoadFacts], tuple[str, ...]]:
     """Loads a collection and its Child tables into the Staging Copy and measures them there.
 
-    Yesterday's Child tables are swapped too, so one the new read has no rows for is emptied.
+    `child_rows` receives the rows loaded per Child table. Yesterday's Child tables are in it
+    too, so the Swap empties one the new read has no rows for.
     """
     aborted = _settle(pipeline, pii.marker) if settle else ()
     before = _measure_warehouse(pipeline, table)
     with warehouse_client(pipeline) as client:
-        swapped.update(child_tables(client, table.name))
+        child_rows.update(dict.fromkeys(child_tables(client, table.name), 0))
     held = _types_held(pipeline, table, fed)
     row_counts = _run(staging, fed.resource(held, pii.columns, pii.salt, samples))
     _remove_loaded_packages(staging)
     after = _measure_warehouse(staging, table, table.checks)
     with warehouse_client(staging) as client:
         children = fed.child_load_facts(client, row_counts)
-    swapped.update(children)
+    child_rows.update({child: loaded.rows_written for child, loaded in children.items()})
     facts = _load_facts(before, after, fed.documents_read)
     return (
         row_counts.get(NAMING.normalize_table_identifier(table.name), 0),
