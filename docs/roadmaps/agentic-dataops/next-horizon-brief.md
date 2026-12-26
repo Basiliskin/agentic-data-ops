@@ -1,38 +1,30 @@
-# Next-horizon brief — after horizon 57 (dlt_sync split)
+# Next-horizon brief — after horizon 58 (Staging Copy fixes)
 
-Written 2026-12-25 by horizon 57's PLAN run. It describes the next unstarted horizon, most likely MAP #56 (Keep Yesterday's Table for light Full Refresh loads). A scope hint, not a phase list.
+Written 2026-12-25 by horizon 58's PLAN run. The next unstarted horizon is MAP #56: Keep Yesterday's Table for light Full Refresh loads. A scope hint, not a phase list.
+
+## Already decided by the user (2026-12-25, in decisions.md)
+
+- Light Full Refresh tables load through a Staging Copy + Swap (supersedes h44 "light tables load as today").
+- Measure first: time and disk, direct versus staged, on DuckDB and Postgres. If staged light loads take more than 2x as long, stop and ask before building.
+- SQL and MongoDB only; Community tables keep today's behaviour. pii and key-retype reloads stay drop-first.
+- Ends as one merged PR after asking; no release.
 
 ## Recommended scope
 
-Before planning phases, bring the user two decisions: whether light Full Refresh tables may go through Staging Copy + Swap at all (supersedes h44 decisions.md "only heavy Full Refresh reads load via Staging Copy + Swap; light tables load as today"), and whether the pii / key-retype reload half stays drop-first (h44/h50/h52). If the user won't supersede the light-table decision, do not plan MAP #56 yet. If they agree, start with a small measuring spike (cost of staging light tables, the zero-row case), then the light-table half for SQL and probably Mongo main tables: separate "stage for Yesterday's Table" from "heavy" in the domain so light tables do not pick up the Heavy Read Slot, Batches or Free-Space Check; wire it through heavy_reads / run_pipeline and the post-split sql_table_load / document_load; connector proof plus an ADR-0018 update. Keep Community staging, Mongo Child-table swap semantics, the pii-reload Swap, merging the five loaders' repeated load sequence and the SQL preflight COUNT(*) blocker out unless the user widens scope. Much of the change may land in domain/application, not only in the newly split infrastructure modules.
+Phase 1 measures with a throwaway script (h44's was never committed): tiny, medium and near-limit sizes, one-table and many-table Steps, first and repeat runs, MongoDB with a Child table; report absolute seconds as well as ratios. Then a separate domain rule for light staging (LIGHT with FULL_REFRESH or RELOAD_WAREHOUSE_SWITCH, Full Refresh mode only), leaving STAGED_OUTCOMES and needs_batched_read as the heavy rule; split staged_tables (sync, swap, discard) from the heavy set that feeds the Free-Space Check. Connector proof and docs last.
 
-## Unknowns
+## Unconfirmed defaults to show the user
 
-- Should a staged light table also take the Heavy Read Slot, Batches and the Free-Space Check? Today "staged" and "heavy" are tied in domain/heavy_read.py (needs_staging_load, needs_batched_read via STAGED_OUTCOMES) and application/heavy_reads.py (staged_tables, staged_in_order, staged_bytes into the Free-Space Check in run_pipeline.py ~489-497).
-- Per-run cost of Staging Copy + Swap for a typical light table on DuckDB and Postgres (open h44 blocker) — never measured.
-- Would staging light tables change Step Fingerprints, Run Log text, Step notes, LoadFacts or test expectations?
-- A light read of zero rows creates no Staging Copy table (h44 discovery); keep yesterday's table, empty it, or fail?
-- Can Community tables be staged at all? _sync_community stages nothing and _load_stream has no staged variant.
-- Mongo Child tables: do they swap with a staged light main table (open h43 blocker)?
-- Did h57 leave MAP #56 touching only sql_table_load.py plus the staged_here dispatch in DltSync.sync, or does most of it land in domain/application?
+- Light staged tables take no Heavy Read Slot, no Batches, no approval, and add no heavy notes.
+- They stay outside the Free-Space Check unless the measured peak for a Step with many light tables says otherwise.
+- A light Full Refresh after a Warehouse Switch is staged too; there is no opt-out setting.
 
-## Research
+## Inspect first
 
-- Map every consumer of "staged" in domain/heavy_read.py (~290-320) and application/heavy_reads.py (175-215); find which assume staged means heavy.
-- Read PlannedStep in application/run_pipeline.py: Free-Space Check (~489-497), sync/swap/discard (~571-584, _discard ~618-624), _reload_for_pii (drop-first).
-- After h57 merges, compare _load_table vs _load_staged (sql_table_load.py) and _load_documents vs _load_staged_documents (document_load.py) with staging_load.py.
-- Re-read the h44/h50/h52 drop-first and light-tables-load-as-today decisions in decisions.md, the h43/h44 blockers on Child tables, staging cost and failed heavy pii reloads, and the zero-row Staging Copy discovery.
-- Optional spike: time and peak disk of a light SQL Full Refresh direct vs staged on DuckDB and local Postgres (measure free disk first).
+- Whether horizon 58 landed as planned (private schema per Step, Variant Columns from visible types, leftovers settled once).
+- The light-table findings in horizon-58's roadmap (Discovery Findings), and tests that will change: test_heavy_reads.py, test_run_pipeline.py, test_dagster_orchestrator.py.
+- Docs that say the guarantee is heavy-only: ADR-0018, ADR-0004, ADR-0019, ADR-0021, GLOSSARY.md, README.md, promotion.md, site/index.html, site/llms-summary.md.
 
-## Decisions needed (the user's)
+## Also open
 
-- Supersede h44 "light tables load as today"? MAP #56 cannot happen without it.
-- Is the pii-reload half in scope (supersede h44/h50/h52 drop-first across SQL, Mongo, Community) or kept drop-first?
-- Make "staged" its own concept separate from "heavy", or widen STAGED_OUTCOMES/STAGED_KINDS (pulls in Slot, Batches, Free-Space Check)?
-- Which Source kinds: SQL only, SQL + Mongo (Child tables), or Community too?
-- What a zero-row light Full Refresh does under staging.
-- Stage every light Full Refresh table, or only opted-in ones (new YAML setting)?
-
-## Artifacts to inspect
-
-src/adops/domain/heavy_read.py · src/adops/application/heavy_reads.py · src/adops/application/run_pipeline.py · src/adops/infrastructure/dlt_sync.py (post-h57) · sql_table_load.py · document_load.py · pending_load.py (new in h57) · staging_load.py · ADR-0018 · the decisions.md / blockers.md / discoveries.md lines named above.
+- Releasing horizon 58's fixes: they repair faults in published versions, including old personal data staying readable, so a short release horizon could come first.

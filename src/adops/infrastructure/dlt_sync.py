@@ -42,7 +42,7 @@ from adops.infrastructure.document_load import (
 from adops.infrastructure.mongo_cursor import cursor_bound, cursor_path, rewind_start, saved_cursor
 from adops.infrastructure.mongo_feed import MongoFeed
 from adops.infrastructure.mongo_source import CursorBound
-from adops.infrastructure.pending_load import _finish_pending_load, _TablePii
+from adops.infrastructure.pending_load import _finish_pending_load, _TablePii, retyped_tables
 from adops.infrastructure.pii_reset import reset_table
 from adops.infrastructure.pii_rows import plan_marker
 from adops.infrastructure.pii_sample import PiiSampleCounter
@@ -50,6 +50,7 @@ from adops.infrastructure.source_reads import _source_facts
 from adops.infrastructure.source_statistics import measure_table
 from adops.infrastructure.sql_table_load import (
     CursorRewind,
+    ExtraColumnTooSmallError,
     _load_staged,
     _load_stream,
     _load_table,
@@ -335,7 +336,9 @@ class DltSync:
         # An unfinished load is settled before the cursor is read: an aborted one moves the
         # cursor back, and its rows are only read again if the read starts from there.
         pipeline = self._warehouse_pipeline(step, warehouse)
-        settled = _finish_pending_load(pipeline, self._marker(step))
+        settled = _finish_pending_load(
+            pipeline, self._marker(step), never_replay=retyped_tables(pipeline)
+        )
         self._settled[step.name] = self._settled.get(step.name, ()) + settled
         after = cursor_bound(pipeline, table)
         if rewind is not None and after is None:
@@ -441,7 +444,7 @@ class DltSync:
             return call(*args)
         except (SourceUnreachable, CollectionKindRefused, WarehouseUnreachable, SyncFailedError):
             raise
-        except UnsupportedFreshnessColumnError as error:
+        except (UnsupportedFreshnessColumnError, ExtraColumnTooSmallError) as error:
             reason = error.reason
         except ConnectorInstallFailed:
             reason = "its Community connector could not be installed"

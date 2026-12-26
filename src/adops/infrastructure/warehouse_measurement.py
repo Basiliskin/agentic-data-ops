@@ -155,7 +155,7 @@ def _as_datetime(column: str, value: object) -> datetime | None:
 
 def _drop_not_null(pipeline: dlt.Pipeline, table: SyncTable, columns: Collection[str]) -> None:
     name = NAMING.normalize_table_identifier(table.name)
-    wanted = {NAMING.normalize_identifier(column) for column in columns}
+    wanted = {NAMING.normalize_path(column) for column in columns}
     with warehouse_client(pipeline) as client:
         _drop_not_null_in_dataset(client, name, wanted)
         # Merge loads land in the staging copy first, which carries the same NOT NULL.

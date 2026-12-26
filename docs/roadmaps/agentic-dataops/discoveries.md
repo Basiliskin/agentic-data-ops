@@ -355,10 +355,23 @@
 - [landed] 2026-12-24 | horizon 55 | guard g5/g4: Skill parity and wheel listing: No Skill needs changing (Skills do not mention the Switch or heavy reasons).
 - [landed] 2026-12-24 | horizon 55 | guard g10: PR, no release: Applies: the horizon ends in a PR against main.
 - [landed] 2026-12-24 | horizon 55 | A hand rename of .adops/dlt/<env> does not simulate a Warehouse Switch: the moved folder keeps the current identity stamp, so switched_away says False; a test must point the — see horizon-55 roadmap.md
-- 2026-12-25 | horizon 57 | dlt_sync.py helpers form one-way layers: connections (L0) <- source reads, measurement, dlt run/Pending Load (L1) <- SQL row source (L2) <- loaders (L3) <- DltSync; no helper refers back to DltSync
-- 2026-12-25 | horizon 57 | No already-split module (staging_load, community_feed, mongo_feed, pii_rows, source_statistics, ...) imports dlt_sync; staging_load gets its Warehouse connection as an injected connect partial
-- 2026-12-25 | horizon 57 | All five dlt_sync loaders repeat one sequence: settle Pending Load, measure, save marker, run, drop packages, measure, LoadFacts; staged variants skip the marker step
-- 2026-12-25 | horizon 57 | test_dlt_sync_pii_sample.py:205 patches dlt_sync._counted, which _resource looks up in its own module: moving _resource silently makes that test test nothing
-- 2026-12-25 | horizon 57 | dlt_sync calls _silence_dlt_logger() at import time; the 9 other src modules importing dlt_sync get the dlt log silencing only as that side effect
-- 2026-12-25 | horizon 57 | Choosing staged tables lives in domain/heavy_read.py (STAGED_OUTCOMES) and application/heavy_reads.py, tied to heavy verdicts: MAP #56 will change those, not only the split modules
-- 2026-12-25 | horizon 57 | missed-prereq: test_dlt_sync_pii_sample _counted patch test passes with or without the patch (compares loads only); probe proved sql_table_load target works — plan assumed the test would fail
+- [landed] 2026-12-25 | horizon 57 | dlt_sync.py helpers form one-way layers: connections (L0) <- source reads, measurement, dlt run/Pending Load (L1) <- SQL row source (L2) <- loaders (L3) <- DltSync; no helper refers back to DltSync
+- [landed] 2026-12-25 | horizon 57 | No already-split module (staging_load, community_feed, mongo_feed, pii_rows, source_statistics, ...) imports dlt_sync; staging_load gets its Warehouse connection as an injected connect partial
+- [landed] 2026-12-25 | horizon 57 | All five dlt_sync loaders repeat one sequence: settle Pending Load, measure, save marker, run, drop packages, measure, LoadFacts; staged variants skip the marker step
+- [landed] 2026-12-25 | horizon 57 | test_dlt_sync_pii_sample.py:205 patches dlt_sync._counted, which _resource looks up in its own module: moving _resource silently makes that test test nothing
+- [landed] 2026-12-25 | horizon 57 | dlt_sync calls _silence_dlt_logger() at import time; the 9 other src modules importing dlt_sync get the dlt log silencing only as that side effect
+- [landed] 2026-12-25 | horizon 57 | Choosing staged tables lives in domain/heavy_read.py (STAGED_OUTCOMES) and application/heavy_reads.py, tied to heavy verdicts: MAP #56 will change those, not only the split modules
+- [landed] 2026-12-25 | horizon 57 | missed-prereq: test_dlt_sync_pii_sample _counted patch test passes with or without the patch (compares loads only); probe proved sql_table_load target works — plan assumed the test would fail
+- 2026-12-25 | horizon 58 | Reproduced on DuckDB and Postgres: drop_tables_for_reload leaves a Swap-only table in place (dlt schema does not know it); hashing a bigint column then fails each run and old plain values stay visible
+- 2026-12-25 | horizon 58 | Reproduced: accepted SQL retype bigint->text makes no Variant Column; '10 EUR' fails direct and staged on both Warehouses; on Postgres the staged load fails even for '12'
+- 2026-12-25 | horizon 58 | On DuckDB a direct SQL load that fails on a retyped value leaves the visible light table empty (0 rows); on Postgres yesterday's rows stay (insert-from-staging)
+- 2026-12-25 | horizon 58 | Reproduced: SQL NUMERIC(6,2)->(12,2) fails direct and staged on both Warehouses; (6,2)->(8,4) silently rounds 12.3456 to 12.35
+- 2026-12-25 | horizon 58 | A SQL table named with "__" (orders__items) loads under that name but is measured as orders_items: 0 rows reported [src/adops/infrastructure/sql_table_load.py] → old fault, own fix later
+- 2026-12-25 | horizon 58 | Confirmed on Postgres: a drop-first reload is refused when a view depends on the raw table, before h58 too [src/adops/infrastructure/pii_reset.py] → dbt "view" models on raw block pii reloads
+- 2026-12-25 | horizon 58 | An accepted SQL type change whose new values fitted the old column (text '12' into bigint) now moves to amount__v_text too → visible change for existing Projects; document in phase 5 and the release notes
+- 2026-12-25 | horizon 58 | After an accepted retype on a Full Refresh table a not_null Check on the old column fails and accepted_values on it passes unjudged [tests/unit/infrastructure/test_sql_column_retypes.py] → document in phase 5
+- 2026-12-25 | horizon 58 | A Source decimal that outgrows <column>__v_decimal (e.g. (20,12) after (38,9)) fails the Step with a message naming the column [src/adops/infrastructure/sql_table_load.py] → document in phase 5
+- 2026-12-25 | horizon 58 | Postgres shortens names over 63 characters, so a retyped column named with 53+ characters misses the size check of its extra column [src/adops/infrastructure/sql_table_load.py] → rare, own fix later
+- 2026-12-25 | horizon 58 | A retyped Incremental cursor loads into its extra column but max(cursor) reads the old one: cursor_not_backwards checks nothing [src/adops/infrastructure/warehouse_measurement.py] → fix or document
+- 2026-12-25 | horizon 58 | Removing pii: hash from a loaded number column sends new raw values to phone__v_bigint and leaves phone empty → document in phase 5
+- 2026-12-25 | horizon 58 | The local h37-mssql test container rejects the password in the documented test DSN (login failed for sa); a fresh SQL Server container passes → recreate it before phase 5

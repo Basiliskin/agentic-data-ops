@@ -390,3 +390,11 @@
 - 2026-12-25 | horizon 57 | dlt_sync.py split moves code unchanged into 6 infrastructure modules; DltSync stays the one Sync adapter and imports by name what it uses — user choice: full split now
 - 2026-12-25 | horizon 57 | No re-export shim when splitting dlt_sync: importers and tests are pointed at the new module in the phase that moves a name; only DltSync and CursorRewind stay in dlt_sync
 - 2026-12-25 | horizon 57 | h57 done bar: 100% unit coverage and local e2e test_server and duckdb per phase, then a PR with all 8 CI jobs green, merged after asking the user; no version bump or release — user choice
+- 2026-12-25 | horizon 58 | Light Full Refresh tables (SQL and MongoDB) load via a Staging Copy + Swap so a failed Step keeps Yesterday's Table; supersedes h44 "light tables load as today" and h55 "only heavy stays staged" — user choice
+- 2026-12-25 | horizon 58 | pii and primary-key-retype reloads stay drop-first for every table; a failed reload leaves the table missing until the next good run (h44/h50/h52 confirmed) — user choice
+- 2026-12-25 | horizon 58 | If the measurement shows staged light loads take more than 2x as long, stop and ask the user before building; Community tables stay unstaged in h58 — user choice
+- 2026-12-25 | horizon 58 | h58 done bar: merged PR with all CI jobs green, merge only after asking the user; no version bump or release — user choice
+- 2026-12-25 | horizon 58 | h58 fixes the Staging Copy faults that already hit heavy tables; light tables through the Staging Copy (MAP #56, with the measurement and 2x gate) move to the next horizon — user choice
+- 2026-12-25 | horizon 58 | An accepted SQL column retype loads into a Variant Column (amount__v_text), on direct and staged loads, as GLOSSARY and the Skills already promise and Mongo already does — user choice
+- 2026-12-25 | horizon 58 | A retyped SQL primary key keeps its own column, never a Variant Column (keys that fit keep loading, others fail); MongoDB keys keep today's Variant Column behaviour — user choice
+- 2026-12-25 | horizon 58 | After an accepted SQL retype all new values go to the Variant Column even when they would fit the old one; decimal growth in whole or fraction digits counts as a retype — confirmed by user

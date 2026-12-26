@@ -10,7 +10,8 @@ from dlt.extract.items_transform import MapItem
 from dlt.sources.sql_database import sql_table
 
 from adops.domain.checks import LoadFacts, SyncMode
-from adops.domain.pii import is_unmarked_column
+from adops.domain.document_shape import TABLE_SEPARATOR
+from adops.domain.pii import PiiTreatment, is_unmarked_column
 from adops.domain.pipeline import SyncTable
 from adops.infrastructure.community_feed import CountedRead
 from adops.infrastructure.pending_load import (
@@ -21,12 +22,20 @@ from adops.infrastructure.pending_load import (
     _save_cursor,
     _save_marker,
     _TablePii,
+    retyped_tables,
 )
 from adops.infrastructure.pii_rows import apply_row, dropped, text_hints
 from adops.infrastructure.pii_sample import PiiSampleCounter
+from adops.infrastructure.raw_tables import (
+    DECIMAL,
+    DEFAULT_DECIMAL,
+    ColumnType,
+    visible_types,
+)
 from adops.infrastructure.source_reads import _cursor_start, _reach_source, _source_row_count
-from adops.infrastructure.warehouse_connections import NAMING
+from adops.infrastructure.warehouse_connections import NAMING, warehouse_client
 from adops.infrastructure.warehouse_measurement import (
+    _drop_not_null,
     _load_facts,
     _loaded_types,
     _measure_warehouse,
@@ -39,6 +48,17 @@ class CursorRewind:
 
     table: str
     start: datetime
+
+
+class ExtraColumnTooSmallError(ValueError):
+    """A Source column changed type again and no longer fits the extra column made for it."""
+
+    def __init__(self, column: str, new: ColumnType, extra: str, held: ColumnType) -> None:
+        self.reason = (
+            f"column {column} is now {new} in the Source, which does not fit its loaded column "
+            f"{extra}, {held}"
+        )
+        super().__init__(self.reason)
 
 
 def sample_counter(table: SyncTable) -> PiiSampleCounter:
@@ -57,12 +77,13 @@ def _load_table(
     source_rows = None
     if table.mode is SyncMode.FULL_REFRESH:
         source_rows = _source_row_count(engine, table.name)
-    aborted = _finish_pending_load(pipeline, pii.marker)
+    aborted = _finish_pending_load(pipeline, pii.marker, never_replay=retyped_tables(pipeline))
     if rewind is not None:
         _save_cursor(pipeline, table, _cursor_start(engine, table, rewind.start))
     before = _measure_warehouse(pipeline, table)
+    resource = _read_beside_retypes(pipeline, engine, table, pii, sample)
     _save_marker(pipeline, pii.marker)
-    row_counts = _run(pipeline, _resource(engine, table, pii, sample))
+    row_counts = _run(pipeline, resource)
     _remove_loaded_packages(pipeline)
     after = _measure_warehouse(pipeline, table, table.checks)
     facts = _load_facts(before, after, source_rows)
@@ -101,11 +122,74 @@ def _load_staged(
     _reach_source(engine, table)
     source_rows = _source_row_count(engine, table.name)
     before = _measure_warehouse(pipeline, table)
-    row_counts = _run(staging, _resource(engine, table, pii, sample))
+    row_counts = _run(staging, _read_beside_retypes(pipeline, engine, table, pii, sample))
     _remove_loaded_packages(staging)
     after = _measure_warehouse(staging, table, table.checks)
     facts = _load_facts(before, after, source_rows)
     return row_counts.get(NAMING.normalize_table_identifier(table.name), 0), facts, ()
+
+
+def _read_beside_retypes(
+    pipeline: dlt.Pipeline,
+    engine: sa.Engine,
+    table: SyncTable,
+    pii: _TablePii,
+    sample: PiiSampleCounter,
+) -> Any:
+    """The table's read, with each retyped column aimed at its Variant Column.
+
+    `pipeline` is the Step's own, so types are compared with the visible table.
+    """
+    name = NAMING.normalize_table_identifier(table.name)
+    with warehouse_client(pipeline) as client:
+        visible = visible_types(client, [name]).get(name, {})
+    resource = _resource(engine, table, pii, sample)
+    retyped = _load_beside(resource, table, pii, visible)
+    if retyped:
+        # New rows leave the old column empty.
+        _drop_not_null(pipeline, table, retyped)
+    return resource
+
+
+def _load_beside(
+    resource: Any, table: SyncTable, pii: _TablePii, visible: Mapping[str, ColumnType]
+) -> list[str]:
+    """Moves each column that no longer fits its visible one to `<column>__v_<type>`.
+
+    The old column stays in the load, empty and with its old type, so a Staging Copy still has
+    it for the Checks. The primary key is never moved: an empty key fails every later run. A
+    drop or hash column has no Source type of its own to compare.
+    """
+    key = NAMING.normalize_path(table.primary_key)
+    hints = dict(resource.columns)
+    moved: dict[str, str] = {}
+    for name, hint in resource.columns.items():
+        column, new = NAMING.normalize_path(name), ColumnType.of(hint)
+        old = visible.get(column)
+        if old is None or new is None or old.holds(new) or column == key:
+            continue
+        if isinstance(pii.columns.get(name), PiiTreatment):
+            continue
+        extra = f"{column}{TABLE_SEPARATOR}v_{new.kind}"
+        hints[name] = old.hint(name)
+        hints[extra] = _extra_type(name, new, extra, visible.get(extra)).hint(extra)
+        moved[name] = extra
+    if moved:
+        # Merged hints would keep the new type's size on the old column, so they are replaced.
+        resource.apply_hints(columns={})
+        resource.apply_hints(columns=hints)
+        resource.add_step(
+            _AfterIncremental(lambda row: {moved.get(c, c): value for c, value in row.items()})
+        )
+    return list(moved)
+
+
+def _extra_type(column: str, new: ColumnType, extra: str, held: ColumnType | None) -> ColumnType:
+    if held is None:
+        return DEFAULT_DECIMAL if new.kind == DECIMAL and DEFAULT_DECIMAL.holds(new) else new
+    if not held.holds(new):
+        raise ExtraColumnTooSmallError(column, new, extra, held)
+    return held
 
 
 def _resource(

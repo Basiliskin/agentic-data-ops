@@ -213,6 +213,7 @@ class FedTable:
     reread: BatchedRead | None = None
     _child_columns: dict[str, tuple[str, ...]] = field(default_factory=dict)
     _variants: dict[str, dict[str, str]] = field(default_factory=dict)
+    _loaded_types: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     _pii: Treatments = field(default_factory=dict)
     _salt: str | None = None
     _samples: Mapping[str, PiiSampleCounter] = field(default_factory=dict)
@@ -243,16 +244,17 @@ class FedTable:
         salt: str | None = None,
         samples: Mapping[str, PiiSampleCounter] | None = None,
     ) -> Any:
-        """The load of the documents; `loaded_types` are dlt's column types already loaded.
+        """The load of the documents; `loaded_types` are dlt's types of the visible columns.
 
         A column whose type changed since it was loaded goes into its own variant column
-        (`price__v_text`), so the old column is never rewritten; a drop or hash column never
-        does, and a redact column flattens and changes type as if unmarked. An
+        (`price__v_text`), so the old column is never rewritten and loads empty; a drop or hash
+        column never does, and a redact column flattens and changes type as if unmarked. An
         Incremental table replaces until it has a saved cursor, giving its Child tables root
         keys, and merges on _id after. `pii` is keyed as pins are: `email`, `orders__items.sku`.
         `samples` counts each loaded table's untreated values, keyed by table name.
         """
         self._pii, self._salt, self._samples = pii or {}, salt, samples or {}
+        self._loaded_types = loaded_types
         for table, table_facts in self.facts.tables.items():
             loaded = loaded_types.get(table, {})
             self._variants[table] = {
@@ -351,6 +353,9 @@ class FedTable:
             elif not self._under_pii(table, column):
                 name = variants.get(column, column)
                 hints[name] = {"name": name, "data_type": DLT_TYPES[kind], "nullable": True}
+        for column in variants:
+            old = self._loaded_types[table][column]
+            hints[column] = {"name": column, "data_type": old, "nullable": True}
         return hints
 
     def _pii_for(self, table: str, column: str) -> ColumnTreatment | None:

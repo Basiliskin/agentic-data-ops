@@ -4,7 +4,7 @@ from functools import partial
 import dlt
 
 from adops.domain.checks import LoadFacts
-from adops.domain.document_shape import ChildLoadFacts, is_child_table
+from adops.domain.document_shape import ChildLoadFacts
 from adops.domain.pii import is_unmarked_column
 from adops.domain.pipeline import SyncTable
 from adops.infrastructure.mongo_feed import FedTable, pii_key
@@ -15,12 +15,13 @@ from adops.infrastructure.pending_load import (
     _save_cursor,
     _save_marker,
     _TablePii,
+    retyped_tables,
 )
 from adops.infrastructure.pii_sample import PiiSampleCounter
+from adops.infrastructure.raw_tables import child_tables, visible_types
 from adops.infrastructure.warehouse_connections import NAMING, warehouse_client
 from adops.infrastructure.warehouse_measurement import (
     _load_facts,
-    _loaded_types,
     _measure_warehouse,
 )
 
@@ -37,6 +38,24 @@ def _unmarked_document_column(table: SyncTable, loaded: str, column: str) -> boo
     return is_unmarked_column(table, pii_key(table.name, loaded, column))
 
 
+def _types_held(
+    pipeline: dlt.Pipeline, table: SyncTable, fed: FedTable
+) -> dict[str, dict[str, str]]:
+    """The visible column types of the collection's tables, named as the collection names them."""
+    loaded = {name: name for name in fed.facts.tables}
+    loaded[table.name] = NAMING.normalize_table_identifier(table.name)
+    with warehouse_client(pipeline) as client:
+        visible = visible_types(client, set(loaded.values()))
+    return {
+        name: {column: held.kind for column, held in visible.get(in_warehouse, {}).items()}
+        for name, in_warehouse in loaded.items()
+    }
+
+
+def _settle(pipeline: dlt.Pipeline, marker: str) -> tuple[str, ...]:
+    return _finish_pending_load(pipeline, marker, never_replay=retyped_tables(pipeline))
+
+
 def _load_documents(
     pipeline: dlt.Pipeline,
     table: SyncTable,
@@ -45,14 +64,13 @@ def _load_documents(
     settle: bool,
     samples: Mapping[str, PiiSampleCounter],
 ) -> tuple[int, LoadFacts, Mapping[str, ChildLoadFacts], tuple[str, ...]]:
-    aborted = _finish_pending_load(pipeline, pii.marker) if settle else ()
+    aborted = _settle(pipeline, pii.marker) if settle else ()
     if fed.rewind_start is not None:
         _save_cursor(pipeline, table, fed.rewind_start)
     before = _measure_warehouse(pipeline, table)
     _save_marker(pipeline, pii.marker)
-    row_counts = _run(
-        pipeline, fed.resource(_loaded_types(pipeline), pii.columns, pii.salt, samples)
-    )
+    held = _types_held(pipeline, table, fed)
+    row_counts = _run(pipeline, fed.resource(held, pii.columns, pii.salt, samples))
     _remove_loaded_packages(pipeline)
     after = _measure_warehouse(pipeline, table, table.checks)
     with warehouse_client(pipeline) as client:
@@ -80,15 +98,16 @@ def _load_staged_documents(
 
     Yesterday's Child tables are swapped too, so one the new read has no rows for is emptied.
     """
-    aborted = _finish_pending_load(pipeline, pii.marker) if settle else ()
-    loaded = _loaded_types(pipeline)
+    aborted = _settle(pipeline, pii.marker) if settle else ()
     before = _measure_warehouse(pipeline, table)
-    row_counts = _run(staging, fed.resource(loaded, pii.columns, pii.salt, samples))
+    with warehouse_client(pipeline) as client:
+        swapped.update(child_tables(client, table.name))
+    held = _types_held(pipeline, table, fed)
+    row_counts = _run(staging, fed.resource(held, pii.columns, pii.salt, samples))
     _remove_loaded_packages(staging)
     after = _measure_warehouse(staging, table, table.checks)
     with warehouse_client(staging) as client:
         children = fed.child_load_facts(client, row_counts)
-    swapped.update(name for name in loaded if is_child_table(name, table.name))
     swapped.update(children)
     facts = _load_facts(before, after, fed.documents_read)
     return (

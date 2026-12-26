@@ -33,6 +33,7 @@ INCREMENTAL = {**FULL_REFRESH, "mode": "incremental", "cursor": "updated_at"}
 MONGO_FULL_REFRESH = {"name": "orders", "mode": "full_refresh", "primary_key": "_id"}
 MONGO_INCREMENTAL = {**MONGO_FULL_REFRESH, "mode": "incremental", "cursor": "updated_at"}
 SOURCE_AMOUNTS = [10, 20, 30]
+STAGED = frozenset({"orders"})
 
 
 def step(table: dict[str, object]) -> SyncStep:
@@ -55,6 +56,7 @@ class Warehouse:
     kind: str
     connection: ResolvedDuckDb | ResolvedConnection
     rows: Callable[[str], list[tuple]]
+    execute: Callable[..., None]
 
     def column_types(self, table: str, schema: str = "raw_shop") -> dict[str, str]:
         found = self.rows(
@@ -77,7 +79,12 @@ def duckdb_warehouse(project: Path) -> Warehouse:
         with duckdb.connect(str(path)) as connection:
             return connection.execute(query).fetchall()
 
-    return Warehouse("duckdb", ResolvedDuckDb(str(path)), rows)
+    def execute(*statements: str) -> None:
+        with duckdb.connect(str(path)) as connection:
+            for statement in statements:
+                connection.execute(statement)
+
+    return Warehouse("duckdb", ResolvedDuckDb(str(path)), rows, execute)
 
 
 @pytest.fixture(params=["duckdb", "postgres"])
@@ -85,7 +92,7 @@ def warehouse(request, tmp_path: Path) -> Warehouse:
     if request.param == "duckdb":
         return duckdb_warehouse(tmp_path)
     postgres = request.getfixturevalue("postgres_warehouse")
-    return Warehouse("postgres", postgres.connection, postgres.rows)
+    return Warehouse("postgres", postgres.connection, postgres.rows, postgres.execute)
 
 
 class SqlShop:
@@ -118,6 +125,11 @@ class SqlShop:
 
     def sync(self, table: dict[str, object], pii: PiiPlan | None = None):
         return self.adapter(pii).sync(step(table), self.source, self.warehouse.connection)
+
+    def staged(self, table: dict[str, object], pii: PiiPlan | None = None) -> None:
+        adapter, name = self.adapter(pii), frozenset({str(table["name"])})
+        adapter.sync(step(table), self.source, self.warehouse.connection, name)
+        adapter.swap(step(table), self.warehouse.connection, name)
 
     def reset(self, table: dict[str, object], tables=("orders",)) -> tuple[str, ...]:
         return self.adapter().drop_tables_for_reload(step(table), tables, self.warehouse.connection)
@@ -310,6 +322,82 @@ def test_the_reset_module_runs_no_sql_of_its_own():
     assert "DROP " not in text
 
 
+# Tables only a Swap ever filled, which dlt's stored schema does not know
+
+
+def test_a_swap_only_bigint_column_is_hashed_after_the_reset(shop):
+    shop.staged(FULL_REFRESH)
+    assert shop.warehouse.column_types("orders")["amount"] == "bigint"
+
+    shop.reset(FULL_REFRESH)
+    assert ("raw_shop", "orders") not in shop.warehouse.tables()
+    shop.staged(FULL_REFRESH, plan(amount="hash"))
+
+    assert sorted(shop.amounts()) == sorted(hmac_hex(amount) for amount in SOURCE_AMOUNTS)
+
+
+def test_a_swap_only_dropped_column_is_gone_after_the_reset(shop):
+    shop.staged(FULL_REFRESH)
+
+    shop.reset(FULL_REFRESH)
+    shop.staged(FULL_REFRESH, plan(amount="drop"))
+
+    assert shop.warehouse.column_types("orders") == {"id": "bigint", "updated_at": "bigint"}
+    assert sorted(shop.warehouse.rows("SELECT id, updated_at FROM raw_shop.orders")) == [
+        (1, 1),
+        (2, 2),
+        (3, 3),
+    ]
+
+
+def test_a_swap_only_table_is_dropped_beside_a_table_dlt_knows(shop):
+    shop.execute(
+        "CREATE TABLE customers (id INTEGER PRIMARY KEY)", "INSERT INTO customers VALUES (7)"
+    )
+    shop.sync({**FULL_REFRESH, "name": "customers"})
+    shop.staged(FULL_REFRESH)
+
+    shop.reset(FULL_REFRESH)
+
+    assert ("raw_shop", "orders") not in shop.warehouse.tables()
+    assert shop.warehouse.rows("SELECT id FROM raw_shop.customers") == [(7,)]
+
+
+def test_a_reload_that_failed_before_is_repaired_by_the_next_one(shop):
+    shop.staged(FULL_REFRESH)
+    with pytest.raises(SyncFailedError, match="swap failed"):
+        shop.staged(FULL_REFRESH, plan(amount="hash"))
+    assert sorted(shop.amounts()) == SOURCE_AMOUNTS
+
+    shop.reset(FULL_REFRESH)
+    shop.staged(FULL_REFRESH, plan(amount="hash"))
+
+    assert sorted(shop.amounts()) == sorted(hmac_hex(amount) for amount in SOURCE_AMOUNTS)
+
+
+def test_a_second_reset_of_a_swap_only_table_changes_nothing(shop):
+    shop.staged(FULL_REFRESH)
+    shop.reset(FULL_REFRESH)
+    tables = shop.warehouse.tables()
+
+    assert shop.reset(FULL_REFRESH) == ()
+
+    assert shop.warehouse.tables() == tables
+
+
+def test_a_swap_only_table_with_a_mixed_case_name_is_dropped(shop):
+    lines = {**FULL_REFRESH, "name": "OrderLines"}
+    shop.execute(
+        "CREATE TABLE OrderLines (id INTEGER PRIMARY KEY)", "INSERT INTO OrderLines VALUES (1)"
+    )
+    shop.staged(lines)
+    assert ("raw_shop", "order_lines") in shop.warehouse.tables()
+
+    shop.reset(lines, tables=("OrderLines",))
+
+    assert ("raw_shop", "order_lines") not in shop.warehouse.tables()
+
+
 @dataclass
 class MongoShop:
     project: Path
@@ -330,6 +418,12 @@ class MongoShop:
         adapter = self.adapter(pii)
         adapter.preflight(step(table), MONGO_SOURCE, self.warehouse.connection)
         return adapter.sync(step(table), MONGO_SOURCE, self.warehouse.connection)
+
+    def staged(self, table: dict[str, object], pii: PiiPlan | None = None) -> None:
+        adapter = self.adapter(pii)
+        adapter.preflight(step(table), MONGO_SOURCE, self.warehouse.connection, STAGED)
+        adapter.sync(step(table), MONGO_SOURCE, self.warehouse.connection, STAGED)
+        adapter.swap(step(table), self.warehouse.connection, STAGED)
 
     def reset(self, table: dict[str, object]) -> tuple[str, ...]:
         return self.adapter().drop_tables_for_reload(
@@ -394,3 +488,63 @@ def test_a_reset_incremental_collection_is_read_from_the_start(mongo_shop):
 
     assert result.rows_loaded["orders"] == len(collection.documents)
     assert mongo_shop.warehouse.rows("SELECT count(*) FROM raw_shop.orders") == [(3,)]
+
+
+def test_a_swap_only_collection_and_its_child_tables_are_dropped_then_loaded_hashed(mongo_shop):
+    mongo_shop.mongo.add("orders", orders(2))
+    mongo_shop.staged(MONGO_FULL_REFRESH)
+    warehouse = mongo_shop.warehouse
+    assert warehouse.column_types("orders__items")["x"] == "bigint"
+
+    mongo_shop.reset(MONGO_FULL_REFRESH)
+
+    assert not {("raw_shop", "orders"), ("raw_shop", "orders__items")} & warehouse.tables()
+    mongo_shop.staged(MONGO_FULL_REFRESH, plan(qty="hash", orders__items_dot_x="hash"))
+    assert sorted(warehouse.rows("SELECT qty FROM raw_shop.orders")) == sorted(
+        [(hmac_hex(1),), (hmac_hex(2),)]
+    )
+    assert sorted(warehouse.rows("SELECT x FROM raw_shop.orders__items")) == sorted(
+        [(hmac_hex(10),), (hmac_hex(20),)]
+    )
+
+
+LOOK_ALIKES = {
+    "raw_shop.orders__items": "sku text",
+    "raw_shop.orders__items__tags": "sku text, _dlt_parent_id text",
+    "raw_shop.orders_archive": "sku text, _dlt_parent_id text",
+    "raw_shop.orders__notes": "sku text",
+    "raw_other.orders": "sku text",
+    "raw_other.orders__lines": "sku text, _dlt_parent_id text",
+}
+
+
+def add_look_alikes(warehouse: Warehouse) -> None:
+    warehouse.execute("CREATE SCHEMA raw_other")
+    for table, columns in LOOK_ALIKES.items():
+        warehouse.execute(
+            f"CREATE TABLE {table} ({columns})", f"INSERT INTO {table} (sku) VALUES ('{table}')"
+        )
+
+
+def look_alike_rows(warehouse: Warehouse) -> dict[str, list[tuple]]:
+    return {table: warehouse.rows(f"SELECT sku FROM {table}") for table in LOOK_ALIKES}
+
+
+def test_look_alike_tables_keep_their_rows_through_a_swap_and_a_reset(mongo_shop):
+    kept = {table: [(table,)] for table in LOOK_ALIKES}
+    documents = [{"_id": "o1", "lines": [{"sku": "a"}]}]
+    mongo_shop.mongo.add("orders", documents)
+    mongo_shop.staged(MONGO_FULL_REFRESH)
+    add_look_alikes(mongo_shop.warehouse)
+
+    mongo_shop.mongo.add("orders", [{"_id": "o1", "lines": []}])
+    mongo_shop.staged(MONGO_FULL_REFRESH)
+
+    assert mongo_shop.warehouse.rows("SELECT count(*) FROM raw_shop.orders__lines") == [(0,)]
+    assert look_alike_rows(mongo_shop.warehouse) == kept
+
+    mongo_shop.reset(MONGO_FULL_REFRESH)
+
+    assert ("raw_shop", "orders") not in mongo_shop.warehouse.tables()
+    assert ("raw_shop", "orders__lines") not in mongo_shop.warehouse.tables()
+    assert look_alike_rows(mongo_shop.warehouse) == kept

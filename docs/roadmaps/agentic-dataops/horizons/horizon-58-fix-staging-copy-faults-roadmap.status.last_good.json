@@ -1,0 +1,107 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.json",
+  "roadmapTask": "Fix the Staging Copy faults that already affect heavy tables — a pii reload that leaves old values readable, accepted SQL column type changes that fail, copies that parallel runs can delete, and leftover rows that skip the Checks — before light tables use the Staging Copy (MAP #56, next horizon).",
+  "createdAt": "2026-12-25T17:10:39Z",
+  "updatedAt": "2026-12-25T18:10:54Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "drop-and-empty-swap-only-tables",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-25T17:10:39Z",
+      "baseRef": "3dd137b1badc78c984d1a43b61e51dce7b2372f7",
+      "baseDirty": true,
+      "notes": "dirty at start: docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/next-horizon-brief.md, docs/roadmaps/agentic-dataops/state.md, tests/.DS_Store, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.md | changed: src/adops/infrastructure/raw_tables.py (new), pii_reset.py, document_load.py; tests/unit/infrastructure/test_raw_tables.py (new), test_pii_reset.py, test_mongo_batches.py. The drop-first reload and the MongoDB Swap now find a table and its Child tables in the Warehouse's information_schema, not in dlt's schema. test_staging_load.py needed no change (Swap-only SQL tests are in test_pii_reset.py). New tests run on old src: 16 fail; on new src all pass. Two discoveries.md lines added. | compensation known, not needed: revert the change; dropped tables are read again from the Source by the next run.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-25T17:39:03Z",
+      "gradeResult": {
+        "phaseId": "drop-and-empty-swap-only-tables",
+        "dimensionScores": [
+          {
+            "dimensionId": "old-plain-values-are-gone",
+            "score": 9,
+            "pass": true,
+            "evidence": "test_pii_reset.py, on DuckDB and Postgres: Swap-only bigint column hashed (reads amounts, only HMACs), pii drop (column absent, remaining rows read), Mongo main + orders__items hashed (tables absent after drop_tables_for_reload, then staged load, values read), and repair after a real 'swap failed'. I ran the new tests against src from 3dd137b: 16 fail, including the hash test; they pass on the phase src. Not a 10: hashing in a nested (second-level) Child table is not read back."
+          },
+          {
+            "dimensionId": "only-this-tables-family-is-touched",
+            "score": 10,
+            "pass": true,
+            "evidence": "Beyond a 9: one test (test_look_alike_tables_keep_their_rows_through_a_swap_and_a_reset, both Warehouses) seeds orders__items, orders__items__tags, orders_archive, orders__notes and a same-named table family in raw_other with rows, and compares every table's rows after a staged Swap AND after a reset, while the real Child orders__lines is emptied, then dropped. test_raw_tables.py adds a look-alike view, orders__items_old and ordersx__items. Mixed-case OrderLines is dropped as order_lines."
+          },
+          {
+            "dimensionId": "stale-list-rows-are-emptied",
+            "score": 9,
+            "pass": true,
+            "evidence": "test_mongo_batches.py loads only through staged load + swap on DuckDB and Postgres: orders__items (1 row) and orders__items__opts (2 rows) go to 0 after empty lists; a discarded second load keeps the exact old rows. The emptying test fails on the old src on both Warehouses. Not a 10: the failed Check is represented by calling discard directly, not by a Check that fails in a run."
+          },
+          {
+            "dimensionId": "reset-is-repeatable",
+            "score": 9,
+            "pass": true,
+            "evidence": "Second reset (dlt-known and Swap-only), never-loaded table with no schema, and missing schema in test_raw_tables.py pass on both Warehouses. The diff removes only two fixture-constructor lines from test_pii_reset.py, no assertions; the no-SQL test passes and test_dlt_sync_community.py is unchanged and green. Not a 10: Community has only its existing DuckDB-style reload test, with no repeat or missing-table case of its own."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "My Postgres probe: with a view on a Swap-only raw table, the reset now raises 'reloading it from the Source failed' (old code: silent no-op). Old values stay until the view is dropped. Loud and in discoveries.md, but the message names no cause.",
+        "answers": {
+          "rightProblem": "Yes. dlt's schema never learns of Swap-made tables; pii_reset.py and document_load.py now ask information_schema instead. The 16 new cases that fail on 3dd137b src pass on the new src.",
+          "simplest": "Yes: one 46-line module with two functions, used by both callers. The _TABLES re-query in drop_loaded_table is nearly redundant, since drop_tables uses IF EXISTS, but it avoids dropping a view by name and a missing-schema error.",
+          "reliable": "Repeat and missing-schema resets are tested. By reading: if the drop fails after dlt's own drop, the error surfaces and a retry finds the leftovers from the Warehouse; orphan Child tables are tested. Nothing accumulates, so no size check.",
+          "fitsRepo": "Uses warehouse_client, NAMING, is_child_table and dlt drop_tables. It is a third table-listing query beside pending_load.py:129 (_existing_tables) and staging_load.py:225 (_tables); small duplication, could be merged later."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "src/adops/infrastructure/raw_tables.py, pii_reset.py, document_load.py (full read)",
+          "src/adops/infrastructure/staging_load.py, pending_load.py:127-135, mongo_feed.py:239-345",
+          "dlt/common/normalizers/json/relational.py:187-200: every nested row gets _dlt_parent_id",
+          "dlt/destinations/sql_client.py:163-170: DROP TABLE IF EXISTS, no CASCADE",
+          "New tests run on a git archive of 3dd137b in the scratchpad: 16 failed, 55 passed",
+          "Scratchpad probe with a view on raw_shop.orders: Postgres reset refused on new src, silent no-op on old src; DuckDB reset works on new src",
+          "templates/*/dbt/dbt_project.yml:9: starter dbt models default to materialized: table, so views are not the default",
+          "docs/roadmaps/LESSONS.md does not exist"
+        ]
+      },
+      "gateRun": "g1 unit + 100% coverage (contains g2, g3): pass; g8 ruff: pass; g5 identifier guard: pass; g6, g7: deferred to CI on the last phase's PR"
+    },
+    {
+      "phaseId": "variant-columns-from-real-column-types",
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-25T17:47:04Z",
+      "baseRef": "3dd137b1badc78c984d1a43b61e51dce7b2372f7",
+      "baseDirty": true,
+      "notes": "Dirty at start (phase 1, uncommitted): docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/next-horizon-brief.md, docs/roadmaps/agentic-dataops/state.md, src/adops/infrastructure/document_load.py, src/adops/infrastructure/pii_reset.py, tests/.DS_Store, tests/unit/infrastructure/test_mongo_batches.py, tests/unit/infrastructure/test_pii_reset.py, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.status.last_good.json, src/adops/infrastructure/raw_tables.py, tests/unit/infrastructure/test_raw_tables.py || CHANGE: accepted SQL and MongoDB type changes load into <column>__v_<type> on direct and staged loads, types compared with the visible Warehouse columns; a leftover load with a changed type is dropped and read again. Files: raw_tables.py, sql_table_load.py, document_load.py, mongo_feed.py, pending_load.py, dlt_sync.py, warehouse_measurement.py (src/adops/infrastructure); comments in accept_schema.py, run_pipeline.py; tests test_sql_column_retypes.py (new), test_raw_tables.py, test_mongo_feed.py, test_mongo_batches.py, test_dlt_sync_mongo_incremental.py. Phase 1 changes (uncommitted, not part of this phase) are also in raw_tables.py (child_tables, drop_loaded_table), document_load.py (child_tables swap), pii_reset.py, test_raw_tables.py, test_mongo_batches.py, test_pii_reset.py. Deviations from the changes text, same intent: names compared with NAMING.normalize_path (what dlt itself uses for columns; normalize_identifier turns a__b into a_b), so _drop_not_null uses it too; visible types looked up directly in the type table of dlt (dbt_to_sct), not via from_destination_type; SQL retype tests are in a new file, not test_dlt_sync.py/test_staging_load.py; the move is in _load_beside, called after _resource.",
+      "unplannedFiles": [
+        "tests/unit/infrastructure/test_sql_column_retypes.py",
+        "src/adops/infrastructure/warehouse_measurement.py"
+      ]
+    },
+    {
+      "phaseId": "own-staging-schema-per-step",
+      "status": "not-started",
+      "attempts": 0,
+      "compensationInvoked": false
+    },
+    {
+      "phaseId": "settle-leftover-loads-before-staging",
+      "status": "not-started",
+      "attempts": 0,
+      "compensationInvoked": false
+    },
+    {
+      "phaseId": "prove-and-document-staging-fixes",
+      "status": "not-started",
+      "attempts": 0,
+      "compensationInvoked": false
+    }
+  ]
+}

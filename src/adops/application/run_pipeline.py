@@ -626,7 +626,8 @@ class PlannedStep:
     def _key_retypes(
         self, accepted: Mapping[str, AcceptedChanges]
     ) -> Mapping[str, BreakingChange]:
-        # A SQL or Mongo key, like any other retyped column, keeps its Variant Column path.
+        # Only a Community key reloads its table: a retyped SQL key keeps its own column, and a
+        # Mongo key goes to its Variant Column.
         if not isinstance(self.source, ResolvedCommunitySource):
             return {}
         found = {table: changes.changes for table, changes in accepted.items()}

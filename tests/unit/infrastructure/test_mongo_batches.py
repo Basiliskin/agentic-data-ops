@@ -296,6 +296,86 @@ def test_an_empty_heavy_collection_empties_the_visible_main_and_child_tables(duc
     assert duckdb_shop.count("raw_shop.orders__items") == 0
 
 
+def nested_orders(items: list[dict[str, object]]) -> list[dict[str, object]]:
+    return [order(1, items=items)]
+
+
+def swap_only_shop_with_empty_lists_next(shop: Shop) -> None:
+    shop.mongo.add("orders", nested_orders([{"sku": "u", "opts": [{"k": 1}, {"k": 2}]}]))
+    adapter, _ = shop.staged()
+    adapter.swap(step(), shop.warehouse, STAGED)
+    assert shop.count("raw_shop.orders__items") == 1
+    assert shop.count("raw_shop.orders__items__opts") == 2
+    shop.mongo.add("orders", nested_orders([]))
+
+
+def test_lists_now_empty_empty_child_tables_only_a_swap_ever_filled(shop):
+    swap_only_shop_with_empty_lists_next(shop)
+
+    adapter, _ = shop.staged()
+    adapter.swap(step(), shop.warehouse, STAGED)
+
+    assert shop.count("raw_shop.orders") == 1
+    assert shop.count("raw_shop.orders__items") == 0
+    assert shop.count("raw_shop.orders__items__opts") == 0
+
+
+def test_a_discarded_load_of_empty_lists_keeps_swap_only_child_rows(shop):
+    swap_only_shop_with_empty_lists_next(shop)
+
+    adapter, _ = shop.staged()
+    adapter.discard(step(), shop.warehouse, STAGED)
+
+    assert shop.rows("SELECT sku FROM raw_shop.orders__items") == [("u",)]
+    assert sorted(shop.rows("SELECT k FROM raw_shop.orders__items__opts")) == [(1,), (2,)]
+
+
+def swapped(shop: Shop, documents: list[dict[str, object]], table: dict[str, object] = ORDERS):
+    shop.mongo.add(str(table["name"]), documents)
+    names = frozenset({str(table["name"])})
+    adapter = shop.adapter()
+    adapter.preflight(step(table), SOURCE, shop.warehouse, names)
+    result = adapter.sync(step(table), SOURCE, shop.warehouse, names)
+    adapter.swap(step(table), shop.warehouse, names)
+    return result
+
+
+@pytest.mark.parametrize("value", ["2 kg", "2"])
+def test_a_field_retyped_in_a_swap_only_collection_loads_beside_the_old_one(shop, value):
+    swapped(shop, [order(1, items=[{"sku": "a", "q": 1}])])
+    retyped = [{**order(1, items=[{"sku": "a", "q": value}]), "n": value}]
+
+    for _ in range(3):
+        swapped(shop, retyped)
+
+        assert shop.rows("SELECT n, n__v_text FROM raw_shop.orders") == [(None, value)]
+        assert shop.rows("SELECT q, q__v_text FROM raw_shop.orders__items") == [(None, value)]
+        assert "n__v_text__v_text" not in data_of(shop, "orders")[0]
+
+    swapped(shop, [order(3, items=[{"sku": "a", "q": 4}])])
+
+    assert shop.rows("SELECT n, n__v_text FROM raw_shop.orders") == [(3, None)]
+    assert shop.rows("SELECT q, q__v_text FROM raw_shop.orders__items") == [(4, None)]
+
+
+def test_a_field_retyped_in_a_collection_with_a_mixed_case_name_loads_beside(shop):
+    lines = {**ORDERS, "name": "OrderLines"}
+    swapped(shop, [{"_id": "a", "n": 1}], lines)
+
+    swapped(shop, [{"_id": "a", "n": "one"}], lines)
+
+    assert shop.rows("SELECT n, n__v_text FROM raw_shop.order_lines") == [(None, "one")]
+
+
+def test_a_retyped_document_key_still_leaves_the_old_key_empty(shop):
+    swapped(shop, [{"_id": "a", "n": 1}])
+
+    result = swapped(shop, [{"_id": 7, "n": 1}])
+
+    assert result.load_facts["orders"].null_keys == 1
+    assert shop.rows("SELECT _id, _id__v_bigint FROM raw_shop.orders") == [(None, 7)]
+
+
 def test_a_staged_load_writes_what_a_light_load_writes(tmp_path: Path):
     documents = [
         *orders(4),
