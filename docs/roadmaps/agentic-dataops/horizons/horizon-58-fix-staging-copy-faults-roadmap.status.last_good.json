@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.json",
   "roadmapTask": "Fix the Staging Copy faults that already affect heavy tables — a pii reload that leaves old values readable, accepted SQL column type changes that fail, copies that parallel runs can delete, and leftover rows that skip the Checks — before light tables use the Staging Copy (MAP #56, next horizon).",
   "createdAt": "2026-12-25T17:10:39Z",
-  "updatedAt": "2026-12-26T07:24:42Z",
+  "updatedAt": "2026-12-26T07:56:17Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -155,15 +155,7 @@
       "unplannedFiles": [
         "docs/roadmaps/agentic-dataops/discoveries.md"
       ],
-      "gateRun": [
-        "unit+coverage: gate.sh: tests/unit with Postgres, 6131 passed, 100% line and branch",
-        "ruff: uv run ruff check",
-        "identifier-guard: uv run python scripts/identifier_guard.py",
-        "connector-mysql: pytest tests/connectors -k mysql (41 passed, MySQL 8.4)",
-        "connector-mssql: pytest tests/connectors -k mssql (39 passed)",
-        "connector-mongodb: pytest tests/connectors -k mongodb (43 passed)",
-        "connector-community: pytest tests/connectors -k community (19 passed)"
-      ],
+      "gateRun": "unit+coverage: gate.sh: tests/unit with Postgres, 6131 passed, 100% line and branch; ruff: uv run ruff check; identifier-guard: uv run python scripts/identifier_guard.py; connector-mysql: pytest tests/connectors -k mysql (41 passed, MySQL 8.4); connector-mssql: pytest tests/connectors -k mssql (39 passed); connector-mongodb: pytest tests/connectors -k mongodb (43 passed); connector-community: pytest tests/connectors -k community (19 passed)",
       "gradeResult": {
         "phaseId": "own-staging-schema-per-step",
         "dimensionScores": [
@@ -227,22 +219,152 @@
     },
     {
       "phaseId": "settle-leftover-loads-before-staging",
-      "status": "awaiting-verification",
+      "status": "done",
       "attempts": 1,
       "compensationInvoked": false,
       "startedAt": "2026-12-26T07:16:40Z",
       "baseRef": "c959b58247d054c50c13017d502f777597fb4808",
       "baseDirty": true,
-      "notes": "Dirty at start (not this phase): tests/.DS_Store, .DS_Store, docs/.DS_Store. A staged Step settles its unfinished load once, before the Staging Copy is opened, and drops it when it holds a staged table or its Child tables; MongoDB preflight does this before reading an Incremental cursor. Files: src pending_load.py, dlt_sync.py, document_load.py; tests test_staging_load.py, test_mongo_batches.py; docs discoveries.md. Deviations: staged tables go in a separate staged= argument of _finish_pending_load, not in never_replay, so the note gives the right reason (a type change wins when both apply); mixed MongoDB tests are in test_mongo_batches.py, so test_dlt_sync_mongo_incremental.py is unchanged. On the pre-phase src, 25 of the new cases failed: the MongoDB visible table held only the leftover row, and a mixed SQL Step showed the leftover row.",
+      "notes": "Dirty at start (not this phase): tests/.DS_Store, .DS_Store, docs/.DS_Store. A staged Step settles its unfinished load once, before the Staging Copy is opened, and drops it when it holds a staged table or its Child tables; MongoDB preflight does this before reading an Incremental cursor. Files: src pending_load.py, dlt_sync.py, document_load.py; tests test_staging_load.py, test_mongo_batches.py; docs discoveries.md. Deviations: staged tables go in a separate staged= argument of _finish_pending_load, not in never_replay, so the note gives the right reason (a type change wins when both apply); mixed MongoDB tests are in test_mongo_batches.py, so test_dlt_sync_mongo_incremental.py is unchanged. On the pre-phase src, 25 of the new cases failed: the MongoDB visible table held only the leftover row, and a mixed SQL Step showed the leftover row. After grading, only the Child-only test was strengthened (distinct sku). Compensation (not needed): revert the change. Not run: Docker e2e, MariaDB 11.4, site build.",
       "unplannedFiles": [
         "docs/roadmaps/agentic-dataops/discoveries.md"
-      ]
+      ],
+      "gateRun": "unit+coverage 6165 passed, 100% line and branch; ruff; identifier guard; connectors mysql 41, mssql 39, mongodb 43, community 19 passed",
+      "gradeResult": {
+        "phaseId": "settle-leftover-loads-before-staging",
+        "dimensionScores": [
+          {
+            "dimensionId": "leftovers-never-reach-visible",
+            "score": 9,
+            "pass": true,
+            "evidence": "Visible rows are read between load and Swap on both Warehouses for SQL, MongoDB and mixed Steps, extracted and normalized. On baseRef src 25 new cases failed. Not 10: the Child-only test's row count did not prove the drop (fixed after grading)."
+          },
+          {
+            "dimensionId": "mixed-steps-lose-no-rows",
+            "score": 9,
+            "pass": true,
+            "evidence": "SQL and MongoDB mixed Steps are tested with and without the staged table in the package; rows and cursor are checked. Not 10: no case with two Incremental collections or the Full Refresh one listed first."
+          },
+          {
+            "dimensionId": "settled-once-and-reported",
+            "score": 9,
+            "pass": true,
+            "evidence": "Exact notes prove one note, also after preflight; order settled then opened is asserted. Not 10: direct SQL tables still make a no-op settle call, and the pii: note is untested for a staged MongoDB Step."
+          },
+          {
+            "dimensionId": "other-steps-settle-as-before",
+            "score": 9,
+            "pass": true,
+            "evidence": "No existing assertion changed; new light Full Refresh leftover tests for SQL and MongoDB. Not 10: no new Community pin, and the light tests infer the replay from the absent note."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The Child-only leftover test checked a row count the leftover would also give; only the note proved the drop. Test gap, not a code fault.",
+        "answers": {
+          "rightProblem": "Yes. The old package is dropped before anything can replay it.",
+          "simplest": "Mostly. The unused _settle parameter of _load_staged_documents only matches the call shape of _load_documents.",
+          "reliable": "Yes. The cursor moves back, a second settle is a no-op, nothing accumulates.",
+          "fitsRepo": "Yes. Extends _finish_pending_load and reuses is_child_table, NAMING and _guarded."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "src/adops/infrastructure/pending_load.py",
+          "src/adops/infrastructure/dlt_sync.py",
+          "src/adops/infrastructure/document_load.py",
+          "new tests on baseRef src: 25 failed"
+        ]
+      },
+      "completedAt": "2026-12-26T07:34:40Z"
     },
     {
       "phaseId": "prove-and-document-staging-fixes",
-      "status": "not-started",
-      "attempts": 0,
-      "compensationInvoked": false
+      "status": "in-progress",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-26T07:45:38Z",
+      "baseRef": "b46d7d590e6f34a055ee013e509a36b91d030f1c",
+      "baseDirty": true,
+      "notes": "Dirty at start (not this phase): tests/.DS_Store, .DS_Store, docs/.DS_Store. ",
+      "amendments": [
+        {
+          "at": "2026-12-26T07:56:17Z",
+          "by": "execute",
+          "reason": "The contract had no code change. The retyped cursor was planned as a harmless leftover, but a healthy run failed its Check, and a failed clean-up was silent. The user agreed on 2026-12-26 to settle both in this phase.",
+          "grounding": "Reproduced on DuckDB and Postgres and on MongoDB 8: cursor_not_backwards went from 3 to 2 after a type change; candid review of phase 3 named the silent clean-up.",
+          "before": {
+            "filesAffected": [
+              "tests/connectors/test_staged_loads.py",
+              "tests/connectors/test_checks_and_breaking_changes.py",
+              "tests/connectors/test_pii.py",
+              "GLOSSARY.md",
+              "docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md",
+              "docs/adr/0004-duckdb-local-postgres-warehouse.md",
+              "README.md",
+              "src/adops/templates/demo/.claude/skills/adops-breaking-change/SKILL.md",
+              "src/adops/templates/plain/.claude/skills/adops-breaking-change/SKILL.md",
+              "tests/connectors/dialects/mssql.py (retype_column can only change a column to VARCHAR(20); adding and widening a decimal column needs SQL Server's own ALTER COLUMN helper.)",
+              "tests/connectors/dialects/mysql.py (retype_column can only change a column to VARCHAR(20); adding and widening a decimal column needs MySQL's own MODIFY helper.)",
+              "docs/adr/0024-community-sources-run-as-separate-connector-programs.md (Says a SQL or MongoDB table's retyped primary key keeps the Variant Column path, which is no longer true for SQL.)"
+            ],
+            "changes": [
+              "Add connector cases on each real SQL Source: load the test table with all its column types twice, directly and staged, and assert that no __v_ column appears. Then accept a number-to-text change and assert that '10 EUR' lands in the extra column on both paths, and widen a decimal column and assert that the full value lands in <column>__v_decimal.",
+              "Add a connector case on each SQL Source and on MongoDB: load a table only through the Swap, hash a number column, run again, and assert that no plain value is left. For MongoDB also change a list to empty and assert that its Child table is empty.",
+              "Update GLOSSARY.md. Variant Column: SQL too, on direct and staged loads, decimal growth included; the old column is empty for new rows; a retyped SQL key keeps its own column, while a retyped MongoDB key gets an extra column and then fails primary_key_not_null. Staging Copy: the new schema name, one per Step. Swap: a missing copy empties the table only when the read had no rows.",
+              "Correct ADR-0024 and GLOSSARY.md's Primary-Key Retype entry: a retyped SQL key keeps its own column; a MongoDB key keeps the Variant Column path.",
+              "Update ADR-0018: schema name and why it is per Step, the single DROP SCHEMA, how an old heavy_<source> is cleaned, best-effort clean-up after a committed Swap, leftovers of staged tables being discarded, and the table lookup that reads the Warehouse. Correct the schema name in ADR-0004 and in README.md's Heavy Read section.",
+              "Update both copies of the adops-breaking-change Skill with the same text: the old column gets no new values, so dbt models that read it, and declared Checks on it (not_null, accepted_values), must move to the new column when the change is accepted; a retyped SQL key stays in its own column.",
+              "Describe the upgrade effects in ADR-0018 and the pull request. Accepted type changes whose values used to fit the old column now go to the extra column, except primary keys. An empty old heavy_<source> schema may remain and can be dropped by hand. In dev, a Swap-only table whose hashing was accepted under an older version, and which still fails, must be dropped by hand once, because that setting is already saved.",
+              "Run the unit suite with coverage, ruff, scripts/identifier_guard.py and scripts/build_site.py. Then open one pull request from a branch and wait for all 8 CI jobs to pass.",
+              "Ask the user before merging. Do not bump the version, tag or release."
+            ]
+          },
+          "after": {
+            "filesAffected": [
+              "tests/connectors/test_staged_loads.py",
+              "tests/connectors/test_checks_and_breaking_changes.py",
+              "tests/connectors/test_pii.py",
+              "GLOSSARY.md",
+              "docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md",
+              "docs/adr/0004-duckdb-local-postgres-warehouse.md",
+              "README.md",
+              "src/adops/templates/demo/.claude/skills/adops-breaking-change/SKILL.md",
+              "src/adops/templates/plain/.claude/skills/adops-breaking-change/SKILL.md",
+              "tests/connectors/dialects/mssql.py (retype_column can only change a column to VARCHAR(20); adding and widening a decimal column needs SQL Server's own ALTER COLUMN helper.)",
+              "tests/connectors/dialects/mysql.py (retype_column can only change a column to VARCHAR(20); adding and widening a decimal column needs MySQL's own MODIFY helper.)",
+              "docs/adr/0024-community-sources-run-as-separate-connector-programs.md (Says a SQL or MongoDB table's retyped primary key keeps the Variant Column path, which is no longer true for SQL.)",
+              "src/adops/infrastructure/warehouse_measurement.py",
+              "src/adops/infrastructure/sql_table_load.py",
+              "src/adops/infrastructure/document_load.py",
+              "src/adops/infrastructure/mongo_feed.py",
+              "src/adops/infrastructure/staging_load.py",
+              "src/adops/infrastructure/dlt_sync.py",
+              "src/adops/application/ports.py",
+              "src/adops/application/run_pipeline.py",
+              "tests/connectors/dialects/sql.py",
+              "docs/adr/0017-mongodb-verified-source-flattened-through-dlt.md",
+              "unit tests of these files"
+            ],
+            "changes": [
+              "Add connector cases on each real SQL Source: load the test table with all its column types twice, directly and staged, and assert that no __v_ column appears. Then accept a number-to-text change and assert that '10 EUR' lands in the extra column on both paths, and widen a decimal column and assert that the full value lands in <column>__v_decimal.",
+              "Add a connector case on each SQL Source and on MongoDB: load a table only through the Swap, hash a number column, run again, and assert that no plain value is left. For MongoDB also change a list to empty and assert that its Child table is empty.",
+              "Update GLOSSARY.md. Variant Column: SQL too, on direct and staged loads, decimal growth included; the old column is empty for new rows; a retyped SQL key keeps its own column, while a retyped MongoDB key gets an extra column and then fails primary_key_not_null. Staging Copy: the new schema name, one per Step. Swap: a missing copy empties the table only when the read had no rows.",
+              "Correct ADR-0024 and GLOSSARY.md's Primary-Key Retype entry: a retyped SQL key keeps its own column; a MongoDB key keeps the Variant Column path.",
+              "Update ADR-0018: schema name and why it is per Step, the single DROP SCHEMA, how an old heavy_<source> is cleaned, best-effort clean-up after a committed Swap, leftovers of staged tables being discarded, and the table lookup that reads the Warehouse. Correct the schema name in ADR-0004 and in README.md's Heavy Read section.",
+              "Update both copies of the adops-breaking-change Skill with the same text: the old column gets no new values, so dbt models that read it, and declared Checks on it (not_null, accepted_values), must move to the new column when the change is accepted; a retyped SQL key stays in its own column.",
+              "Describe the upgrade effects in ADR-0018 and the pull request. Accepted type changes whose values used to fit the old column now go to the extra column, except primary keys. An empty old heavy_<source> schema may remain and can be dropped by hand. In dev, a Swap-only table whose hashing was accepted under an older version, and which still fails, must be dropped by hand once, because that setting is already saved.",
+              "Run the unit suite with coverage, ruff, scripts/identifier_guard.py and scripts/build_site.py. Then open one pull request from a branch and wait for all 8 CI jobs to pass.",
+              "Ask the user before merging. Do not bump the version, tag or release.",
+              "Measure a retyped Incremental cursor in the column its new values load into, for SQL and MongoDB, so a healthy run does not fail cursor_not_backwards.",
+              "Sync.swap returns notes: a clean-up that fails after a committed Swap is shown in the Step report with the schema name."
+            ]
+          }
+        }
+      ]
     }
   ]
 }

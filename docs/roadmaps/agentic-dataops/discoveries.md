@@ -379,3 +379,5 @@
 - 2026-12-26 | horizon 58 | A private staging schema left by a killed run or failed clean-up goes only on that Step's next staged load; a renamed or now light Step leaves it behind → document, or clean up in the last phase
 - 2026-12-26 | horizon 58 | Docs still name the shared heavy_<source> schema (ADR-0018, GLOSSARY, README) → update in prove-and-document-staging-fixes
 - 2026-12-26 | horizon 58 | Reproduced: a staged MongoDB run replayed a killed run's rows over yesterday's visible table before any Check; mixed SQL Steps did too [src/adops/infrastructure/pending_load.py] → such leftovers are dropped and read again
+- 2026-12-26 | horizon 58 | Reproduced: after an Incremental cursor changed type, a healthy run failed cursor_not_backwards (3 to 2), SQL and MongoDB [src/adops/infrastructure/warehouse_measurement.py] → fixed in phase 5
+- 2026-12-26 | horizon 58 | A MongoDB cursor retyped by a columns: pin keeps its old saved cursor, so each run rereads everything since the change [src/adops/infrastructure/mongo_feed.py] → rows are right; own fix later

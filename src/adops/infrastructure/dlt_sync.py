@@ -237,7 +237,9 @@ class DltSync:
         counts = tuple(count for sample in sampled for count in sample.counts())
         return SyncResult(rows_loaded, load_facts, tuple(notes), sampled_pii=counts)
 
-    def swap(self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]) -> None:
+    def swap(
+        self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]
+    ) -> tuple[str, ...]:
         """Only tables this adapter loaded into a Staging Copy are swapped."""
         remembered = self._staged.pop(step.name, {}).items()
         rows = {
@@ -246,8 +248,7 @@ class DltSync:
             if table in staged
             for name, count in loaded.items()
         }
-        if rows:
-            self._copy(step, warehouse).swap(rows)
+        return self._copy(step, warehouse).swap(rows) if rows else ()
 
     def discard(self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]) -> None:
         self._staged.pop(step.name, None)

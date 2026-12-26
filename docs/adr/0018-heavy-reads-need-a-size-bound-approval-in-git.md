@@ -32,9 +32,9 @@ Decided from a measured trial on dlt 1.32.0 and DuckDB 1.5.6: a 1,000,000-row Po
 
 **The Staging Copy.** The heavy table is read in one streamed dlt run (the SQL reader already fetches 50,000 rows at a time) into a schema of its own:
 
-- **Schema name: `heavy_<source>`**, made with the same Branch prefix as the raw schema, so `raw_shop` gets `heavy_shop` and a Branch's `br_feature_x__raw_shop` gets `br_feature_x__heavy_shop`. It never ends in `_staging`, because dlt empties `<dataset>_staging` at the start of every load. It never starts with `raw_`, because `raw_shop_heavy` would be the raw schema of a Source named `shop_heavy`. `heavy_` is 6 bytes, which fits the 8 bytes the Branch name budget keeps for `_staging`. Dropping a Branch's schemas by prefix drops its Staging Copies too.
+- **Schema name: `heavy_<source>_<token>`**, made with the same Branch prefix as the raw schema, so `raw_shop` gets a name like `heavy_shop_k3f7q` and a Branch's `br_feature_x__raw_shop` gets `br_feature_x__heavy_shop_k3f7q`. The token is the first five lowercase base32 characters of a SHA-256 over the Pipeline, Step and Source names, so each Step has a schema of its own. (It was one shared `heavy_<source>` before; see What the fourth round fixes.) It never ends in `_staging`, because dlt empties `<dataset>_staging` at the start of every load. It never starts with `raw_`, because `raw_shop_heavy` would be the raw schema of a Source named `shop_heavy`. `heavy_<source>_<token>` is exactly as long as `raw_<source>_staging`, the name the Branch name budget already keeps room for. A Source name over 51 characters is cut in this name to fit the 63 bytes Postgres allows; the token still tells it apart. dlt's own rewriting of dataset names is off for this schema, so it is created under exactly this name. Dropping a Branch's schemas by prefix drops its Staging Copies too.
 - **Pipeline name: `adops_<pipeline>_<step>-heavy`.** Names must match `^[a-z][a-z0-9_]*$`, so the hyphen means this name can never be a Step's own pipeline name. Its local folder is separate, so the Pending Load replay, which only looks at the Step's own pipeline, never sees it: right after a Staging Copy load, the Step's own pipeline had no pending data. Its local folder is deleted before each Staging Copy load and after each Swap or discard, so a killed Staging Copy load is never replayed. Its loaded package is deleted as soon as the Staging Copy load finishes (see the Free-Space multiplier).
-- **It loads with `replace_strategy="truncate-and-insert"`**, so dlt creates no `heavy_<source>_staging` schema. In the trial, only the Staging Copy appeared next to the raw schemas.
+- **It loads with `replace_strategy="truncate-and-insert"`**, so dlt creates no second `..._staging` schema for it. In the trial, only the Staging Copy appeared next to the raw schemas.
 
 **The Swap.** Once every Check has passed, one transaction makes the Staging Copy visible. Columns come from the Staging Copy in its own order, and are always listed by name:
 
@@ -44,7 +44,7 @@ BEGIN;
 ALTER TABLE raw_shop.orders ADD COLUMN "channel" character varying;  -- only for a Staging Copy column the visible table lacks
 TRUNCATE raw_shop.orders;
 INSERT INTO raw_shop.orders ("id", "customer", "amount", "created_at", "note", "channel", "_dlt_load_id", "_dlt_id")
-  SELECT "id", "customer", "amount", "created_at", "note", "channel", "_dlt_load_id", "_dlt_id" FROM heavy_shop.orders;
+  SELECT "id", "customer", "amount", "created_at", "note", "channel", "_dlt_load_id", "_dlt_id" FROM heavy_shop_k3f7q.orders;
 COMMIT;
 
 -- DuckDB
@@ -52,11 +52,11 @@ BEGIN TRANSACTION;
 ALTER TABLE raw_shop.orders ADD COLUMN "channel" VARCHAR;  -- only for a Staging Copy column the visible table lacks
 DELETE FROM raw_shop.orders;
 INSERT INTO raw_shop.orders ("id", "customer", "amount", "created_at", "note", "channel", "_dlt_load_id", "_dlt_id")
-  SELECT "id", "customer", "amount", "created_at", "note", "channel", "_dlt_load_id", "_dlt_id" FROM heavy_shop.orders;
+  SELECT "id", "customer", "amount", "created_at", "note", "channel", "_dlt_load_id", "_dlt_id" FROM heavy_shop_k3f7q.orders;
 COMMIT;
 ```
 
-Added column types come from the Staging Copy (`format_type` on Postgres, `information_schema.columns` on DuckDB). A column the visible table has and the Staging Copy lacks is left in place and gets NULLs, because dlt never drops columns either. When the visible table does not exist yet, the transaction starts with `CREATE TABLE raw_shop.orders AS SELECT * FROM heavy_shop.orders WITH NO DATA` on Postgres, which the trial ran (`... LIMIT 0` on DuckDB). When the read found no rows, dlt creates no table in the Staging Copy, and the Swap empties the visible table, as a light Full Refresh of an empty table does. After a successful Swap the Staging Copy is dropped with `DROP SCHEMA heavy_shop CASCADE`. A failed Check, a Breaking Change or an error drops it the same way, and yesterday's table is kept. A run killed before that leaves the schema behind; the Step's next staged load drops it first.
+Added column types come from the Staging Copy (`format_type` on Postgres, `information_schema.columns` on DuckDB). A column the visible table has and the Staging Copy lacks is left in place and gets NULLs, because dlt never drops columns either. When the visible table does not exist yet, the transaction starts with `CREATE TABLE raw_shop.orders AS SELECT * FROM heavy_shop_k3f7q.orders WITH NO DATA` on Postgres, which the trial ran (`... LIMIT 0` on DuckDB). When the read found no rows, dlt creates no table in the Staging Copy, and the Swap empties the visible table, as a light Full Refresh of an empty table does. When the copy is missing although the load reported rows, the Swap fails instead and every table keeps yesterday's rows. After a successful Swap the Staging Copy is dropped with `DROP SCHEMA IF EXISTS heavy_shop_k3f7q CASCADE`; if that fails, the Step still passes, because the new rows are visible, and a Step note names the schema. A failed Check, a Breaking Change or an error drops it the same way, and yesterday's table is kept. A run killed before that leaves the schema behind; the Step's next staged load drops it first.
 
 | Measured on 1,000,000 rows | Postgres | DuckDB |
 |---|---|---|
@@ -106,6 +106,23 @@ It starts in 0.11.0. A dev run or an `accept-schema` that passed on 0.10.0 with 
 **`accept-schema` applies the same size rule.** In dev and for a Branch (`--branch`), accepting a change that makes adops reload the table drops that table at once, and the next run would then refuse to read it again. So `accept-schema` refuses such a change when the reload has no valid approval: nothing is dropped, accepted or recorded, and running it again after the approval is added works. With any other `--env` it only reads that Environment and still writes the accepted-change record, whatever the size. It judges only the table being accepted. When another table of the same Step is heavy and unapproved, the accepted table is dropped and the next run refuses the whole Step, so the table stays missing until the other one is approved too.
 
 **The Heavy Read Alert.** In stage and prod the read goes ahead and keeps its Step note, and the Server also sends one webhook message for the Step, naming the tables, their sizes and what their approval lacks. It goes out before the read starts, while there is still time to act on it. A `pii` or redaction reload found later in the Step gets its own message, before the table is dropped. The alert repeats on every Server run until the table is approved, so an hourly Full Refresh sends 24 a day. A retry of the same run does not repeat an alert that was sent, and tries again one that could not be sent. An alert that cannot be sent never fails the run. Only Server runs send it: `adops run` and `adops backfill` typed by hand, deploys and the Assistant's runs never do, and without an alert webhook there is only the Step note.
+
+## What the fourth round fixes
+
+These were faults in the staged path as first shipped. Each one was reproduced in a test before it was fixed.
+
+- **One schema per Step.** All Steps on a Source shared `heavy_<source>`. Two Pipelines on one Source can run at once on Postgres, and one run's clean-up could drop the rows the other had just loaded; both runs still passed. Now only one Step uses a schema, and the Pipeline Lock stops a second run of the same Pipeline.
+- **Tables only a Swap ever filled.** dlt does not know them, so a `pii` reload left them in place with their plain values, and a MongoDB list that became empty kept its old Child rows. adops now looks tables up in the Warehouse itself.
+- **Changed column types.** New values of an accepted type change go to a Variant Column on direct and staged loads, chosen by comparing the Source's types with the Warehouse's real columns. A decimal that outgrows its Variant Column fails the Step with a message naming both columns. When the Incremental cursor itself changes type, `cursor_not_backwards` compares the values in the column they now load into.
+- **Unfinished loads.** A killed run leaves its rows in a local dlt package, and a later run writes them into the visible table. When the package holds a table that now loads through a Staging Copy, it is dropped before the Staging Copy is opened, with a Step note, and its rows are read again. An Incremental table in the same package has its cursor moved back, so it loses nothing.
+
+**What an upgrade changes, and what to do:**
+
+1. **A type change you accepted earlier may now show a new column.** Where new values happened to fit the old column (text `12` in a `bigint` column), they used to go on loading into it. They now go to `<column>__v_<type>`, except for a primary key. Point dbt models and declared Checks at the new column: on a Full Refresh table a `not_null` Check on the old one fails, and an `accepted_values` Check on it passes without judging anything.
+2. **An old shared `heavy_<source>` schema may remain.** A Step's next heavy load drops only its own tables from it, because an older adops version may still be loading there. Once every Server and Project runs the new version, drop it by hand: `DROP SCHEMA heavy_<source> CASCADE`.
+3. **A dev table may still be stuck on an accepted `pii: hash`.** If hashing a number column was accepted under an older version on a table only a Swap had filled, that setting is already saved, so nothing reloads the table and its load keeps failing. Drop the table by hand once (`DROP TABLE raw_<source>.<table>`); the next run loads it hashed.
+
+**Known limits.** A Step that is renamed, removed or no longer heavy never runs the load that would drop a leftover Staging Copy, so drop that schema by hand; its name is in the Step note, and `SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE '%heavy_%'` lists them all while no heavy load is running. Removing `pii: hash` from a loaded number column sends the new plain values to a Variant Column (`phone__v_bigint`) and leaves the old one empty. A MongoDB cursor whose type was changed with a `columns:` pin loads correctly, but its saved cursor stays where it was, so each run reads everything since the change again.
 
 ## Deferred to later rounds
 

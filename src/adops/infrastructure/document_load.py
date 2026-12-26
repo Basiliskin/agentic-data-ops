@@ -65,12 +65,13 @@ def _load_documents(
         aborted = _finish_pending_load(pipeline, pii.marker, never_replay=retyped_tables(pipeline))
     if fed.rewind_start is not None:
         _save_cursor(pipeline, table, fed.rewind_start)
-    before = _measure_warehouse(pipeline, table)
-    _save_marker(pipeline, pii.marker)
     held = _types_held(pipeline, table, fed)
-    row_counts = _run(pipeline, fed.resource(held, pii.columns, pii.salt, samples))
+    resource = fed.resource(held, pii.columns, pii.salt, samples)
+    before = _measure_warehouse(pipeline, table, cursor_column=fed.retyped_cursor)
+    _save_marker(pipeline, pii.marker)
+    row_counts = _run(pipeline, resource)
     _remove_loaded_packages(pipeline)
-    after = _measure_warehouse(pipeline, table, table.checks)
+    after = _measure_warehouse(pipeline, table, table.checks, cursor_column=fed.retyped_cursor)
     with warehouse_client(pipeline) as client:
         children = fed.child_load_facts(client, row_counts)
     facts = _load_facts(before, after, fed.documents_read)

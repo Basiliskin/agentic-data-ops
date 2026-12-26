@@ -392,7 +392,7 @@ def test_a_column_loaded_as_a_number_and_now_hashed_gets_no_extra_column(shop):
     finally:
         engine.dispose()
 
-    assert retyped == []
+    assert retyped == {}
     assert set(resource.columns) == {"id", "phone"}
 
 
@@ -459,7 +459,9 @@ def test_a_killed_load_already_aimed_at_the_extra_column_is_replayed(shop):
     try:
         table = step(INCREMENTAL).tables[0]
         resource = _resource(engine, table)
-        assert _load_beside(resource, table, NO_TABLE_PII, shop.visible()) == ["amount"]
+        assert _load_beside(resource, table, NO_TABLE_PII, shop.visible()) == {
+            "amount": "amount__v_text"
+        }
         pipeline.extract(resource)
         pipeline.normalize()
     finally:
@@ -488,3 +490,43 @@ def test_declared_checks_judge_the_old_column_after_a_type_change(shop, path):
 
     assert facts.null_counts == {"amount": 1}
     assert facts.unexpected_value_counts == {"amount": 0}
+
+
+# The cursor column itself
+
+
+def test_a_retyped_cursor_is_measured_where_its_new_values_load(shop):
+    shop.replace_source("id bigint PRIMARY KEY, seq bigint", "1, 1", "2, 2", "3, 3")
+    shop.run(table=INCREMENTAL)
+    shop.execute(
+        "ALTER TABLE orders ALTER COLUMN seq TYPE numeric(20,4)",
+        "UPDATE orders SET seq = 4 WHERE id = 3",
+        "INSERT INTO orders VALUES (5, 5)",
+    )
+
+    first = shop.run(table=INCREMENTAL).load_facts["orders"]
+    shop.execute("INSERT INTO orders VALUES (6, 6.5)")
+    second = shop.run(table=INCREMENTAL).load_facts["orders"]
+
+    assert (first.cursor_max_before, first.cursor_max_after) == (None, 5)
+    assert (second.cursor_max_before, second.cursor_max_after) == (5, Decimal("6.5"))
+    assert shop.orders("id, seq, seq__v_decimal") == [
+        (1, 1, None),
+        (2, 2, None),
+        (3, None, 4),
+        (5, None, 5),
+        (6, None, Decimal("6.5")),
+    ]
+
+
+def test_a_retyped_column_that_is_not_the_cursor_leaves_the_cursor_measured_as_before(shop):
+    shop.replace_source("id bigint PRIMARY KEY, seq bigint, amount bigint", "1, 1, 10")
+    shop.run(table=INCREMENTAL)
+    shop.execute(
+        "ALTER TABLE orders ALTER COLUMN amount TYPE text",
+        "INSERT INTO orders VALUES (2, 2, '20 EUR')",
+    )
+
+    facts = shop.run(table=INCREMENTAL).load_facts["orders"]
+
+    assert (facts.cursor_max_before, facts.cursor_max_after) == (1, 2)

@@ -107,11 +107,11 @@ A YAML file in `pipelines/accepted/`, committed through Git, that names one Pipe
 _Avoid_: schema approval, migration, waiver
 
 **Variant Column**:
-The column dlt adds beside a loaded column when an accepted Breaking Change retypes it, named `<column>__v_<type>` (`amount__v_text`). adops never changes a loaded column's type, so old rows keep their values in the old column and new rows fill the Variant Column. A retyped Community primary key gets none: it is a Primary-Key Retype.
+The column dlt adds beside a loaded column when an accepted Breaking Change retypes it, named `<column>__v_<type>` (`amount__v_text`). adops never changes a loaded column's type, so old rows keep their values in the old column and new rows fill the Variant Column. This holds for every Source, for direct loads and loads through a Staging Copy, and also when a decimal grows past the size it was loaded with (`price__v_decimal`). The old column is empty for new rows, and after a Full Refresh for all rows, so dbt models and declared Checks that read it must move to the new one. A primary key is different: a retyped SQL key keeps its own column, a retyped MongoDB key gets a Variant Column and then fails `primary_key_not_null`, and a retyped Community key gets none because it is a Primary-Key Retype.
 _Avoid_: shadow column, retyped copy
 
 **Primary-Key Retype**:
-An accepted Breaking Change that retypes a Community table's primary key, for example `id retyped (bigint -> text)`. Because the key must stay one column, it reloads the table instead of adding a Variant Column: the table and its dlt state are dropped first (by `accept-schema` in dev or with `--branch`, or when stage, prod or a Branch Environment applies the record, unattended), and the next run reads the whole stream again. If that run fails, the table stays missing until the next good run. A SQL or MongoDB primary key that changes type keeps the Variant Column path. A Project that accepted one before this rule existed (adops 0.13.0 or earlier) gets no automatic reload; a Branch Environment whose only change is the record reruns no Step until a Step changes.
+An accepted Breaking Change that retypes a Community table's primary key, for example `id retyped (bigint -> text)`. Because the key must stay one column, it reloads the table instead of adding a Variant Column: the table and its dlt state are dropped first (by `accept-schema` in dev or with `--branch`, or when stage, prod or a Branch Environment applies the record, unattended), and the next run reads the whole stream again. If that run fails, the table stays missing until the next good run. A SQL or MongoDB primary key that changes type does not reload: a SQL key stays in its own column, so the load fails if a new value does not fit it, and a MongoDB key gets a Variant Column and then fails `primary_key_not_null`. A Project that accepted one before this rule existed (adops 0.13.0 or earlier) gets no automatic reload; a Branch Environment whose only change is the record reruns no Step until a Step changes.
 _Avoid_: key migration, id change
 
 **accept-schema**:
@@ -414,11 +414,11 @@ The note an Incremental table gets when its cursor column or field leads no inde
 _Avoid_: missing index check
 
 **Staging Copy**:
-The hidden schema `heavy_<source>` (with the Branch prefix in a Branch) that a heavy Full Refresh table is read into before anyone can see it. The Checks run on it; a Swap then makes it visible, and it is dropped after the Swap or when the Step fails. Light tables never use one.
+The hidden schema `heavy_<source>_<token>` (with the Branch prefix in a Branch) that a heavy Full Refresh table is read into before anyone can see it. The five-character token comes from the Pipeline, Step and Source names, so every Step has a schema of its own and no run can drop another run's rows. The Checks run on it; a Swap then makes it visible, and it is dropped after the Swap or when the Step fails. If it could not be dropped, the Step's next heavy load drops it. Light tables never use one.
 _Avoid_: staging table, shadow table, `_staging` schema (dlt's own, emptied at each load)
 
 **Swap**:
-The one transaction that replaces a visible table's rows with its Staging Copy's after every Check has passed: add any new columns, empty the visible table, insert the Staging Copy's rows by column name. It keeps the table itself, so its views and grants survive. A MongoDB collection's Child tables are swapped in the same transaction.
+The one transaction that replaces a visible table's rows with its Staging Copy's after every Check has passed: add any new columns, empty the visible table, insert the Staging Copy's rows by column name. It keeps the table itself, so its views and grants survive. A MongoDB collection's Child tables are swapped in the same transaction. A missing Staging Copy empties the visible table only when the read had no rows; after a read with rows it fails the Swap, and every table keeps yesterday's rows.
 _Avoid_: rename, table switch, staging-optimized replace
 
 **Batch**:

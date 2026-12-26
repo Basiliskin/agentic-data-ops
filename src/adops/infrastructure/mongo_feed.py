@@ -279,6 +279,13 @@ class FedTable:
             **self._disposition(),
         )
 
+    @property
+    def retyped_cursor(self) -> str | None:
+        """The variant column this load's cursor values go to, known once `resource` was called."""
+        if self.cursor is None:
+            return None
+        return self._variants[self.settings.table].get(snake_case(self.cursor))
+
     def _rows(self, documents: Iterable[ReadDocument]) -> list[Any]:
         return [self._document_row(document.values) for document in documents]
 

@@ -491,8 +491,12 @@ def test_a_clean_up_failing_after_the_swap_is_harmless_and_the_next_load_drops_t
     adapter = staged_change(shop, CUSTOMERS_STEP, STAGED)
     with monkeypatch.context() as patched:
         patched.setattr(staging_load, "clear", refuse_to_clear)
-        adapter.swap(CUSTOMERS_STEP, shop.warehouse.connection, STAGED)
+        notes = adapter.swap(CUSTOMERS_STEP, shop.warehouse.connection, STAGED)
 
+    assert notes == (
+        f"The new rows are visible, but the Staging Copy {COPY} could not be dropped; "
+        "the Step's next heavy load drops it",
+    )
     assert {email for _, email in shop.customers()} == {"changed"}
     assert COPY in shop.schemas()
     assert not shop.staging_folder().exists()

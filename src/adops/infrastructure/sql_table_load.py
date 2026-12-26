@@ -80,12 +80,14 @@ def _load_table(
     aborted = _finish_pending_load(pipeline, pii.marker, never_replay=retyped_tables(pipeline))
     if rewind is not None:
         _save_cursor(pipeline, table, _cursor_start(engine, table, rewind.start))
-    before = _measure_warehouse(pipeline, table)
-    resource = _read_beside_retypes(pipeline, engine, table, pii, sample)
+    resource, beside = _read_beside_retypes(pipeline, engine, table, pii, sample)
+    # A retyped cursor's new values are compared with each other, never with the old column's.
+    cursor_column = None if table.cursor is None else beside.get(table.cursor)
+    before = _measure_warehouse(pipeline, table, cursor_column=cursor_column)
     _save_marker(pipeline, pii.marker)
     row_counts = _run(pipeline, resource)
     _remove_loaded_packages(pipeline)
-    after = _measure_warehouse(pipeline, table, table.checks)
+    after = _measure_warehouse(pipeline, table, table.checks, cursor_column=cursor_column)
     facts = _load_facts(before, after, source_rows)
     return row_counts.get(NAMING.normalize_table_identifier(table.name), 0), facts, aborted
 
@@ -122,7 +124,8 @@ def _load_staged(
     _reach_source(engine, table)
     source_rows = _source_row_count(engine, table.name)
     before = _measure_warehouse(pipeline, table)
-    row_counts = _run(staging, _read_beside_retypes(pipeline, engine, table, pii, sample))
+    resource, _ = _read_beside_retypes(pipeline, engine, table, pii, sample)
+    row_counts = _run(staging, resource)
     _remove_loaded_packages(staging)
     after = _measure_warehouse(staging, table, table.checks)
     facts = _load_facts(before, after, source_rows)
@@ -135,8 +138,8 @@ def _read_beside_retypes(
     table: SyncTable,
     pii: _TablePii,
     sample: PiiSampleCounter,
-) -> Any:
-    """The table's read, with each retyped column aimed at its Variant Column.
+) -> tuple[Any, Mapping[str, str]]:
+    """The table's read, with each retyped column aimed at its Variant Column, and those pairs.
 
     `pipeline` is the Step's own, so types are compared with the visible table.
     """
@@ -148,12 +151,12 @@ def _read_beside_retypes(
     if retyped:
         # New rows leave the old column empty.
         _drop_not_null(pipeline, table, retyped)
-    return resource
+    return resource, retyped
 
 
 def _load_beside(
     resource: Any, table: SyncTable, pii: _TablePii, visible: Mapping[str, ColumnType]
-) -> list[str]:
+) -> dict[str, str]:
     """Moves each column that no longer fits its visible one to `<column>__v_<type>`.
 
     The old column stays in the load, empty and with its old type, so a Staging Copy still has
@@ -181,7 +184,7 @@ def _load_beside(
         resource.add_step(
             _AfterIncremental(lambda row: {moved.get(c, c): value for c, value in row.items()})
         )
-    return list(moved)
+    return moved
 
 
 def _extra_type(column: str, new: ColumnType, extra: str, held: ColumnType | None) -> ColumnType:

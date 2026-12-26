@@ -10,7 +10,7 @@ import base64
 import hashlib
 import shutil
 from collections.abc import Callable, Mapping
-from contextlib import AbstractContextManager, suppress
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Self
@@ -29,6 +29,10 @@ from adops.infrastructure.raw_tables import drop_loaded_table
 # As long as the "_staging" name the Branch name budget reserves: heavy_ + _ + 5 = raw_ + _staging.
 TOKEN_LENGTH = 5
 REPLACE_STRATEGY = "truncate-and-insert"
+CLEAN_UP_FAILED = (
+    "The new rows are visible, but the Staging Copy {schema} could not be dropped; "
+    "the Step's next heavy load drops it"
+)
 
 type Connect = Callable[[], AbstractContextManager[SqlClientBase[Any]]]
 
@@ -89,12 +93,18 @@ class StagingCopy:
         self._in_warehouse("clearing its Staging Copy failed", self._leave_old_shared_schema)
         return open_staging(self.pipelines_dir, self.pipeline_name, destination, self.schema)
 
-    def swap(self, rows: Mapping[str, int]) -> None:
-        """`rows` are the rows loaded per table, Child tables included, by loaded name."""
+    def swap(self, rows: Mapping[str, int]) -> tuple[str, ...]:
+        """`rows` are the rows loaded per table, Child tables included, by loaded name.
+
+        Returns a note when the Staging Copy could not be dropped afterwards.
+        """
         self._in_warehouse("swap failed", lambda c: swap(c, c.dataset_name, self.schema, rows))
-        # The new rows are visible now, and the Step's next staged load drops what is left.
-        with suppress(SyncFailedError, WarehouseUnreachable, WarehouseBusy):
+        try:
             self.clear()
+        except (SyncFailedError, WarehouseUnreachable, WarehouseBusy):
+            # The new rows are visible, so the Step has not failed.
+            return (CLEAN_UP_FAILED.format(schema=self.schema),)
+        return ()
 
     def clear(self) -> None:
         remove_local(self.pipelines_dir, self.pipeline_name)

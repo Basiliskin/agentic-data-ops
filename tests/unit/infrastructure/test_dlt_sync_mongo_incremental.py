@@ -737,3 +737,24 @@ def test_measuring_leaves_an_unfinished_load_for_the_sync_to_settle(duckdb_shop)
     assert after == before
     _, result = duckdb_shop.run()
     assert result.notes == DROPPED_ORDERS
+
+
+def test_a_retyped_cursor_is_measured_where_its_new_values_load(shop):
+    by_sequence = {**INCREMENTAL, "cursor": "seq"}
+    shop.seed({"_id": "A", "seq": 1}, {"_id": "B", "seq": 2})
+    shop.run(step(by_sequence))
+    pinned = step({**by_sequence, "columns": {"seq": "numeric"}})
+    shop.seed({"_id": "B", "seq": 2}, {"_id": "C", "seq": 3})
+
+    _, first = shop.run(pinned)
+    shop.seed({"_id": "B", "seq": 2}, {"_id": "C", "seq": 3}, {"_id": "D", "seq": 4})
+    _, second = shop.run(pinned)
+
+    facts = [result.load_facts["orders"] for result in (first, second)]
+    assert [(f.cursor_max_before, f.cursor_max_after) for f in facts] == [(None, 3), (3, 4)]
+    assert shop.rows("SELECT _id, seq, seq__v_decimal FROM raw_shop.orders ORDER BY _id") == [
+        ("A", 1, None),
+        ("B", None, 2),
+        ("C", None, 3),
+        ("D", None, 4),
+    ]

@@ -240,8 +240,13 @@ class Sync(Protocol):
         and stays out of sight until `swap`."""
         ...
 
-    def swap(self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]) -> None:
-        """Make each staged table's Staging Copy the visible table, then drop the copy."""
+    def swap(
+        self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]
+    ) -> tuple[str, ...]:
+        """Make each staged table's Staging Copy the visible table, then drop the copy.
+
+        The returned notes say what went wrong after the new rows became visible.
+        """
         ...
 
     def discard(self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]) -> None:
