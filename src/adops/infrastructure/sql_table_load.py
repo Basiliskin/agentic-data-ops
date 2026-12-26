@@ -102,11 +102,12 @@ def _load_stream(
     aborted = _finish_pending_load(pipeline, pii.marker)
     read.resume_from(pipeline)
     loaded = _loaded_types(pipeline).get(NAMING.normalize_table_identifier(table.name), {})
-    before = _measure_warehouse(pipeline, table)
+    resource = read.resource(loaded, pii.columns, pii.salt, sample)
+    before = _measure_warehouse(pipeline, table, cursor_column=read.retyped_cursor)
     _save_marker(pipeline, pii.marker)
-    row_counts = _run(pipeline, read.resource(loaded, pii.columns, pii.salt, sample))
+    row_counts = _run(pipeline, resource)
     _remove_loaded_packages(pipeline)
-    after = _measure_warehouse(pipeline, table, table.checks)
+    after = _measure_warehouse(pipeline, table, table.checks, cursor_column=read.retyped_cursor)
     facts = _load_facts(before, after, read.records)
     return row_counts.get(NAMING.normalize_table_identifier(table.name), 0), facts, aborted
 

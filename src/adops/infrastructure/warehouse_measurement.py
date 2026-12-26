@@ -82,24 +82,25 @@ def _measure_warehouse(
     name = NAMING.normalize_table_identifier(table.name)
     measured = [check for check in declared if isinstance(check, _MEASURED_CHECKS)]
     with warehouse_client(pipeline) as client:
-        columns = client.execute_sql(
+        found = client.execute_sql(
             "SELECT column_name FROM information_schema.columns "
             "WHERE table_schema = %s AND table_name = %s",
             client.dataset_name,
             name,
         )
+        columns = {column for (column,) in found}
         if not columns:
             empty_table = [None if isinstance(c, FreshnessCheck) else 0 for c in measured]
             return _Measurement(0, 0, 0, None, *_declared_facts(measured, empty_table))
-        key = _column(client, table.primary_key)
+        key = _column(client, columns, table.primary_key)
         cursor = "NULL"
         measured_cursor = cursor_column or table.cursor
-        if measured_cursor is not None and (cursor_column is None or (cursor_column,) in columns):
-            cursor = f"max({_column(client, measured_cursor)})"
+        if measured_cursor is not None and (cursor_column is None or cursor_column in columns):
+            cursor = f"max({_column(client, columns, measured_cursor)})"
         expressions = [f"count(*), count({key}), count(DISTINCT {key}), {cursor}"]
         parameters: list[str] = []
         for check in measured:
-            expression, values = _declared_expression(client, check)
+            expression, values = _declared_expression(client, columns, check)
             expressions.append(expression)
             parameters.extend(values)
         query = f"SELECT {', '.join(expressions)} FROM {client.make_qualified_table_name(name)}"
@@ -115,14 +116,18 @@ def _measure_warehouse(
     )
 
 
-def _column(client: SqlClientBase[Any], column: str) -> str:
-    return client.escape_column_name(NAMING.normalize_path(column))
+def _column(client: SqlClientBase[Any], columns: Collection[str], column: str) -> str:
+    """A Community table loads `Region__c` as `region_c`; other Sources keep the `__`."""
+    exact = NAMING.normalize_path(column)
+    return client.escape_column_name(
+        exact if exact in columns else NAMING.normalize_identifier(column)
+    )
 
 
 def _declared_expression(
-    client: SqlClientBase[Any], check: _MeasuredCheck
+    client: SqlClientBase[Any], columns: Collection[str], check: _MeasuredCheck
 ) -> tuple[str, list[str]]:
-    column = _column(client, check.column)
+    column = _column(client, columns, check.column)
     if isinstance(check, NotNullCheck):
         return f"count(*) - count({column})", []
     if isinstance(check, AcceptedValuesCheck):

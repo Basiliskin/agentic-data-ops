@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.json",
   "roadmapTask": "Fix the Staging Copy faults that already affect heavy tables — a pii reload that leaves old values readable, accepted SQL column type changes that fail, copies that parallel runs can delete, and leftover rows that skip the Checks — before light tables use the Staging Copy (MAP #56, next horizon).",
   "createdAt": "2026-12-25T17:10:39Z",
-  "updatedAt": "2026-12-26T08:05:16Z",
+  "updatedAt": "2026-12-26T14:58:39Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -284,12 +284,12 @@
     {
       "phaseId": "prove-and-document-staging-fixes",
       "status": "awaiting-verification",
-      "attempts": 1,
+      "attempts": 2,
       "compensationInvoked": false,
       "startedAt": "2026-12-26T07:45:38Z",
       "baseRef": "b46d7d590e6f34a055ee013e509a36b91d030f1c",
       "baseDirty": true,
-      "notes": "Connector cases on MySQL 8.4, MariaDB 11.4, SQL Server, MongoDB 8; retyped cursor measured in its extra column; clean-up note; docs and Skills. Local: unit 6172 passed, 100% coverage; connectors mysql 49, mariadb 49, mssql 47, mongodb 46, community 19; ruff, guard, site build pass. Docker e2e left to CI. .DS_Store files are not ours.",
+      "notes": "Redo after a Rethink: measured columns use the name the table really has; retyped Community cursor measured in its extra column. Connector cases on MySQL 8.4, MariaDB 11.4, SQL Server, MongoDB 8; clean-up note; docs and Skills. Local: unit 6186 passed, 100% coverage; connectors mysql 49, mariadb 49, mssql 47, mongodb 46, community 19; ruff, guard, site build pass. Docker e2e left to CI. .DS_Store files are not ours.",
       "amendments": [
         {
           "at": "2026-12-26T07:56:17Z",
@@ -363,6 +363,191 @@
               "Sync.swap returns notes: a clean-up that fails after a committed Swap is shown in the Step report with the schema name."
             ]
           }
+        },
+        {
+          "at": "2026-12-26T14:49:10Z",
+          "by": "execute",
+          "reason": "The review found that the new column lookup broke keys and Checks on Community columns with a double underscore, and that a retyped Community cursor still failed. The user chose on 2026-12-26 to fix both in this phase.",
+          "grounding": "Review probe on b46d7d5 and 586b440: key order__id and a Check on Region__c passed before and failed after; Community cursor went from 2 to 1.",
+          "before": {
+            "filesAffected": [
+              "tests/connectors/test_staged_loads.py",
+              "tests/connectors/test_checks_and_breaking_changes.py",
+              "tests/connectors/test_pii.py",
+              "GLOSSARY.md",
+              "docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md",
+              "docs/adr/0004-duckdb-local-postgres-warehouse.md",
+              "README.md",
+              "src/adops/templates/demo/.claude/skills/adops-breaking-change/SKILL.md",
+              "src/adops/templates/plain/.claude/skills/adops-breaking-change/SKILL.md",
+              "tests/connectors/dialects/mssql.py (retype_column can only change a column to VARCHAR(20); adding and widening a decimal column needs SQL Server's own ALTER COLUMN helper.)",
+              "tests/connectors/dialects/mysql.py (retype_column can only change a column to VARCHAR(20); adding and widening a decimal column needs MySQL's own MODIFY helper.)",
+              "docs/adr/0024-community-sources-run-as-separate-connector-programs.md (Says a SQL or MongoDB table's retyped primary key keeps the Variant Column path, which is no longer true for SQL.)",
+              "src/adops/infrastructure/warehouse_measurement.py",
+              "src/adops/infrastructure/sql_table_load.py",
+              "src/adops/infrastructure/document_load.py",
+              "src/adops/infrastructure/mongo_feed.py",
+              "src/adops/infrastructure/staging_load.py",
+              "src/adops/infrastructure/dlt_sync.py",
+              "src/adops/application/ports.py",
+              "src/adops/application/run_pipeline.py",
+              "tests/connectors/dialects/sql.py",
+              "docs/adr/0017-mongodb-verified-source-flattened-through-dlt.md",
+              "unit tests of these files"
+            ],
+            "changes": [
+              "Add connector cases on each real SQL Source: load the test table with all its column types twice, directly and staged, and assert that no __v_ column appears. Then accept a number-to-text change and assert that '10 EUR' lands in the extra column on both paths, and widen a decimal column and assert that the full value lands in <column>__v_decimal.",
+              "Add a connector case on each SQL Source and on MongoDB: load a table only through the Swap, hash a number column, run again, and assert that no plain value is left. For MongoDB also change a list to empty and assert that its Child table is empty.",
+              "Update GLOSSARY.md. Variant Column: SQL too, on direct and staged loads, decimal growth included; the old column is empty for new rows; a retyped SQL key keeps its own column, while a retyped MongoDB key gets an extra column and then fails primary_key_not_null. Staging Copy: the new schema name, one per Step. Swap: a missing copy empties the table only when the read had no rows.",
+              "Correct ADR-0024 and GLOSSARY.md's Primary-Key Retype entry: a retyped SQL key keeps its own column; a MongoDB key keeps the Variant Column path.",
+              "Update ADR-0018: schema name and why it is per Step, the single DROP SCHEMA, how an old heavy_<source> is cleaned, best-effort clean-up after a committed Swap, leftovers of staged tables being discarded, and the table lookup that reads the Warehouse. Correct the schema name in ADR-0004 and in README.md's Heavy Read section.",
+              "Update both copies of the adops-breaking-change Skill with the same text: the old column gets no new values, so dbt models that read it, and declared Checks on it (not_null, accepted_values), must move to the new column when the change is accepted; a retyped SQL key stays in its own column.",
+              "Describe the upgrade effects in ADR-0018 and the pull request. Accepted type changes whose values used to fit the old column now go to the extra column, except primary keys. An empty old heavy_<source> schema may remain and can be dropped by hand. In dev, a Swap-only table whose hashing was accepted under an older version, and which still fails, must be dropped by hand once, because that setting is already saved.",
+              "Run the unit suite with coverage, ruff, scripts/identifier_guard.py and scripts/build_site.py. Then open one pull request from a branch and wait for all 8 CI jobs to pass.",
+              "Ask the user before merging. Do not bump the version, tag or release.",
+              "Measure a retyped Incremental cursor in the column its new values load into, for SQL and MongoDB, so a healthy run does not fail cursor_not_backwards.",
+              "Sync.swap returns notes: a clean-up that fails after a committed Swap is shown in the Step report with the schema name."
+            ]
+          },
+          "after": {
+            "filesAffected": [
+              "tests/connectors/test_staged_loads.py",
+              "tests/connectors/test_checks_and_breaking_changes.py",
+              "tests/connectors/test_pii.py",
+              "GLOSSARY.md",
+              "docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md",
+              "docs/adr/0004-duckdb-local-postgres-warehouse.md",
+              "README.md",
+              "src/adops/templates/demo/.claude/skills/adops-breaking-change/SKILL.md",
+              "src/adops/templates/plain/.claude/skills/adops-breaking-change/SKILL.md",
+              "tests/connectors/dialects/mssql.py (retype_column can only change a column to VARCHAR(20); adding and widening a decimal column needs SQL Server's own ALTER COLUMN helper.)",
+              "tests/connectors/dialects/mysql.py (retype_column can only change a column to VARCHAR(20); adding and widening a decimal column needs MySQL's own MODIFY helper.)",
+              "docs/adr/0024-community-sources-run-as-separate-connector-programs.md (Says a SQL or MongoDB table's retyped primary key keeps the Variant Column path, which is no longer true for SQL.)",
+              "src/adops/infrastructure/warehouse_measurement.py",
+              "src/adops/infrastructure/sql_table_load.py",
+              "src/adops/infrastructure/document_load.py",
+              "src/adops/infrastructure/mongo_feed.py",
+              "src/adops/infrastructure/staging_load.py",
+              "src/adops/infrastructure/dlt_sync.py",
+              "src/adops/application/ports.py",
+              "src/adops/application/run_pipeline.py",
+              "tests/connectors/dialects/sql.py",
+              "docs/adr/0017-mongodb-verified-source-flattened-through-dlt.md",
+              "unit tests of these files",
+              "src/adops/infrastructure/community_feed.py",
+              "tests/unit/infrastructure/test_dlt_sync_community.py"
+            ],
+            "changes": [
+              "Add connector cases on each real SQL Source: load the test table with all its column types twice, directly and staged, and assert that no __v_ column appears. Then accept a number-to-text change and assert that '10 EUR' lands in the extra column on both paths, and widen a decimal column and assert that the full value lands in <column>__v_decimal.",
+              "Add a connector case on each SQL Source and on MongoDB: load a table only through the Swap, hash a number column, run again, and assert that no plain value is left. For MongoDB also change a list to empty and assert that its Child table is empty.",
+              "Update GLOSSARY.md. Variant Column: SQL too, on direct and staged loads, decimal growth included; the old column is empty for new rows; a retyped SQL key keeps its own column, while a retyped MongoDB key gets an extra column and then fails primary_key_not_null. Staging Copy: the new schema name, one per Step. Swap: a missing copy empties the table only when the read had no rows.",
+              "Correct ADR-0024 and GLOSSARY.md's Primary-Key Retype entry: a retyped SQL key keeps its own column; a MongoDB key keeps the Variant Column path.",
+              "Update ADR-0018: schema name and why it is per Step, the single DROP SCHEMA, how an old heavy_<source> is cleaned, best-effort clean-up after a committed Swap, leftovers of staged tables being discarded, and the table lookup that reads the Warehouse. Correct the schema name in ADR-0004 and in README.md's Heavy Read section.",
+              "Update both copies of the adops-breaking-change Skill with the same text: the old column gets no new values, so dbt models that read it, and declared Checks on it (not_null, accepted_values), must move to the new column when the change is accepted; a retyped SQL key stays in its own column.",
+              "Describe the upgrade effects in ADR-0018 and the pull request. Accepted type changes whose values used to fit the old column now go to the extra column, except primary keys. An empty old heavy_<source> schema may remain and can be dropped by hand. In dev, a Swap-only table whose hashing was accepted under an older version, and which still fails, must be dropped by hand once, because that setting is already saved.",
+              "Run the unit suite with coverage, ruff, scripts/identifier_guard.py and scripts/build_site.py. Then open one pull request from a branch and wait for all 8 CI jobs to pass.",
+              "Ask the user before merging. Do not bump the version, tag or release.",
+              "Measure a retyped Incremental cursor in the column its new values load into, for SQL and MongoDB, so a healthy run does not fail cursor_not_backwards.",
+              "Sync.swap returns notes: a clean-up that fails after a committed Swap is shown in the Step report with the schema name.",
+              "Measure a key, cursor or Check by the column name the table really has, so Community names with a double underscore work again.",
+              "Measure a retyped Community cursor in the column its new values load into."
+            ]
+          }
+        }
+      ],
+      "gateRun": [
+        {
+          "name": "unit + coverage",
+          "command": "pytest tests/unit --cov",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier guard",
+          "command": "scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "site build",
+          "command": "scripts/build_site.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "connectors mysql, mariadb, mssql, mongodb, community",
+          "command": "pytest tests/connectors",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "CI PR #18, 8/8 jobs on 586b440",
+          "command": "gh pr checks 18",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "prove-and-document-staging-fixes",
+        "dimensionScores": [
+          {
+            "dimensionId": "no-extra-column-on-real-sources",
+            "score": 9,
+            "pass": true,
+            "evidence": "22-23 types per SQL Source, loaded direct and staged, exact column set asserted; only id and price values are read back."
+          },
+          {
+            "dimensionId": "faults-fixed-on-real-sources",
+            "score": 9,
+            "pass": true,
+            "evidence": "Exact values on all SQL Sources, digests also on MongoDB, emptied list leaves 0 Child rows; widened decimal accepts a pass or a halt."
+          },
+          {
+            "dimensionId": "docs-match-the-behaviour",
+            "score": 8,
+            "pass": true,
+            "evidence": "Names, upgrade effects and key rules agree; ADR-0018 does not say a retyped Community cursor is still compared across columns."
+          },
+          {
+            "dimensionId": "one-green-pull-request",
+            "score": 8,
+            "pass": true,
+            "evidence": "8/8 jobs green on the PR head, draft, no version or workflow change; the Community name change is missing from the description."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "rethink",
+        "biggestWorry": "Regression: _column uses normalize_path for every Source, but Community names load via normalize_identifier. A Community key order__id or a Check on Region__c passed before and now fails.",
+        "answers": {
+          "rightProblem": "Yes, but the shared name change reaches Community tables, which the phase did not mean to touch.",
+          "simplest": "Yes.",
+          "reliable": "No, for Community names with a double underscore: the Step fails after the new rows are visible.",
+          "fitsRepo": "Mostly; community_feed.py names columns with normalize_identifier and warehouse_measurement.py now disagrees."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "Use the normalize_path name when the table has that column, else the normalize_identifier name; add Community tests and one Check on amount__v_text.",
+        "evidence": [
+          "src/adops/infrastructure/warehouse_measurement.py:119",
+          "src/adops/infrastructure/community_feed.py:86,96,130,225",
+          "Probe on b46d7d5 and 586b440 with the fake connector on DuckDB"
+        ]
+      },
+      "failures": [
+        {
+          "at": "2026-12-26T08:28:36Z",
+          "kind": "rethink",
+          "detail": "Community columns with a double underscore (key order__id, Check on Region__c) are measured under a name that does not exist, so the Step fails after loading.",
+          "by": "execute",
+          "attempt": 1
         }
       ]
     }

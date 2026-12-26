@@ -530,3 +530,22 @@ def test_a_retyped_column_that_is_not_the_cursor_leaves_the_cursor_measured_as_b
     facts = shop.run(table=INCREMENTAL).load_facts["orders"]
 
     assert (facts.cursor_max_before, facts.cursor_max_after) == (1, 2)
+
+
+def test_a_check_moved_to_the_extra_column_is_measured_there(shop, path):
+    shop.replace_source("id bigint PRIMARY KEY, amount bigint", "1, 10")
+    shop.run(path)
+    shop.replace_source("id bigint PRIMARY KEY, amount text", "1, '10 EUR'", "2, NULL")
+    checks = [{"type": "not_null", "column": "amount__v_text"}]
+
+    facts = shop.run(path, {**FULL_REFRESH, "checks": checks}).load_facts["orders"]
+
+    assert facts.null_counts == {"amount__v_text": 1}
+
+
+def test_a_key_with_a_double_underscore_is_not_confused_with_its_single_underscore_twin(shop):
+    shop.replace_source("order__id bigint PRIMARY KEY, order_id bigint", "1, NULL", "2, NULL")
+
+    facts = shop.run(table={**FULL_REFRESH, "primary_key": "order__id"}).load_facts["orders"]
+
+    assert (facts.null_keys, facts.duplicate_keys) == (0, 0)
