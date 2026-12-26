@@ -381,3 +381,4 @@
 - 2026-12-26 | horizon 58 | Reproduced: a staged MongoDB run replayed a killed run's rows over yesterday's visible table before any Check; mixed SQL Steps did too [src/adops/infrastructure/pending_load.py] → such leftovers are dropped and read again
 - 2026-12-26 | horizon 58 | Reproduced: after an Incremental cursor changed type, a healthy run failed cursor_not_backwards (3 to 2), SQL and MongoDB [src/adops/infrastructure/warehouse_measurement.py] → fixed in phase 5
 - 2026-12-26 | horizon 58 | A MongoDB cursor retyped by a columns: pin keeps its old saved cursor, so each run rereads everything since the change [src/adops/infrastructure/mongo_feed.py] → rows are right; own fix later
+- 2026-12-26 | horizon 58 | A MongoDB field with a double underscore (Region__c) gets an empty region_c column beside region__c; a Check on region_c fails [src/adops/infrastructure/mongo_feed.py] → old gap; own fix later

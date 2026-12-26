@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.json",
   "roadmapTask": "Fix the Staging Copy faults that already affect heavy tables — a pii reload that leaves old values readable, accepted SQL column type changes that fail, copies that parallel runs can delete, and leftover rows that skip the Checks — before light tables use the Staging Copy (MAP #56, next horizon).",
   "createdAt": "2026-12-25T17:10:39Z",
-  "updatedAt": "2026-12-26T14:49:10Z",
+  "updatedAt": "2026-12-26T14:58:39Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -283,13 +283,13 @@
     },
     {
       "phaseId": "prove-and-document-staging-fixes",
-      "status": "in-progress",
+      "status": "awaiting-verification",
       "attempts": 2,
       "compensationInvoked": false,
       "startedAt": "2026-12-26T07:45:38Z",
       "baseRef": "b46d7d590e6f34a055ee013e509a36b91d030f1c",
       "baseDirty": true,
-      "notes": "Connector cases on MySQL 8.4, MariaDB 11.4, SQL Server, MongoDB 8; retyped cursor measured in its extra column; clean-up note; docs and Skills. Local: unit 6172 passed, 100% coverage; connectors mysql 49, mariadb 49, mssql 47, mongodb 46, community 19; ruff, guard, site build pass. Docker e2e left to CI. .DS_Store files are not ours.",
+      "notes": "Redo after a Rethink: measured columns use the name the table really has; retyped Community cursor measured in its extra column. Connector cases on MySQL 8.4, MariaDB 11.4, SQL Server, MongoDB 8; clean-up note; docs and Skills. Local: unit 6186 passed, 100% coverage; connectors mysql 49, mariadb 49, mssql 47, mongodb 46, community 19; ruff, guard, site build pass. Docker e2e left to CI. .DS_Store files are not ours.",
       "amendments": [
         {
           "at": "2026-12-26T07:56:17Z",

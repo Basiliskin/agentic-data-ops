@@ -123,3 +123,4 @@
 - 2026-12-25 | horizon 57 | planned | 5 phases | full path, gate passed (0 blockers, 1 major healed, 9 minor accepted, 4 fixed) | split dlt_sync.py into 6 modules, PR only, no release
 - 2026-12-25 | horizon 57 | completed | 5 phases | dlt_sync.py split 1,202 -> 486 lines into 6 modules; PR #17 merged to main cf0f3d2, CI green, no release
 - 2026-12-25 | horizon 58 | planned | 5 phases | full path, gate passed (0 blockers, 1 major fixed) | fix Staging Copy faults (pii reload, SQL Variant Columns, private schemas, leftovers), PR only, no release
+- 2026-12-26 | horizon 58 | completed | 5 phases | 2 amendments, 1 Rethink redone | Staging Copy faults fixed and proved on real Sources; PR #18 merged to main 2c72fc9, CI green, no release
