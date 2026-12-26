@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.json",
   "roadmapTask": "Fix the Staging Copy faults that already affect heavy tables — a pii reload that leaves old values readable, accepted SQL column type changes that fail, copies that parallel runs can delete, and leftover rows that skip the Checks — before light tables use the Staging Copy (MAP #56, next horizon).",
   "createdAt": "2026-12-25T17:10:39Z",
-  "updatedAt": "2026-12-26T07:13:52Z",
+  "updatedAt": "2026-12-26T07:34:40Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -155,15 +155,7 @@
       "unplannedFiles": [
         "docs/roadmaps/agentic-dataops/discoveries.md"
       ],
-      "gateRun": [
-        "unit+coverage: gate.sh: tests/unit with Postgres, 6131 passed, 100% line and branch",
-        "ruff: uv run ruff check",
-        "identifier-guard: uv run python scripts/identifier_guard.py",
-        "connector-mysql: pytest tests/connectors -k mysql (41 passed, MySQL 8.4)",
-        "connector-mssql: pytest tests/connectors -k mssql (39 passed)",
-        "connector-mongodb: pytest tests/connectors -k mongodb (43 passed)",
-        "connector-community: pytest tests/connectors -k community (19 passed)"
-      ],
+      "gateRun": "unit+coverage: gate.sh: tests/unit with Postgres, 6131 passed, 100% line and branch; ruff: uv run ruff check; identifier-guard: uv run python scripts/identifier_guard.py; connector-mysql: pytest tests/connectors -k mysql (41 passed, MySQL 8.4); connector-mssql: pytest tests/connectors -k mssql (39 passed); connector-mongodb: pytest tests/connectors -k mongodb (43 passed); connector-community: pytest tests/connectors -k community (19 passed)",
       "gradeResult": {
         "phaseId": "own-staging-schema-per-step",
         "dimensionScores": [
@@ -227,9 +219,67 @@
     },
     {
       "phaseId": "settle-leftover-loads-before-staging",
-      "status": "not-started",
-      "attempts": 0,
-      "compensationInvoked": false
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-26T07:16:40Z",
+      "baseRef": "c959b58247d054c50c13017d502f777597fb4808",
+      "baseDirty": true,
+      "notes": "Dirty at start (not this phase): tests/.DS_Store, .DS_Store, docs/.DS_Store. A staged Step settles its unfinished load once, before the Staging Copy is opened, and drops it when it holds a staged table or its Child tables; MongoDB preflight does this before reading an Incremental cursor. Files: src pending_load.py, dlt_sync.py, document_load.py; tests test_staging_load.py, test_mongo_batches.py; docs discoveries.md. Deviations: staged tables go in a separate staged= argument of _finish_pending_load, not in never_replay, so the note gives the right reason (a type change wins when both apply); mixed MongoDB tests are in test_mongo_batches.py, so test_dlt_sync_mongo_incremental.py is unchanged. On the pre-phase src, 25 of the new cases failed: the MongoDB visible table held only the leftover row, and a mixed SQL Step showed the leftover row. After grading, only the Child-only test was strengthened (distinct sku). Compensation (not needed): revert the change. Not run: Docker e2e, MariaDB 11.4, site build.",
+      "unplannedFiles": [
+        "docs/roadmaps/agentic-dataops/discoveries.md"
+      ],
+      "gateRun": "unit+coverage 6165 passed, 100% line and branch; ruff; identifier guard; connectors mysql 41, mssql 39, mongodb 43, community 19 passed",
+      "gradeResult": {
+        "phaseId": "settle-leftover-loads-before-staging",
+        "dimensionScores": [
+          {
+            "dimensionId": "leftovers-never-reach-visible",
+            "score": 9,
+            "pass": true,
+            "evidence": "Visible rows are read between load and Swap on both Warehouses for SQL, MongoDB and mixed Steps, extracted and normalized. On baseRef src 25 new cases failed. Not 10: the Child-only test's row count did not prove the drop (fixed after grading)."
+          },
+          {
+            "dimensionId": "mixed-steps-lose-no-rows",
+            "score": 9,
+            "pass": true,
+            "evidence": "SQL and MongoDB mixed Steps are tested with and without the staged table in the package; rows and cursor are checked. Not 10: no case with two Incremental collections or the Full Refresh one listed first."
+          },
+          {
+            "dimensionId": "settled-once-and-reported",
+            "score": 9,
+            "pass": true,
+            "evidence": "Exact notes prove one note, also after preflight; order settled then opened is asserted. Not 10: direct SQL tables still make a no-op settle call, and the pii: note is untested for a staged MongoDB Step."
+          },
+          {
+            "dimensionId": "other-steps-settle-as-before",
+            "score": 9,
+            "pass": true,
+            "evidence": "No existing assertion changed; new light Full Refresh leftover tests for SQL and MongoDB. Not 10: no new Community pin, and the light tests infer the replay from the absent note."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The Child-only leftover test checked a row count the leftover would also give; only the note proved the drop. Test gap, not a code fault.",
+        "answers": {
+          "rightProblem": "Yes. The old package is dropped before anything can replay it.",
+          "simplest": "Mostly. The unused _settle parameter of _load_staged_documents only matches the call shape of _load_documents.",
+          "reliable": "Yes. The cursor moves back, a second settle is a no-op, nothing accumulates.",
+          "fitsRepo": "Yes. Extends _finish_pending_load and reuses is_child_table, NAMING and _guarded."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "src/adops/infrastructure/pending_load.py",
+          "src/adops/infrastructure/dlt_sync.py",
+          "src/adops/infrastructure/document_load.py",
+          "new tests on baseRef src: 25 failed"
+        ]
+      },
+      "completedAt": "2026-12-26T07:34:40Z"
     },
     {
       "phaseId": "prove-and-document-staging-fixes",

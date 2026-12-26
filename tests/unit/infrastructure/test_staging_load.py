@@ -15,15 +15,20 @@ from adops.application.run_pipeline import SyncFailedError
 from adops.domain.branch_environment import SchemaLayout, branch_environment_name
 from adops.domain.pii import PiiTreatment
 from adops.domain.pipeline import SyncStep
-from adops.infrastructure import staging_load
+from adops.infrastructure import dlt_sync, staging_load
 from adops.infrastructure.dlt_sync import DltSync
+from adops.infrastructure.sql_table_load import _resource
 from adops.infrastructure.staging_load import (
     REPLACE_STRATEGY,
     open_staging,
     staging_pipeline_name,
     staging_schema,
 )
-from adops.infrastructure.warehouse_connections import local_state_dir, warehouse_destination
+from adops.infrastructure.warehouse_connections import (
+    local_state_dir,
+    source_engine,
+    warehouse_destination,
+)
 
 CUSTOMERS = {"name": "customers", "mode": "full_refresh", "primary_key": "id"}
 ORDERS = {"name": "orders", "mode": "full_refresh", "primary_key": "id"}
@@ -604,3 +609,151 @@ def test_an_unreachable_warehouse_at_step_start_is_reported_as_such(tmp_path):
 
     with pytest.raises(WarehouseUnreachable):
         adapter.sync(CUSTOMERS_STEP, shop.source, unreachable, STAGED)
+
+
+# An unfinished direct load left by a killed run
+
+PAID_ORDERS = {**ORDERS, "mode": "incremental", "cursor": "amount"}
+MIXED_STEP = step(CUSTOMERS, PAID_ORDERS)
+
+
+def dropped_for_staging(tables: str) -> tuple[str, ...]:
+    return (
+        f"Dropped an unfinished load for {tables}: heavy tables load through a Staging Copy; "
+        "the rows will be read again",
+    )
+
+
+def own_pipeline(shop: Shop, sync_step: SyncStep) -> dlt.Pipeline:
+    return shop.adapter()._warehouse_pipeline(sync_step, shop.warehouse.connection)
+
+
+def leave_an_unfinished_direct_load(
+    shop: Shop, sync_step: SyncStep, *tables: str, normalized: bool = True
+) -> None:
+    pipeline = own_pipeline(shop, sync_step)
+    engine = source_engine("sqlite", shop.source)
+    try:
+        pipeline.extract([_resource(engine, t) for t in sync_step.tables if t.name in tables])
+        if normalized:
+            pipeline.normalize()
+    finally:
+        engine.dispose()
+    assert pipeline.has_pending_data
+
+
+@pytest.mark.parametrize("normalized", [False, True], ids=["extracted", "normalized"])
+@pytest.mark.parametrize("name", ["customers", "CustomerList"])
+def test_a_leftover_of_a_staged_table_is_dropped_before_the_load_and_never_comes_back(
+    shop, name, normalized
+):
+    shop.source_execute("CREATE TABLE CustomerList AS SELECT * FROM customers")
+    sync_step, staged = step({**CUSTOMERS, "name": name}), frozenset({name})
+    loaded = "customers" if name == "customers" else "customer_list"
+    shop.light(sync_step)
+    shop.source_execute(f"INSERT INTO {name} VALUES (99, 'ghost')")
+    leave_an_unfinished_direct_load(shop, sync_step, name, normalized=normalized)
+    shop.source_execute(f"DELETE FROM {name} WHERE id = 99")
+    adapter = shop.adapter()
+
+    result = adapter.sync(sync_step, shop.source, shop.warehouse.connection, staged)
+
+    ids = f"SELECT id FROM raw_shop.{loaded} ORDER BY id"
+    assert shop.rows(ids) == [(1,), (2,), (3,)]
+    assert not own_pipeline(shop, sync_step).has_pending_data
+    assert result.notes == dropped_for_staging(loaded)
+    adapter.discard(sync_step, shop.warehouse.connection, staged)
+
+    assert shop.light(sync_step).notes == ()
+    assert shop.rows(ids) == [(1,), (2,), (3,)]
+
+
+def paid_orders_after_a_killed_mixed_run(shop: Shop, *left: str):
+    shop.light(MIXED_STEP)
+    shop.source_execute(
+        "INSERT INTO customers VALUES (99, 'ghost')", "INSERT INTO orders VALUES (3, 30)"
+    )
+    leave_an_unfinished_direct_load(shop, MIXED_STEP, *left)
+    shop.source_execute("DELETE FROM customers WHERE id = 99", "INSERT INTO orders VALUES (4, 40)")
+    adapter = shop.adapter()
+    result = adapter.sync(MIXED_STEP, shop.source, shop.warehouse.connection, STAGED)
+    assert shop.customers() == [(1, "a@x"), (2, "b@x"), (3, "c@x")]
+    adapter.swap(MIXED_STEP, shop.warehouse.connection, STAGED)
+    assert shop.rows("SELECT id FROM raw_shop.orders ORDER BY id") == [(1,), (2,), (3,), (4,)]
+    return result
+
+
+def test_dropping_a_mixed_leftover_reads_its_incremental_rows_again(shop):
+    result = paid_orders_after_a_killed_mixed_run(shop, "customers", "orders")
+
+    assert result.notes == dropped_for_staging("customers")
+    assert result.rows_loaded["orders"] == 2
+    assert result.load_facts["orders"].cursor_max_before == 20
+    assert result.load_facts["orders"].cursor_max_after == 40
+
+
+def test_a_leftover_without_a_staged_table_is_finished_as_before(shop):
+    result = paid_orders_after_a_killed_mixed_run(shop, "orders")
+
+    assert result.notes == ()
+    assert result.rows_loaded["orders"] == 1
+    assert result.load_facts["orders"].cursor_max_before == 30
+
+
+def test_a_leftover_read_under_other_pii_settings_keeps_its_own_note(shop):
+    shop.light()
+    leave_an_unfinished_direct_load(shop, CUSTOMERS_STEP, "customers")
+    pii = PiiPlan({("customers", "customers"): {"email": PiiTreatment("hash")}}, SALT)
+
+    result = shop.adapter(pii=pii).sync(
+        CUSTOMERS_STEP, shop.source, shop.warehouse.connection, STAGED
+    )
+
+    (note,) = result.notes
+    assert "it was read under different pii: settings" in note
+
+
+def test_a_light_full_refresh_still_finishes_a_leftover(shop):
+    shop.light()
+    leave_an_unfinished_direct_load(shop, CUSTOMERS_STEP, "customers")
+
+    assert shop.light().notes == ()
+    assert shop.customers() == [(1, "a@x"), (2, "b@x"), (3, "c@x")]
+
+
+def test_the_leftover_is_settled_before_the_staging_copy_is_opened(shop, monkeypatch):
+    shop.light()
+    leave_an_unfinished_direct_load(shop, CUSTOMERS_STEP, "customers")
+    order = record_settling(monkeypatch)
+
+    shop.heavy()
+
+    assert order == ["settled", "opened"]
+
+
+def record_settling(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    order: list[str] = []
+    for owner, name, event in (
+        (dlt_sync, "_finish_pending_load", "settled"),
+        (staging_load, "open_staging", "opened"),
+    ):
+        original = getattr(owner, name)
+
+        def recorded(*args, original=original, event=event, **kwargs):
+            order.append(event)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, recorded)
+    return order
+
+
+def test_a_failure_while_settling_is_reported_without_driver_text(shop, monkeypatch):
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError(SECRET)
+
+    monkeypatch.setattr(dlt_sync, "_finish_pending_load", refuse)
+
+    with pytest.raises(SyncFailedError) as caught:
+        shop.adapter().sync(CUSTOMERS_STEP, shop.source, shop.warehouse.connection, STAGED)
+
+    assert str(caught.value) == "Pipeline shop, Step customers, table customers: load failed"

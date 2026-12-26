@@ -378,3 +378,4 @@
 - 2026-12-26 | horizon 58 | Reproduced: before phase 3 a clean-up dropped another Pipeline's staged rows and both runs still passed [tests/unit/infrastructure/test_parallel_runs_postgres.py] → each Step has its own schema now
 - 2026-12-26 | horizon 58 | A private staging schema left by a killed run or failed clean-up goes only on that Step's next staged load; a renamed or now light Step leaves it behind → document, or clean up in the last phase
 - 2026-12-26 | horizon 58 | Docs still name the shared heavy_<source> schema (ADR-0018, GLOSSARY, README) → update in prove-and-document-staging-fixes
+- 2026-12-26 | horizon 58 | Reproduced: a staged MongoDB run replayed a killed run's rows over yesterday's visible table before any Check; mixed SQL Steps did too [src/adops/infrastructure/pending_load.py] → such leftovers are dropped and read again

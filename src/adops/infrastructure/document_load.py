@@ -52,10 +52,6 @@ def _types_held(
     }
 
 
-def _settle(pipeline: dlt.Pipeline, marker: str) -> tuple[str, ...]:
-    return _finish_pending_load(pipeline, marker, never_replay=retyped_tables(pipeline))
-
-
 def _load_documents(
     pipeline: dlt.Pipeline,
     table: SyncTable,
@@ -64,7 +60,9 @@ def _load_documents(
     settle: bool,
     samples: Mapping[str, PiiSampleCounter],
 ) -> tuple[int, LoadFacts, Mapping[str, ChildLoadFacts], tuple[str, ...]]:
-    aborted = _settle(pipeline, pii.marker) if settle else ()
+    aborted: tuple[str, ...] = ()
+    if settle:
+        aborted = _finish_pending_load(pipeline, pii.marker, never_replay=retyped_tables(pipeline))
     if fed.rewind_start is not None:
         _save_cursor(pipeline, table, fed.rewind_start)
     before = _measure_warehouse(pipeline, table)
@@ -91,7 +89,7 @@ def _load_staged_documents(
     table: SyncTable,
     fed: FedTable,
     pii: _TablePii,
-    settle: bool,
+    _settle: bool,
     samples: Mapping[str, PiiSampleCounter],
 ) -> tuple[int, LoadFacts, Mapping[str, ChildLoadFacts], tuple[str, ...]]:
     """Loads a collection and its Child tables into the Staging Copy and measures them there.
@@ -99,7 +97,6 @@ def _load_staged_documents(
     `child_rows` receives the rows loaded per Child table. Yesterday's Child tables are in it
     too, so the Swap empties one the new read has no rows for.
     """
-    aborted = _settle(pipeline, pii.marker) if settle else ()
     before = _measure_warehouse(pipeline, table)
     with warehouse_client(pipeline) as client:
         child_rows.update(dict.fromkeys(child_tables(client, table.name), 0))
@@ -115,5 +112,5 @@ def _load_staged_documents(
         row_counts.get(NAMING.normalize_table_identifier(table.name), 0),
         facts,
         children,
-        aborted,
+        (),
     )

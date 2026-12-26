@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import dlt
 import duckdb
 import pytest
 from bson import ObjectId
@@ -16,7 +17,7 @@ from adops.domain.checks import CheckName, CheckStatus
 from adops.domain.document_shape import ChildLoadFacts, CollectionKind, DocumentTally
 from adops.domain.pii import PiiTreatment, SampledPiiCount
 from adops.domain.pipeline import SyncStep
-from adops.infrastructure import pii_sample
+from adops.infrastructure import dlt_sync, pii_sample, staging_load
 from adops.infrastructure.adops_store import WarehouseSnapshotStore
 from adops.infrastructure.dlt_sync import DltSync
 from adops.infrastructure.mongo_batches import (
@@ -541,3 +542,140 @@ def test_an_incremental_first_run_reads_in_batches_and_its_next_run_reads_from_t
 
     assert finds[-1] == {"updated_at": {"$gte": UPDATED + timedelta(days=5)}}
     assert duckdb_shop.rows("SELECT max(n), count(*) FROM raw_shop.orders") == [(9, 6)]
+
+
+# An unfinished direct load left by a killed run
+
+EVENTS = {**INCREMENTAL, "name": "events"}
+MIXED = SyncStep.model_validate({"name": "orders", "source": "shop", "tables": [EVENTS, ORDERS]})
+
+
+def dropped_for_staging(tables: str) -> tuple[str, ...]:
+    return (
+        f"Dropped an unfinished load for {tables}: heavy tables load through a Staging Copy; "
+        "the rows will be read again",
+    )
+
+
+def leave_an_unfinished_direct_load(
+    shop: Shop, sync_step: SyncStep, *tables: str, normalized: bool = True
+) -> dlt.Pipeline:
+    adapter = shop.adapter()
+    adapter.preflight(sync_step, SOURCE, shop.warehouse)
+    pipeline = adapter._warehouse_pipeline(sync_step, shop.warehouse)
+    left = [t for t in sync_step.tables if t.name in tables]
+    pipeline.extract([adapter._documents.take(sync_step, t).resource({}) for t in left])
+    if normalized:
+        pipeline.normalize()
+    assert pipeline.has_pending_data
+    return pipeline
+
+
+@pytest.mark.parametrize("normalized", [False, True], ids=["extracted", "normalized"])
+def test_a_leftover_of_a_staged_collection_never_reaches_the_visible_tables(shop, normalized):
+    shop.mongo.add("orders", orders(2))
+    shop.light()
+    shop.mongo.add("orders", [order(99)])
+    leave_an_unfinished_direct_load(shop, ORDERS_STEP, "orders", normalized=normalized)
+    shop.mongo.add("orders", orders(3))
+
+    adapter, result = shop.staged()
+
+    assert shop.rows("SELECT n FROM raw_shop.orders ORDER BY n") == [(1,), (2,)]
+    assert shop.rows("SELECT min(sku), max(sku), count(*) FROM raw_shop.orders__items") == [
+        ("s1", "t2", 4)
+    ]
+    assert not adapter._warehouse_pipeline(ORDERS_STEP, shop.warehouse).has_pending_data
+    named = "orders, orders__items" if normalized else "orders"
+    assert result.notes == dropped_for_staging(named)
+    adapter.swap(ORDERS_STEP, shop.warehouse, STAGED)
+    assert shop.rows("SELECT n FROM raw_shop.orders ORDER BY n") == [(1,), (2,), (3,)]
+
+
+def test_a_leftover_holding_only_a_child_table_is_dropped_too(shop):
+    shop.mongo.add("orders", orders(2))
+    shop.light()
+    shop.mongo.add("orders", [order(99)])
+    pipeline = leave_an_unfinished_direct_load(shop, ORDERS_STEP, "orders")
+    for job in Path(pipeline.working_dir).glob("load/normalized/*/new_jobs/*"):
+        if not job.name.startswith("orders__items"):
+            job.unlink()
+    shop.mongo.add("orders", orders(2))
+
+    _, result = shop.staged()
+
+    assert result.notes == dropped_for_staging("orders__items")
+    skus = shop.rows("SELECT sku FROM raw_shop.orders__items ORDER BY sku")
+    assert skus == [("s1",), ("s2",), ("t1",), ("t2",)]
+
+
+def events_after_a_killed_mixed_run(shop: Shop, *left: str):
+    shop.mongo.add("orders", orders(2))
+    shop.mongo.add("events", orders(2, items=[]))
+    shop.light(MIXED)
+    shop.mongo.add("orders", [order(99)])
+    shop.mongo.add("events", orders(3, items=[]))
+    leave_an_unfinished_direct_load(shop, MIXED, *left)
+    shop.mongo.add("orders", orders(3))
+    events = shop.mongo.add("events", orders(4, items=[]))
+
+    adapter, result = shop.staged(MIXED)
+
+    assert shop.rows("SELECT n FROM raw_shop.orders ORDER BY n") == [(1,), (2,)]
+    assert shop.rows("SELECT n FROM raw_shop.events ORDER BY n") == [(1,), (2,), (3,), (4,)]
+    adapter.swap(MIXED, shop.warehouse, STAGED)
+    assert shop.count("raw_shop.orders") == 3
+    return result, [query for call, query in events.filters if call == "find"]
+
+
+def from_day(day: int) -> dict[str, object]:
+    return {"updated_at": {"$gte": UPDATED + timedelta(days=day)}}
+
+
+def test_dropping_a_mixed_leftover_reads_its_incremental_documents_again(shop):
+    result, finds = events_after_a_killed_mixed_run(shop, "events", "orders")
+
+    assert result.notes == dropped_for_staging("orders, orders__items")
+    assert finds == [from_day(2)]
+    assert result.rows_loaded["events"] == 3
+
+
+def test_a_leftover_without_the_staged_collection_is_finished_as_before(shop):
+    result, finds = events_after_a_killed_mixed_run(shop, "events")
+
+    assert result.notes == ()
+    assert finds == [from_day(3)]
+
+
+@pytest.mark.parametrize("sync_step", [ORDERS_STEP, MIXED], ids=["full_refresh", "mixed"])
+def test_a_staged_step_settles_once_before_the_staging_copy_is_opened(
+    duckdb_shop, monkeypatch, sync_step
+):
+    duckdb_shop.mongo.add("orders", orders(2))
+    duckdb_shop.mongo.add("events", orders(2, items=[]))
+    order_of_calls: list[str] = []
+    settle, open_staging = dlt_sync._finish_pending_load, staging_load.open_staging
+
+    def settled(*args, **kwargs):
+        order_of_calls.append("settled")
+        return settle(*args, **kwargs)
+
+    def opened(*args):
+        order_of_calls.append("opened")
+        return open_staging(*args)
+
+    monkeypatch.setattr(dlt_sync, "_finish_pending_load", settled)
+    monkeypatch.setattr(staging_load, "open_staging", opened)
+
+    duckdb_shop.staged(sync_step)
+
+    assert order_of_calls == ["settled", "opened"]
+
+
+def test_a_light_full_refresh_collection_still_finishes_a_leftover(shop):
+    shop.mongo.add("orders", orders(2))
+    shop.light()
+    leave_an_unfinished_direct_load(shop, ORDERS_STEP, "orders")
+
+    assert shop.light().notes == ()
+    assert shop.count("raw_shop.orders") == 2

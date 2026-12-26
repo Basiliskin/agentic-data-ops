@@ -207,7 +207,10 @@ class DltSync:
         sampled: list[PiiSampleCounter] = []
         marker = self._marker(step)
         try:
-            staging = self._open_staging(step, warehouse) if staged else None
+            staging = None
+            if staged:
+                notes += self._settle_before_staging(step, warehouse, staged)
+                staging = self._open_staging(step, warehouse)
             for table in step.tables:
                 pii = _TablePii(self._pii.treatments(step.name, table.name), self._pii.salt, marker)
                 rewind = self._rewind_for(table)
@@ -249,6 +252,24 @@ class DltSync:
     def discard(self, step: SyncStep, warehouse: ResolvedWarehouse, staged: frozenset[str]) -> None:
         self._staged.pop(step.name, None)
         self._copy(step, warehouse).clear()
+
+    def _settle_before_staging(
+        self, step: SyncStep, warehouse: ResolvedWarehouse, staged: Collection[str]
+    ) -> tuple[str, ...]:
+        first = next(table for table in step.tables if table.name in staged)
+        return self._guarded(step, first, "load failed", self._settle, step, warehouse, staged)
+
+    def _settle(
+        self, step: SyncStep, warehouse: ResolvedWarehouse, staged: Collection[str]
+    ) -> tuple[str, ...]:
+        """Finishes an unfinished load, or drops it when it holds a retyped or staged table."""
+        pipeline = self._warehouse_pipeline(step, warehouse)
+        return _finish_pending_load(
+            pipeline,
+            self._marker(step),
+            never_replay=retyped_tables(pipeline),
+            staged=[NAMING.normalize_table_identifier(name) for name in staged],
+        )
 
     def _remember_staged(
         self, step: SyncStep, table: SyncTable, rows: int, child_rows: Mapping[str, int]
@@ -316,7 +337,7 @@ class DltSync:
                 table,
                 source,
                 warehouse,
-                table.name in batched,
+                batched,
             )
             for table in step.tables
         }
@@ -327,11 +348,11 @@ class DltSync:
         table: SyncTable,
         source: ResolvedMongo,
         warehouse: ResolvedWarehouse,
-        batched: bool,
+        batched: frozenset[str],
     ) -> SourceFacts:
         read = partial(
             self._documents.preflight,
-            batched=batched,
+            batched=table.name in batched,
             pii=self._pii.treatments(step.name, table.name),
         )
         if table.mode is SyncMode.FULL_REFRESH:
@@ -343,12 +364,12 @@ class DltSync:
             start = rewind_start(kind, rewind.start, self._where(step, table), table.cursor)
         # An unfinished load is settled before the cursor is read: an aborted one moves the
         # cursor back, and its rows are only read again if the read starts from there.
-        pipeline = self._warehouse_pipeline(step, warehouse)
-        settled = _finish_pending_load(
-            pipeline, self._marker(step), never_replay=retyped_tables(pipeline)
-        )
+        staged = [
+            t.name for t in step.tables if t.mode is SyncMode.FULL_REFRESH and t.name in batched
+        ]
+        settled = self._settle(step, warehouse, staged)
         self._settled[step.name] = self._settled.get(step.name, ()) + settled
-        after = cursor_bound(pipeline, table)
+        after = cursor_bound(self._warehouse_pipeline(step, warehouse), table)
         if rewind is not None and after is None:
             raise SyncFailedError(
                 f"{self._where(step, table)}: it has never been synced Incrementally, "
@@ -369,7 +390,12 @@ class DltSync:
         notes = list(settled or ())
         marker = self._marker(step)
         sampled: list[PiiSampleCounter] = []
-        staging = self._open_staging(step, warehouse) if staged else None
+        staging = None
+        if staged:
+            if settled is None:
+                settled = self._settle_before_staging(step, warehouse, staged)
+                notes += settled
+            staging = self._open_staging(step, warehouse)
         for table in step.tables:
             pii = _TablePii(self._pii.treatments(step.name, table.name), self._pii.salt, marker)
             fed = self._guarded(step, table, "load failed", self._documents.take, step, table)

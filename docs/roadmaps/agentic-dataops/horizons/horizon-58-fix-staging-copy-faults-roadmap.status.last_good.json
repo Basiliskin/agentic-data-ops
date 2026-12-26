@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-58-fix-staging-copy-faults-roadmap.json",
   "roadmapTask": "Fix the Staging Copy faults that already affect heavy tables — a pii reload that leaves old values readable, accepted SQL column type changes that fail, copies that parallel runs can delete, and leftover rows that skip the Checks — before light tables use the Staging Copy (MAP #56, next horizon).",
   "createdAt": "2026-12-25T17:10:39Z",
-  "updatedAt": "2026-12-26T07:04:28Z",
+  "updatedAt": "2026-12-26T07:24:42Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -145,22 +145,98 @@
     },
     {
       "phaseId": "own-staging-schema-per-step",
-      "status": "awaiting-verification",
+      "status": "done",
       "attempts": 1,
       "compensationInvoked": false,
       "startedAt": "2026-12-26T06:54:39Z",
       "baseRef": "816e760a9e056db0f48ecd90f3c94de1b3f7a126",
       "baseDirty": true,
-      "notes": "Dirty at start (not this phase): tests/.DS_Store, .DS_Store, docs/.DS_Store. Each Step gets heavy_<source>_<token>; clean-up is one DROP SCHEMA IF EXISTS; the Swap gets rows per table and fails when a copy with rows is gone; a clean-up error after the Swap is ignored; the Step drops only its own tables from the old shared schema. Files: src staging_load.py, dlt_sync.py, document_load.py; tests test_staging_load.py, test_mongo_batches.py, test_parallel_runs_postgres.py, test_warehouse_schemas.py, test_branch_environment.py; docs discoveries.md. Deviations: warehouse_connections.py unchanged, because dlt_sync.py passes enable_dataset_name_normalization=False as an option; a Source name over 51 characters is cut in the schema name (Postgres 63-byte limit). Run on the pre-phase src, the forced two-process test failed: both runs reported success and raw_shop.orders did not exist.",
+      "notes": "Dirty at start (not this phase): tests/.DS_Store, .DS_Store, docs/.DS_Store. Each Step gets heavy_<source>_<token>; clean-up is one DROP SCHEMA IF EXISTS; the Swap gets rows per table and fails when a copy with rows is gone; a clean-up error after the Swap is ignored; the Step drops only its own tables from the old shared schema. Files: src staging_load.py, dlt_sync.py, document_load.py; tests test_staging_load.py, test_mongo_batches.py, test_parallel_runs_postgres.py, test_warehouse_schemas.py, test_branch_environment.py; docs discoveries.md. Deviations: warehouse_connections.py unchanged, because dlt_sync.py passes enable_dataset_name_normalization=False as an option; a Source name over 51 characters is cut in the schema name (Postgres 63-byte limit). Run on the pre-phase src, the forced two-process test failed: both runs reported success and raw_shop.orders did not exist. Compensation (not needed): revert the change and drop leftover heavy_<source>_<token> schemas by hand. Not run: Docker e2e, MariaDB 11.4, site build.",
       "unplannedFiles": [
         "docs/roadmaps/agentic-dataops/discoveries.md"
-      ]
+      ],
+      "gateRun": [
+        "unit+coverage: gate.sh: tests/unit with Postgres, 6131 passed, 100% line and branch",
+        "ruff: uv run ruff check",
+        "identifier-guard: uv run python scripts/identifier_guard.py",
+        "connector-mysql: pytest tests/connectors -k mysql (41 passed, MySQL 8.4)",
+        "connector-mssql: pytest tests/connectors -k mssql (39 passed)",
+        "connector-mongodb: pytest tests/connectors -k mongodb (43 passed)",
+        "connector-community: pytest tests/connectors -k community (19 passed)"
+      ],
+      "gradeResult": {
+        "phaseId": "own-staging-schema-per-step",
+        "dimensionScores": [
+          {
+            "dimensionId": "parallel-runs-keep-their-rows",
+            "score": 10,
+            "minScore": 9,
+            "pass": true,
+            "evidence": "The two-process test holds one run on its DROP SCHEMA while the other loads, and asserts three meeting points per process. Run on the baseRef src it got past them and failed because raw_shop.orders did not exist, so it catches the exact data loss."
+          },
+          {
+            "dimensionId": "schema-name-is-the-real-one",
+            "score": 9,
+            "minScore": 9,
+            "pass": true,
+            "evidence": "The created schema is compared with staging_schema() on both Warehouses, in and out of a Branch; the 63-byte Branch name is created whole on Postgres. Not 10: a cut name of a Source over 51 characters is only checked as a string."
+          },
+          {
+            "dimensionId": "lost-copy-never-empties",
+            "score": 9,
+            "minScore": 9,
+            "pass": true,
+            "evidence": "Lost main, Child, second table and whole schema are tested on both Warehouses and keep yesterday's rows. Not 10: the honest empty read of a collection with a Child table runs on DuckDB only."
+          },
+          {
+            "dimensionId": "cleanup-failure-is-harmless",
+            "score": 9,
+            "minScore": 8,
+            "pass": true,
+            "evidence": "Clean-up failure, its removal by the next load, a real Swap error and the old shared schema are tested on both Warehouses. Not 10: the ignored failure leaves no note or log."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "A copy left by a killed run or failed clean-up goes only on that Step's next staged load. If the Step is renamed or its table turns light, a full hidden copy of a heavy table stays with no message.",
+        "answers": {
+          "rightProblem": "Yes. The forced test loses raw_shop.orders on the old src and passes now.",
+          "simplest": "Yes. One DROP SCHEMA IF EXISTS replaces list-then-drop. The old-shared-schema step is upgrade code with no removal date.",
+          "reliable": "One transaction, repeatable clean-up, Pipeline Lock against a second run. The clean-up error after the Swap is ignored silently.",
+          "fitsRepo": "Yes. Reuses drop_loaded_table, child_tables, NAMING and MAX_IDENTIFIER_BYTES."
+        },
+        "sizeChecks": [
+          {
+            "what": "Leftover private schemas after a killed run or failed clean-up",
+            "math": "about 10 GB (test fixture, an estimate) x 1 leftover per Step name",
+            "limit": "Warehouse disk; at most one leftover per Pipeline, Step and Source",
+            "ok": true
+          }
+        ],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "src/adops/infrastructure/staging_load.py",
+          "src/adops/infrastructure/dlt_sync.py",
+          "src/adops/infrastructure/document_load.py"
+        ]
+      },
+      "completedAt": "2026-12-26T07:13:52Z"
     },
     {
       "phaseId": "settle-leftover-loads-before-staging",
-      "status": "not-started",
-      "attempts": 0,
-      "compensationInvoked": false
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-26T07:16:40Z",
+      "baseRef": "c959b58247d054c50c13017d502f777597fb4808",
+      "baseDirty": true,
+      "notes": "Dirty at start (not this phase): tests/.DS_Store, .DS_Store, docs/.DS_Store. A staged Step settles its unfinished load once, before the Staging Copy is opened, and drops it when it holds a staged table or its Child tables; MongoDB preflight does this before reading an Incremental cursor. Files: src pending_load.py, dlt_sync.py, document_load.py; tests test_staging_load.py, test_mongo_batches.py; docs discoveries.md. Deviations: staged tables go in a separate staged= argument of _finish_pending_load, not in never_replay, so the note gives the right reason (a type change wins when both apply); mixed MongoDB tests are in test_mongo_batches.py, so test_dlt_sync_mongo_incremental.py is unchanged. On the pre-phase src, 25 of the new cases failed: the MongoDB visible table held only the leftover row, and a mixed SQL Step showed the leftover row.",
+      "unplannedFiles": [
+        "docs/roadmaps/agentic-dataops/discoveries.md"
+      ]
     },
     {
       "phaseId": "prove-and-document-staging-fixes",

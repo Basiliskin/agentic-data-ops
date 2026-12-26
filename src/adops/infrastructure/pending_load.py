@@ -98,7 +98,11 @@ def retyped_tables(pipeline: dlt.Pipeline) -> frozenset[str]:
 
 
 def _finish_pending_load(
-    pipeline: dlt.Pipeline, marker: str, *, never_replay: Collection[str] = ()
+    pipeline: dlt.Pipeline,
+    marker: str,
+    *,
+    never_replay: Collection[str] = (),
+    staged: Collection[str] = (),
 ) -> tuple[str, ...]:
     # A run killed mid-load leaves its package behind, and pipeline.run would then load only that
     # package and skip this run's data. Into a Warehouse that has its tables it is finished: the
@@ -114,17 +118,19 @@ def _finish_pending_load(
             "the rows will be read again",
         )
     tables = _pending_tables(pipeline)
-    retyped = sorted(
-        name
-        for name in tables
-        if name in never_replay or any(is_child_table(name, table) for table in never_replay)
-    )
-    if retyped:
+    if retyped := _of_tables(tables, never_replay):
         # Replayed, it would fail on every run: its values do not fit the visible column.
         pipeline.abort_packages()
         return (
             f"Dropped an unfinished load for {', '.join(retyped)}: a column type changed since "
             "the table was loaded; the rows will be read again",
+        )
+    if waiting := _of_tables(tables, staged):
+        # Replayed, its rows would be visible before the Checks and the Swap.
+        pipeline.abort_packages()
+        return (
+            f"Dropped an unfinished load for {', '.join(waiting)}: heavy tables load through a "
+            "Staging Copy; the rows will be read again",
         )
     existing = _existing_tables(pipeline)
     if should_replay(tables, existing):
@@ -138,6 +144,15 @@ def _finish_pending_load(
     return (
         f"Dropped an unfinished load for {', '.join(missing)}: its tables are not in this "
         "Warehouse; the rows will be read again",
+    )
+
+
+def _of_tables(names: Collection[str], tables: Collection[str]) -> list[str]:
+    """The `names` that are one of `tables` or a Child table of one."""
+    return sorted(
+        name
+        for name in names
+        if name in tables or any(is_child_table(name, table) for table in tables)
     )
 
 
