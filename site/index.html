@@ -59,10 +59,13 @@ personal data get a warning.</li>
 <code>heavy:</code> approval in Git; its size comes from Source statistics at Sync start. From 0.11.0, a read whose
 approval is missing or stale is refused everywhere except stage and prod (a Heavy Read Stop); there the run goes on
 and the Server sends a Heavy Read Alert before the read. Up to 0.10.0 it only got a warning note.
-<a href="https://github.com/Basiliskin/agentic-data-ops#approve-a-heavy-read">How to approve one</a>. One Heavy Read runs per Server at a time. A heavy Full Refresh loads
-into a hidden Staging Copy and a Swap after every Check passes, so a failed run keeps Yesterday's Table. On
-DuckDB a Free-Space Check needs 1.5x the staged size free or fails the Step before reading (skipped on Postgres); MongoDB reads in
+<a href="https://github.com/Basiliskin/agentic-data-ops#approve-a-heavy-read">How to approve one</a>. One Heavy Read runs per Server at a time, and MongoDB reads in
 Batches. <a href="docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.html">How it works</a></li>
+<li><strong>A failed Full Refresh keeps yesterday's table.</strong> A Full Refresh of a SQL or MongoDB table loads
+into a hidden Staging Copy, and one Swap shows it after every Check passes, so a failed run keeps Yesterday's Table.
+Up to 0.16.0 this covers Heavy Reads only; small tables get it with the release after 0.16.0. Personal-data and
+primary-key reloads, Community tables and Incremental tables are not covered. On DuckDB a Free-Space Check needs 1.5x
+the staged size free or fails the Step before reading (skipped on Postgres).</li>
 <li><strong>Schema change detection.</strong> When a source table drops or changes a column, adops stops
 before loading anything. You accept intended changes with one command, and that acceptance reaches stage
 and prod through Git.</li>

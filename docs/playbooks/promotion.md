@@ -464,12 +464,22 @@ past loads, it halts the run when a load writes at least 1,000 rows and more tha
 median of the table's last 10 loads, or, for a Full Refresh table whose median is at least 1,000,
 fewer than a tenth of it. An Incremental table never halts for loading few rows.
 
-**A halt does not undo the load.** The rows are already in the Warehouse table; the halt only
-stops the Transform and the Reverse Sync from passing them on. Look at the table before deciding:
+**What is in the table after a halt depends on how it loads.** The halt always stops the Transform
+and the Reverse Sync. From the release after 0.16.0:
+
+- **A Full Refresh table of a SQL or MongoDB Source still holds yesterday's rows.** The new rows were
+  checked in a hidden Staging Copy, which is gone, so look for the wrong rows in the Source. (Up to
+  0.16.0 only a heavy table worked this way; a small one already held the new rows.)
+- **An Incremental table and a Community table already hold the new rows.** The halt does not undo
+  that load. Look at the table itself.
+- **A table being reloaded after a `pii:` or redaction change was dropped first.** A small one holds
+  the new rows; a heavy one is missing until the next good run.
+
+Then decide:
 
 - **The volume is wrong** (a duplicated export, a broken Source filter): fix the Source and do not
-  skip the Check. A Full Refresh table is replaced by its next good load; an Incremental table
-  keeps the rows it merged until you delete them.
+  skip the Check. The next good load replaces a Full Refresh table; an Incremental table keeps the
+  rows it merged until you delete them.
 - **The volume really changed** (a new region, a bulk import that will keep coming): skip the
   Check for that table, with a reason, in the Pipeline file and promote it like any change:
 
@@ -620,7 +630,9 @@ git-ignored, because raw outputs can hold hostnames, IPs or `.env` values.
    empties the table and commits that before it inserts the new rows, so dbt read 0 rows. Since
    then a full refresh on Postgres is loaded into the staging schema and replaces the table in
    one transaction; dbt now waits for that transaction and then reads the whole new table. The
-   cost is a second copy of each full-refresh table in `raw_<source>_staging`.
+   cost is a second copy of each full-refresh table in `raw_<source>_staging`. (From the release
+   after 0.16.0 a full refresh of a SQL or MongoDB table goes through a Staging Copy that is dropped
+   after the load instead; it still replaces the table in one transaction.)
 9. **If a reboot hits during the 300 s retry wait, is the result FAILURE, one alert and a green
    next tick?** Yes, once the Server comes back. On the first try it did not come back: no
    container had a `restart:` policy, so a reboot needed a manual Server start

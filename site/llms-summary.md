@@ -34,10 +34,13 @@
   the Server sends a Heavy Read Alert before the read, on every run until the table is approved.
   `adops accept-schema` in dev or with `--branch` refuses such a reload too. Up to 0.10.0 these
   reads only added a warning Step note, as an unmeasured size still does. One Heavy Read runs per Server
-  at a time. A heavy Full Refresh loads into a hidden Staging Copy and one Swap after every Check
-  passes, so a failure keeps Yesterday's Table. On DuckDB a Free-Space Check needs 1.5x the staged
-  size free or fails the Step before reading (skipped with a note on Postgres). MongoDB reads
-  heavy collections in Batches from one cursor.
+  at a time. MongoDB reads heavy collections in Batches from one cursor.
+- Yesterday's Table: a Full Refresh of a SQL or MongoDB table loads into a hidden Staging Copy and
+  one Swap shows it after every Check passes, so a failed run keeps yesterday's rows. Up to 0.16.0
+  this covers Heavy Reads only; light tables get it with the release after 0.16.0 (not published
+  yet). Not covered: reloads after a `pii:` or redaction change or a primary-key retype, Community
+  tables and Incremental tables. On DuckDB a Free-Space Check needs 1.5x the staged size free or
+  fails the Step before reading (skipped on Postgres).
 - The home page shows a replay of a real terminal session and a Comparison section: a star
   scorecard (maintainer's own scores, as of 2026-12-04; connectors and observability re-checked 2026-12-07
   for 0.9, scores kept; re-checked 2026-12-11 for 0.10, scores kept: reliability for Heavy Reads,

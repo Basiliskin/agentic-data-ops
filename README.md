@@ -59,13 +59,17 @@ as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yo
   0.11.0, a read whose approval is missing or stale is refused in every Environment except stage
   and prod (a Heavy Read Stop); there the run goes on and the Server sends a Heavy Read Alert
   before the read. Up to 0.10.0 both only got a warning Step note. See
-  [approve a Heavy Read](#approve-a-heavy-read). Only one Heavy Read runs per Server at a time. A
-  heavy Full Refresh loads into a hidden Staging Copy, and one Swap makes it visible only after
-  every Check passes, so a failed Check, a Breaking Change, an error or a killed run keeps
-  Yesterday's Table. On a DuckDB Warehouse a Free-Space Check first needs 1.5x the staged size
-  free, and otherwise fails the Step before reading the Source (on Postgres it is skipped with a
-  note). MongoDB reads a heavy collection in Batches from one cursor. See
+  [approve a Heavy Read](#approve-a-heavy-read). Only one Heavy Read runs per Server at a time.
+  MongoDB reads a heavy collection in Batches from one cursor. See
   [ADR-0018](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md).
+- **A failed Full Refresh keeps yesterday's table.** A Full Refresh of a SQL or MongoDB table loads
+  into a hidden Staging Copy, and one Swap makes it visible only after every Check passes, so a
+  failed Check, a Breaking Change, an error or a killed run keeps Yesterday's Table. Up to 0.16.0
+  this holds for Heavy Reads only; small tables get it with the release after 0.16.0.
+  A reload after a `pii:` or redaction change or a primary-key retype drops the table first, and
+  Community and Incremental tables load straight into the visible table, so these are not covered.
+  On a DuckDB Warehouse a Free-Space Check first needs 1.5x the staged size free, and otherwise
+  fails the Step before reading the Source (on Postgres it is skipped).
 - **Self-hosted, secrets stay with you.** No hosted data service to sign up for: it runs on your
   machines, with GitHub only for pull requests and deploys. Warehouse passwords stay in each
   machine's `.env` and never go to GitHub or to the AI model.
@@ -506,6 +510,64 @@ before each such read, on every run until the table is approved. The exact rules
 
 ## Upgrade a Project to a new adops release
 
+### Upgrading from 0.16.0: small tables keep yesterday's rows
+
+**This is not published yet.** It comes with the release after 0.16.0, and `uv tool install adops`
+still gives you 0.16.0.
+
+From that release every Full Refresh table of a SQL or MongoDB Source loads into a hidden Staging
+Copy, and one Swap makes the Step's tables visible after every Check has passed. Until now only
+[Heavy Reads](#approve-a-heavy-read) did. A failed run leaves such a table, however small, with
+yesterday's rows. Nothing reloads on upgrade, there is nothing to edit, and there is no setting to
+turn it off. Small tables still need no `heavy:` approval. In our tests whole runs took 0.95 to 1.46
+times as long as before; the worst case was a 100-row table's first run, 0.2 seconds slower.
+
+Upgrade the Server first, as in
+[Upgrade a Server](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/playbooks/upgrade-a-server.md).
+Then check these four things:
+
+1. **On DuckDB, a Step can now stop because the disk is too full.** Before it reads the Source, the
+   Step needs 1.5 times the Source size of all its Full Refresh tables together, small ones
+   included. That space must be free on the disk with the DuckDB file and on the one with the
+   Project's `.adops` folder. Otherwise it stops, and yesterday's tables stay:
+
+   ```text
+   Step sync_shop: not enough free disk to read customers, orders: needs 6.0 GB (1.5 x 4.0 GB Source size), 2.1 GB free; yesterday's table is kept
+   ```
+
+   Free some disk, or split the Step into smaller Steps: each Step is checked by itself. An
+   approval does not lift this rule. The DuckDB file also ends larger than before, because it keeps
+   the space of the dropped copy for the next run.
+2. **`_dlt_load_id` no longer leads to `_dlt_loads`.** The rows of a swapped table keep a
+   `_dlt_load_id`, but `raw_<source>._dlt_loads` has no row for it, and on a new Warehouse that table
+   may not exist at all. If a dbt model joins the two, use adops's own load history,
+   `adops._adops_load_history`, instead.
+3. **A renamed or removed Step can leave a schema behind.** A Staging Copy is dropped at the end of
+   each run, and one left by a killed run is dropped by the Step's next run. A Step that you rename
+   or remove has no next run. While no run is in progress, list what is left and drop it:
+
+   ```sql
+   SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE '%heavy_%';
+   DROP SCHEMA heavy_<source>_<token> CASCADE;
+   ```
+4. **On Postgres, old copies of small tables stay in `raw_<source>_staging`.** 0.16.0 and earlier kept
+   a second copy of each small Full Refresh table there, and nothing refreshes it any more. To free
+   the space, run `TRUNCATE raw_<source>_staging.<table>` while no run is in progress. Do not drop
+   the table or the schema: Incremental tables still use the schema.
+
+Not every failed run keeps yesterday's rows:
+
+- A reload after a `pii:` or redaction change, or after a Community table's primary-key retype, drops
+  the table first. If that load fails, the table is missing until the next good run.
+- Community tables and Incremental tables load straight into the visible table.
+- After a Warehouse Switch the new Warehouse has no yesterday's rows until its first good run.
+
+Two more limits: on Postgres, queries on a Step's tables wait while its Swap copies them, all of them
+until the last one is done; and `adops accept-schema` on one Incremental MongoDB table can still
+finish a killed run's load, which can bring in unchecked rows of a Full Refresh table in the same
+Step until its next good run. The details are in
+[ADR-0018](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md).
+
 ### Upgrading from 0.15.0: staged loads and type changes
 
 0.16.0 fixes faults in how a heavy Full Refresh table loads through its hidden Staging Copy, and in
@@ -721,11 +783,16 @@ update the Server with [Upgrade a Server](https://github.com/Basiliskin/agentic-
   everywhere except stage and prod, where the read goes on and the Server sends a Heavy Read Alert
   before it (up to 0.10.0 both only added a Step note). An unmeasured size, an unplanned big
   Incremental run and a cursor without an index stay Step notes everywhere. The Heavy Read Slot
-  allows one Heavy Read per Server at a time. A heavy Full Refresh loads into a Staging Copy
-  (`heavy_<source>_<token>`, one per Step) and a Swap after the Checks keeps Yesterday's Table on failure; on DuckDB a
-  Free-Space Check (1.5x the staged size) fails the Step before reading, and on Postgres it is
-  skipped with a note. MongoDB loads heavy collections in Batches of 10,000 documents from one
-  cursor.
+  allows one Heavy Read per Server at a time. MongoDB loads heavy collections in Batches of 10,000
+  documents from one cursor.
+- **Yesterday's Table**: a Full Refresh of a SQL or MongoDB table loads into a Staging Copy
+  (`heavy_<source>_<token>`, one per Step), and a Swap after the Checks replaces the visible rows, so
+  a failure keeps Yesterday's Table (up to 0.16.0 for heavy tables only; light ones follow in the
+  release after it).
+  A reload after a `pii:` or redaction change or a primary-key retype drops the table first, and
+  Community and Incremental tables load straight into the visible table, so these are not covered.
+  On DuckDB a Free-Space Check (1.5x the size of all the Step's staged tables) fails the Step before
+  reading; on Postgres it is skipped, with a note when a heavy table is staged.
 - **Environments**: dev, stage and prod are fully separate. **Branch Environments** build a pull
   request into `br_<branch>__*` schemas in stage's warehouse, rebuild only changed Steps and read
   stage's results for the rest.
