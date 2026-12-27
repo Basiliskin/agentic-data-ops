@@ -1,0 +1,372 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.json",
+  "roadmapTask": "Load light Full Refresh tables (SQL and MongoDB) through the Staging Copy and Swap so a failed Step keeps Yesterday's Table (MAP #56); measured first, 2x gate passed.",
+  "createdAt": "2026-12-26T18:02:29Z",
+  "updatedAt": "2026-12-27T07:53:28Z",
+  "roadmapRevision": 1,
+  "phases": [
+    {
+      "phaseId": "fix-loaded-names-with-double-underscore",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-26T18:02:29Z",
+      "baseRef": "a0012c6be698142fbdb0ed3d33efe779de2bcac4",
+      "baseDirty": true,
+      "notes": "Dirty at start: docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/next-horizon-brief.md, docs/roadmaps/agentic-dataops/state.md, tests/.DS_Store, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.md. Changed: src/adops/infrastructure/{warehouse_connections,sql_table_load,document_load,raw_tables,warehouse_schemas,warehouse_measurement,dlt_sync}.py; tests/unit/infrastructure/{test_staging_load,test_raw_tables,test_warehouse_schemas,test_warehouse_connections,test_mongo_batches}.py. New loaded_table_name() in warehouse_connections.py is used by every main-table lookup. child_tables() in raw_tables.py also uses it for its prefix, so a reload or Swap of orders__items no longer takes orders_items__* Child tables. Known and not fixed: a MongoDB collection with '__' in its name and list fields fails to load, as it did at baseRef (domain/document_shape.py; in discoveries.md). Gates not run here: Docker e2e, MariaDB 11.4 connector job, CI's wheel template list; confirm on the final PR. The h37-mssql container rejects the documented sa password, so mssql ran on a fresh container.",
+      "unplannedFiles": [
+        "tests/unit/infrastructure/test_warehouse_connections.py",
+        "tests/unit/infrastructure/test_mongo_batches.py"
+      ],
+      "completedAt": "2026-12-26T18:38:03Z",
+      "gateRun": "unit: pass; ruff: pass; identifier-guard: pass; lockfile: pass; wheel: pass; connector-mysql: pass; connector-mssql: pass; connector-mongo: pass; connector-community: pass",
+      "gradeResult": {
+        "phaseId": "fix-loaded-names-with-double-underscore",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "no-neighbour-data-loss",
+            "score": 9,
+            "pass": true,
+            "evidence": "The new test calls sync and swap directly and asserts row values of both tables on DuckDB and Postgres; at baseRef src the staged cases fail because orders__items is stale. Not 10: no test goes through run_step with row_count_matches skipped."
+          },
+          {
+            "dimensionId": "every-main-table-lookup-uses-one-function",
+            "score": 9,
+            "pass": true,
+            "evidence": "No normalize_table_identifier left in src/adops; normalize_tables_path only in warehouse_connections.py:30; all six modules use the function; _column unchanged. Not 10: pending_load._of_tables still matches Child tables through is_child_table, which collapses '__'."
+          },
+          {
+            "dimensionId": "counts-and-resets-are-right",
+            "score": 9,
+            "pass": true,
+            "evidence": "Direct counts, reload, none_exist, retype and nullability are tested on the right table, staged and direct. Not 10: Community '__' streams have no test."
+          },
+          {
+            "dimensionId": "ordinary-names-unchanged",
+            "score": 9,
+            "pass": true,
+            "evidence": "10 literal names pinned; leftover test assertions unchanged; a scratch check of 12 names matched the tables real dlt created. Not 10: the repo test does not itself compare with tables dlt created."
+          }
+        ]
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The Child-table rule now exists twice: raw_tables.child_tables uses the real dlt prefix, document_shape.is_child_table still collapses '__'. MongoDB collections with '__' and list fields still fail to load.",
+        "answers": {
+          "rightProblem": "Yes. Fixes the wrong name at its cause; at baseRef 20 of 22 selected new test cases fail, all pass now.",
+          "simplest": "Yes. One one-line function replaces the old calls; no new layer or src file.",
+          "reliable": "Stores nothing, so nothing to size. Pure function, so reruns give the same name. The killed-run leftover test covers customer__list.",
+          "fitsRepo": "Mostly. Sits beside NAMING and reuses dlt's naming; child_tables no longer uses the domain's is_child_table, leaving two versions of that rule."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "git diff a0012c6 -- src tests/unit",
+          "src/adops/infrastructure/raw_tables.py:98-115",
+          "src/adops/infrastructure/pending_load.py:149-156",
+          "src/adops/domain/document_shape.py:95-131"
+        ]
+      }
+    },
+    {
+      "phaseId": "protect-visible-tables-before-loading",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-26T18:39:26Z",
+      "baseRef": "a0012c6be698142fbdb0ed3d33efe779de2bcac4",
+      "baseDirty": true,
+      "notes": "Dirty at start (phase 1 is uncommitted): docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/next-horizon-brief.md, docs/roadmaps/agentic-dataops/state.md, src/adops/infrastructure/dlt_sync.py, src/adops/infrastructure/document_load.py, src/adops/infrastructure/raw_tables.py, src/adops/infrastructure/sql_table_load.py, src/adops/infrastructure/warehouse_connections.py, src/adops/infrastructure/warehouse_measurement.py, src/adops/infrastructure/warehouse_schemas.py, tests/.DS_Store, tests/unit/infrastructure/test_mongo_batches.py, tests/unit/infrastructure/test_raw_tables.py, tests/unit/infrastructure/test_staging_load.py, tests/unit/infrastructure/test_warehouse_schemas.py, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.status.last_good.json, tests/unit/infrastructure/test_warehouse_connections.py. Snapshot of tracked files at start: 89c998a976c7dea16bf623924d7758f0f99cc978; diff this phase from it. Changed: src/adops/infrastructure/{dlt_sync,pending_load}.py; src/adops/application/{run_pipeline,ports,run_lifecycle}.py; src/adops/domain/free_space.py; tests/unit/application/test_free_space_check.py; tests/unit/infrastructure/{test_mongo_batches,test_staging_load}.py. A mixed MongoDB Step now settles a leftover with every Full Refresh table counted as staged; the second Free-Space Check runs before columns are relaxed and tables dropped; wording says staged. Before the fix 4 tests failed (99 reached visible orders on both Warehouses; table dropped and column relaxed before the check). The Heavy Read Slot is still taken after the reload drop, as before. Gates not run: Docker e2e (both jobs), CI's wheel template list; confirm on the final PR.",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-26T19:13:00Z",
+      "gateRun": "ruff: pass; identifier-guard: pass; lockfile: pass; wheel-build: pass; unit+coverage: pass; connector-mongo: pass; connector-mysql: pass; connector-mariadb: pass; connector-mssql: pass; connector-community: pass",
+      "gradeResult": {
+        "phaseId": "protect-visible-tables-before-loading",
+        "overallPass": true,
+        "dimensionScores": [
+          {
+            "dimensionId": "killed-run-rows-stay-out",
+            "score": 9,
+            "pass": true,
+            "evidence": "Mixed leftover with an empty batched set; orders and orders__items hold exactly yesterday's rows before the swap, on DuckDB and Postgres; old dlt_sync.py fails both light cases. Not 10: the mixed light case covers only a normalized leftover, not an extracted-only one."
+          },
+          {
+            "dimensionId": "incremental-rows-not-lost",
+            "score": 9,
+            "pass": true,
+            "evidence": "Dropped case: events 1-4 visible, read starts at the older cursor. Events-only case: no notes, newer cursor. Treating every table as staged fails all 8 cases. Nothing beyond the criteria."
+          },
+          {
+            "dimensionId": "space-check-before-any-change",
+            "score": 9,
+            "pass": true,
+            "evidence": "Second check comes after rejudge_reloads and before _relax_dropped and _drop_for_reload; event list and nullable pinned; the old order fails 2 tests, a check above rejudge_reloads fails 3. Nothing beyond the criteria."
+          },
+          {
+            "dimensionId": "sync-port-unchanged",
+            "score": 9,
+            "pass": true,
+            "evidence": "No change in accept_schema.py or fakes.py; docstring only in ports.py; staged list uses the mode alone; batch_sizes == [None] with an empty batched set; no new import. Nothing beyond the criteria."
+          }
+        ]
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The Heavy Read Slot is still taken after _drop_for_reload (run_pipeline.py _sync), so a slot timeout fails the Step with the reloaded table gone. Old behaviour, pinned at test_run_pipeline.py:5305.",
+        "answers": {
+          "rightProblem": "Yes. Leftover replay and late disk check are both fixed at source; old code fails 4 of the phase's tests. The slot wait after the drop is a remaining gap.",
+          "simplest": "Yes. One list filter and one moved call plus wording; no new layer, argument or file.",
+          "reliable": "A dropped leftover moves the cursor back and is read again; a disk stop comes before any change. Nothing accumulates, so there is no size check. A slot timeout after a reload drop still loses the table.",
+          "fitsRepo": "Yes. Reuses _settle/_finish_pending_load(staged=...) and sits beside the existing 'Before the first Warehouse change' refusal."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "git diff 89c998a (9 files, 62+/25-)",
+          "src/adops/application/run_pipeline.py _sync",
+          "src/adops/infrastructure/dlt_sync.py:346-379",
+          "src/adops/infrastructure/pending_load.py _finish_pending_load",
+          "tests/unit/application/test_run_pipeline.py:5305-5331"
+        ]
+      }
+    },
+    {
+      "phaseId": "take-heavy-slot-before-reload-drop",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-26T19:21:25Z",
+      "baseRef": "a0012c6be698142fbdb0ed3d33efe779de2bcac4",
+      "baseDirty": true,
+      "notes": "Gate not run: Docker e2e, confirm on the final PR. Changed: src/adops/application/run_pipeline.py (PlannedStep._sync: for a reload the slot, then the Free-Space Check, now run before columns are made nullable and tables dropped; second preflight stays after the drop), tests/unit/application/test_run_pipeline.py, tests/unit/application/test_free_space_check.py, docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md (Free-Space Check paragraph). The first and third were already dirty from phases 1-2, so a diff against baseRef also shows those phases' edits. Dirty at start: docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/next-horizon-brief.md, docs/roadmaps/agentic-dataops/state.md, src/adops/application/ports.py, src/adops/application/run_lifecycle.py, src/adops/application/run_pipeline.py, src/adops/domain/free_space.py, src/adops/infrastructure/dlt_sync.py, src/adops/infrastructure/document_load.py, src/adops/infrastructure/pending_load.py, src/adops/infrastructure/raw_tables.py, src/adops/infrastructure/sql_table_load.py, src/adops/infrastructure/warehouse_connections.py, src/adops/infrastructure/warehouse_measurement.py, src/adops/infrastructure/warehouse_schemas.py, tests/.DS_Store, tests/unit/application/test_free_space_check.py, tests/unit/infrastructure/test_mongo_batches.py, tests/unit/infrastructure/test_raw_tables.py, tests/unit/infrastructure/test_staging_load.py, tests/unit/infrastructure/test_warehouse_schemas.py, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.rev0.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.status.last_good.json, tests/unit/infrastructure/test_warehouse_connections.py",
+      "completedAt": "2026-12-26T19:40:41Z",
+      "gateRun": "lockfile: pass; ruff: pass; identifier-guard: pass; unit+coverage: pass; wheel: pass; site-build: pass; connector-mysql: pass (second attempt); connector-mariadb: pass; connector-mssql: pass; connector-mongo: pass; connector-community: pass; docker-e2e: not run",
+      "gradeResult": {
+        "phaseId": "take-heavy-slot-before-reload-drop",
+        "dimensionScores": [
+          {
+            "dimensionId": "lost-wait-leaves-table-untouched",
+            "score": 10,
+            "pass": true,
+            "evidence": "Approved pii reload, dropped column, slot gives up: FAILED, not retryable, waits == [7200], nothing dropped, made nullable or saved. Beyond a 9: pins full error text, complete event list and call list; moving _relax_dropped or _drop_for_reload above the slot made it fail."
+          },
+          {
+            "dimensionId": "disk-measured-after-the-wait",
+            "score": 10,
+            "pass": true,
+            "evidence": "DuckDB staged table: lost wait leaves disk unmeasured; short disk after the wait gives slot enter then exit and no change. Beyond a 9: full event lists pinned, and a slot-held-from-the-start case is short only at the second measurement. Swapping slot and check failed 2 tests."
+          },
+          {
+            "dimensionId": "other-paths-keep-their-order",
+            "score": 9,
+            "pass": true,
+            "evidence": "Only the one pinned list changed; held-slot, reloaded-collection and refused-reload tests pass unedited. New test: dropped column without a reload is made nullable, disk measured once."
+          },
+          {
+            "dimensionId": "application-reuses-existing-slot-and-disk-calls",
+            "score": 9,
+            "pass": true,
+            "evidence": "The src change is one moved _take_heavy_slot call plus one comment in run_pipeline.py; no import, flag, helper, parameter or signature changed."
+          },
+          {
+            "dimensionId": "adr-states-the-limited-promise",
+            "score": 9,
+            "pass": true,
+            "evidence": "ADR-0018 line 87 gives slot, disk check, drop, only if the reload needs the slot, and says a load failing after the drop still leaves the table missing."
+          }
+        ],
+        "overallPass": true
+      },
+      "failures": [
+        {
+          "at": "2026-12-26T19:40:41Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "gate",
+          "gate": "uv run pytest tests/connectors -k mysql",
+          "detail": "49 setup errors: Lost connection to MySQL server during query (mysql:8.4 test container, unreachable through its host port)",
+          "resolvedBy": "retry",
+          "resolution": "No code change: a fresh mysql:8.4 container passed 49/49; judged a port-forward fault"
+        }
+      ],
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "A reload still drops the visible table before its load, so any failure after the drop (second preflight, load, Check) leaves it missing until a later run succeeds. Out of phase scope; ADR-0018 says so.",
+        "answers": {
+          "rightProblem": "Yes. The loss came from dropping before a wait of up to 2 hours; run_pipeline.py:556-562 now waits, checks the disk, then changes the Warehouse.",
+          "simplest": "Yes. One existing call moved and one comment added in src; no new abstraction.",
+          "reliable": "Lost wait or short disk raises before any change, and ExitStack frees the slot. The Pipeline lock is kept while waiting. Nothing accumulates, so no size check.",
+          "fitsRepo": "Yes. Reuses _take_heavy_slot, _check_free_space and HeavySlotHold.take_if_needed, and the 'before the first Warehouse change' rule."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "src/adops/application/run_pipeline.py:445-625",
+          "src/adops/application/heavy_reads.py",
+          "src/adops/application/environment_warehouse.py:101-108",
+          "docs/adr/0018 lines 23, 31, 87, 100",
+          "Five reordering mutations, each failed at least one test"
+        ]
+      }
+    },
+    {
+      "phaseId": "make-postgres-swaps-survive-lock-clashes",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-26T19:43:23Z",
+      "baseRef": "a0012c6be698142fbdb0ed3d33efe779de2bcac4",
+      "baseDirty": true,
+      "notes": "Gate not run: Docker e2e, confirm on the final PR. Changed: src/adops/infrastructure/staging_load.py (swap() runs the whole transaction up to SWAP_ATTEMPTS=5 times, only for a psycopg2 DeadlockDetected or a UniqueViolation on pg_namespace, the error the first-Swap race really raises; on Postgres one LOCK TABLE ... ACCESS EXCLUSIVE over all present visible tables, sorted, starts each attempt; 'next staged load' wording), tests/unit/infrastructure/test_parallel_runs_postgres.py (first-Swap race, reader deadlock both ways), tests/unit/infrastructure/test_staging_load.py. The last was already dirty from phases 1-2. Dirty at start: docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md, docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/next-horizon-brief.md, docs/roadmaps/agentic-dataops/state.md, src/adops/application/ports.py, src/adops/application/run_lifecycle.py, src/adops/application/run_pipeline.py, src/adops/domain/free_space.py, src/adops/infrastructure/dlt_sync.py, src/adops/infrastructure/document_load.py, src/adops/infrastructure/pending_load.py, src/adops/infrastructure/raw_tables.py, src/adops/infrastructure/sql_table_load.py, src/adops/infrastructure/warehouse_connections.py, src/adops/infrastructure/warehouse_measurement.py, src/adops/infrastructure/warehouse_schemas.py, tests/.DS_Store, tests/unit/application/test_free_space_check.py, tests/unit/application/test_run_pipeline.py, tests/unit/infrastructure/test_mongo_batches.py, tests/unit/infrastructure/test_raw_tables.py, tests/unit/infrastructure/test_staging_load.py, tests/unit/infrastructure/test_warehouse_schemas.py, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.rev0.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.status.last_good.json, tests/unit/infrastructure/test_warehouse_connections.py",
+      "completedAt": "2026-12-26T20:07:28Z",
+      "gateRun": "ruff: pass; lockfile: pass; identifier-guard: pass; unit+coverage: pass; wheel-build: pass (template file list not checked); connector-mysql: pass; connector-mariadb: pass; connector-mssql: pass; connector-mongo: pass; connector-community: pass; docker-e2e: not run",
+      "gradeResult": {
+        "phaseId": "make-postgres-swaps-survive-lock-clashes",
+        "dimensionScores": [
+          {
+            "dimensionId": "deadlock-retry-proved",
+            "score": 9,
+            "pass": true,
+            "evidence": "Real reader deadlock, side fixed by deadlock_timeout: swap-cancelled shows 2 attempts, reader-cancelled shows 1. Both tables hold exactly ids 1..5, no heavy_ schema left. With the retry removed the swap-cancelled case fails."
+          },
+          {
+            "dimensionId": "first-swap-race-tested-honestly",
+            "score": 9,
+            "pass": true,
+            "evidence": "Two processes overlap at CREATE SCHEMA with one transaction open; both pass with their own rows. With the branch off, the test fails on the real error, a UniqueViolation on pg_namespace_nspname_index. No branch for unreproduced errors."
+          },
+          {
+            "dimensionId": "only-clashes-are-retried",
+            "score": 9,
+            "pass": true,
+            "evidence": "A unique violation on a data table gives exactly one attempt. A clash every time gives SWAP_ATTEMPTS attempts, the exact 'swap failed' text with no driver text, and yesterday's rows. Matching is by psycopg2 type and diag.table_name."
+          },
+          {
+            "dimensionId": "one-lock-order",
+            "score": 9,
+            "pass": true,
+            "evidence": "One LOCK TABLE ... ACCESS EXCLUSIVE over the sorted present tables, Child table included, straight after BEGIN; same for two opposite orders. Missing tables are not locked and the Swap still works."
+          },
+          {
+            "dimensionId": "duckdb-and-atomicity-kept",
+            "score": 9,
+            "pass": true,
+            "evidence": "DuckDB sends BEGIN, DELETE, INSERT, DROP SCHEMA, no LOCK, one attempt. The Staging Copy is dropped only after swap() returns. Rollback and table identity tests unchanged. grep 'next heavy load' src tests prints nothing."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "On Postgres every visible table of the Step is locked against readers from the start until the last copy commits, with no lock_timeout, so a slow table blocks reads of the small ones for longer than before.",
+        "answers": {
+          "rightProblem": "Yes. Both clashes were reproduced on real Postgres and fail without the retry.",
+          "simplest": "Yes. Three small functions and two constants in one file, no new layer or port.",
+          "reliable": "Each attempt is a whole transaction; at most 5, then the existing error. The Staging Copy is dropped only after success. Nothing accumulates.",
+          "fitsRepo": "Follows the bounded retry of pending_load.py and stays in infrastructure. ADR-0014: validate refuses two Pipelines on one Source table."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "src/adops/infrastructure/staging_load.py",
+          "src/adops/infrastructure/pending_load.py:1-130",
+          "docs/adr/0014-schedules-run-on-a-pull-based-server.md:38",
+          "Mutation runs in a temp copy: retry removed, race branch off, sorted() removed, each failed at least one test"
+        ]
+      }
+    },
+    {
+      "phaseId": "load-light-tables-through-staging-copy",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-27T05:53:44Z",
+      "baseRef": "a0012c6be698142fbdb0ed3d33efe779de2bcac4",
+      "baseDirty": true,
+      "notes": "Changed: src/adops/domain/heavy_read.py (new pure rule needs_light_staging_load: LIGHT with FULL_REFRESH or RELOAD_WAREHOUSE_SWITCH), src/adops/application/heavy_reads.py (staged_tables uses both rules; stages_a_heavy_table), src/adops/application/run_pipeline.py (Postgres skipped note only with a heavy staged table; docstrings), src/adops/infrastructure/dlt_sync.py (one docstring that said only heavy tables are staged), tests: test_heavy_read.py, test_heavy_reads.py, test_free_space_check.py, test_run_pipeline.py, test_staging_load.py, test_mongo_batches.py, tests/connectors/test_staged_loads.py; one line in discoveries.md. Eight old unit expectations changed, each a light Full Refresh gaining a Swap, discard or space check. Step Fingerprint: pinned by the existing ORDERS_SYNC_FINGERPRINT test in tests/unit/domain/test_branch_environment.py, untouched. Compensation: drop needs_light_staging_load from HeavyReads.staged_tables and restore the changed messages and test expectations; no data migration. Docker e2e run locally: pass; run the two selections one after the other. Phase-start tree (git diff against it shows only this phase): 273bd458b1686c8f1b0bfe9a91b3f6c0a970f6d6. Dirty at start: docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md, docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/next-horizon-brief.md, docs/roadmaps/agentic-dataops/state.md, src/adops/application/ports.py, src/adops/application/run_lifecycle.py, src/adops/application/run_pipeline.py, src/adops/domain/free_space.py, src/adops/infrastructure/dlt_sync.py, src/adops/infrastructure/document_load.py, src/adops/infrastructure/pending_load.py, src/adops/infrastructure/raw_tables.py, src/adops/infrastructure/sql_table_load.py, src/adops/infrastructure/staging_load.py, src/adops/infrastructure/warehouse_connections.py, src/adops/infrastructure/warehouse_measurement.py, src/adops/infrastructure/warehouse_schemas.py, tests/.DS_Store, tests/unit/application/test_free_space_check.py, tests/unit/application/test_run_pipeline.py, tests/unit/infrastructure/test_mongo_batches.py, tests/unit/infrastructure/test_parallel_runs_postgres.py, tests/unit/infrastructure/test_raw_tables.py, tests/unit/infrastructure/test_staging_load.py, tests/unit/infrastructure/test_warehouse_schemas.py, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.rev0.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.status.last_good.json, tests/unit/infrastructure/test_warehouse_connections.py",
+      "unplannedFiles": [
+        "src/adops/infrastructure/dlt_sync.py"
+      ],
+      "completedAt": "2026-12-27T06:53:06Z",
+      "gateRun": "ruff: pass; lockfile: pass; identifier-guard: pass; wheel-templates: pass; unit+coverage: pass; connector-mysql: pass; connector-mariadb: pass; connector-mssql: pass; connector-mongo: pass; connector-community: pass; e2e-duckdb: pass; e2e-postgres: pass (first try hit a port clash with the parallel e2e job, passed alone)",
+      "gradeResult": {
+        "phaseId": "load-light-tables-through-staging-copy",
+        "dimensionScores": [
+          {
+            "dimensionId": "failed-light-step-keeps-yesterday",
+            "score": 9,
+            "pass": true,
+            "evidence": "Two light tables through run_step on DuckDB and Postgres; the second fails by load, key, min_rows, volume or Breaking Change and row values of both are compared; same for a MongoDB collection with its Child table, batched set empty. Not 10: the MongoDB load failure is raised after the load finished."
+          },
+          {
+            "dimensionId": "excluded-reads-unchanged",
+            "score": 9,
+            "pass": true,
+            "evidence": "Own function; the existing rules are untouched. Domain test over every outcome x kind; light pii reload dropped and loaded directly beside a swapped neighbour; no slot, batches, report or note. Not 10: Community and Incremental exclusions mostly proved on the judged set."
+          },
+          {
+            "dimensionId": "space-check-covers-light",
+            "score": 9,
+            "pass": true,
+            "evidence": "Heavy, light and mixed sums refused at needed-1 and passing at needed, both tables named; old light test split into DuckDB refusal and Postgres no-note. Not 10: no light refusal through the real disk gauge."
+          },
+          {
+            "dimensionId": "edge-runs-covered",
+            "score": 8,
+            "pass": true,
+            "evidence": "Zero rows, first run, Warehouse Switch, accept-schema drop and change to Incremental (run twice) are tested; Fingerprint relies on the existing untouched pin."
+          },
+          {
+            "dimensionId": "tests-and-texts-changed-on-purpose",
+            "score": 9,
+            "pass": true,
+            "evidence": "Each changed expectation is a light Full Refresh gaining a Swap, discard or space check; exact event lists kept; grep prints nothing. Not 10: needs_staging_load does not point to its light counterpart."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "A light-only Postgres Step now holds a second copy of its tables during the load, with no space check and no note, so a nearly full Postgres disk gives no early hint, though yesterday's rows stay.",
+        "answers": {
+          "rightProblem": "Yes. Light tables use the existing Swap after the last Check, which fixes the cause (run_pipeline.py:575-590).",
+          "simplest": "Yes. One small domain rule, one property and one helper; no new port, setting or layer.",
+          "reliable": "Failures discard the copy; leftovers are dropped by the next staged load; the Swap is one transaction with 5 tries on Postgres. See the size check.",
+          "fitsRepo": "Yes. Reuses HeavyReads.staged_tables and staging_load.py; the rule sits beside needs_staging_load."
+        },
+        "sizeChecks": [
+          {
+            "what": "Temporary Staging Copies of a Step's light tables in the Warehouse",
+            "math": "1 GB per light table (default Heavy Limit) x 10 tables (estimate) = 10 GB; x 1.5 = 15 GB temporary",
+            "limit": "DuckDB: free disk, checked before any read. Postgres: server disk, not measured by adops; removed after each run",
+            "ok": true
+          }
+        ],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "src/adops/domain/heavy_read.py:287-323",
+          "src/adops/application/heavy_reads.py:184-220",
+          "src/adops/application/run_pipeline.py:488-600",
+          "src/adops/infrastructure/staging_load.py",
+          "roadmap .md line 436"
+        ]
+      }
+    },
+    {
+      "phaseId": "prove-and-document-staged-light-tables",
+      "status": "in-progress",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-27T07:53:28Z",
+      "baseRef": "a0012c6be698142fbdb0ed3d33efe779de2bcac4",
+      "baseDirty": true,
+      "notes": "Dirty at start (phases 1-5, uncommitted): docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md, docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/next-horizon-brief.md, docs/roadmaps/agentic-dataops/state.md, src/adops/application/heavy_reads.py, src/adops/application/ports.py, src/adops/application/run_lifecycle.py, src/adops/application/run_pipeline.py, src/adops/domain/free_space.py, src/adops/domain/heavy_read.py, src/adops/infrastructure/dlt_sync.py, src/adops/infrastructure/document_load.py, src/adops/infrastructure/pending_load.py, src/adops/infrastructure/raw_tables.py, src/adops/infrastructure/sql_table_load.py, src/adops/infrastructure/staging_load.py, src/adops/infrastructure/warehouse_connections.py, src/adops/infrastructure/warehouse_measurement.py, src/adops/infrastructure/warehouse_schemas.py, tests/.DS_Store, tests/connectors/test_staged_loads.py, tests/unit/application/test_free_space_check.py, tests/unit/application/test_heavy_reads.py, tests/unit/application/test_run_pipeline.py, tests/unit/domain/test_heavy_read.py, tests/unit/infrastructure/test_mongo_batches.py, tests/unit/infrastructure/test_parallel_runs_postgres.py, tests/unit/infrastructure/test_raw_tables.py, tests/unit/infrastructure/test_staging_load.py, tests/unit/infrastructure/test_warehouse_schemas.py, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.rev0.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.status.last_good.json, tests/unit/infrastructure/test_warehouse_connections.py"
+    }
+  ]
+}

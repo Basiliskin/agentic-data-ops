@@ -399,3 +399,11 @@
 - 2026-12-25 | horizon 58 | A retyped SQL primary key keeps its own column, never a Variant Column (keys that fit keep loading, others fail); MongoDB keys keep today's Variant Column behaviour — user choice
 - 2026-12-25 | horizon 58 | After an accepted SQL retype all new values go to the Variant Column even when they would fit the old one; decimal growth in whole or fraction digits counts as a retype — confirmed by user
 - 2026-12-26 | horizon 59 | 0.16.0 released from 85ea42f after two separate user yeses (push, then tag after CI green); ci 51975990798 + pages 51975990854 + release 51978556217 green first run
+- 2026-12-26 | horizon 60 | The 2x gate for staged light loads passed: 0.95x to 1.46x of direct run time (worst +0.22 s on a 100-row first run), so light tables are built — because measured on whole runs
+- 2026-12-26 | horizon 60 | On DuckDB the Free-Space Check covers all staged tables of a Step, light and heavy; a Step whose copies do not fit stops before any read — user choice
+- 2026-12-26 | horizon 60 | h60 ends as one merged PR with all CI jobs green, merge only after asking; no version bump, tag or release — user choice
+- 2026-12-26 | horizon 60 | Light staged tables take no Heavy Read Slot, Batches, approval or heavy note; a light reload after a Warehouse Switch is staged too; no opt-out setting — confirmed by user
+- 2026-12-26 | horizon 60 | 'Free-Space Check skipped on Postgres' shows only for Steps with a heavy staged table; docs say light staging comes with the release after 0.16.0 — confirmed by user
+- 2026-12-26 | horizon 60 | On Postgres a Swap is retried a bounded number of times after a deadlock; the Sync port keeps its signature — user accepted both review changes
+- 2026-12-26 | horizon 60 | accept-schema on one MongoDB table replaying a neighbour table's leftover stays an old, documented gap — confirmed by user
+- 2026-12-26 | horizon 60 | A heavy reload takes the Heavy Read Slot, then checks free disk, then changes the Warehouse — because the wait can last 2 hours and must not cost the table
