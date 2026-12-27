@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.json",
   "roadmapTask": "Load light Full Refresh tables (SQL and MongoDB) through the Staging Copy and Swap so a failed Step keeps Yesterday's Table (MAP #56); measured first, 2x gate passed.",
   "createdAt": "2026-12-26T18:02:29Z",
-  "updatedAt": "2026-12-27T08:23:17Z",
+  "updatedAt": "2026-12-27T08:50:25Z",
   "roadmapRevision": 1,
   "phases": [
     {
@@ -360,14 +360,79 @@
     },
     {
       "phaseId": "prove-and-document-staged-light-tables",
-      "status": "awaiting-verification",
+      "status": "done",
       "attempts": 1,
       "compensationInvoked": false,
       "startedAt": "2026-12-27T07:53:28Z",
       "baseRef": "a0012c6be698142fbdb0ed3d33efe779de2bcac4",
       "baseDirty": true,
-      "notes": "Dirty at start (phases 1-5, uncommitted): docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md, docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/next-horizon-brief.md, docs/roadmaps/agentic-dataops/state.md, src/adops/application/heavy_reads.py, src/adops/application/ports.py, src/adops/application/run_lifecycle.py, src/adops/application/run_pipeline.py, src/adops/domain/free_space.py, src/adops/domain/heavy_read.py, src/adops/infrastructure/dlt_sync.py, src/adops/infrastructure/document_load.py, src/adops/infrastructure/pending_load.py, src/adops/infrastructure/raw_tables.py, src/adops/infrastructure/sql_table_load.py, src/adops/infrastructure/staging_load.py, src/adops/infrastructure/warehouse_connections.py, src/adops/infrastructure/warehouse_measurement.py, src/adops/infrastructure/warehouse_schemas.py, tests/.DS_Store, tests/connectors/test_staged_loads.py, tests/unit/application/test_free_space_check.py, tests/unit/application/test_heavy_reads.py, tests/unit/application/test_run_pipeline.py, tests/unit/domain/test_heavy_read.py, tests/unit/infrastructure/test_mongo_batches.py, tests/unit/infrastructure/test_parallel_runs_postgres.py, tests/unit/infrastructure/test_raw_tables.py, tests/unit/infrastructure/test_staging_load.py, tests/unit/infrastructure/test_warehouse_schemas.py, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.rev0.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.status.last_good.json, tests/unit/infrastructure/test_warehouse_connections.py\nChanged in this phase: tests/connectors/test_staged_loads.py (light good run, failed Check, load failing after its rows arrived), docs/adr 0004 0018 0019 0021, GLOSSARY.md, README.md, docs/playbooks promotion.md + upgrade-a-server.md, site/index.html, site/llms-summary.md, discoveries.md. Commits on branch h60-keep-yesterdays-light-tables: 1st = src + unit tests of phases 1-5, 2nd = this phase. New tests fail with light staging switched off (9 of 9).",
-      "unplannedFiles": []
+      "notes": "Dirty at start (phases 1-5, uncommitted): docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md, docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/next-horizon-brief.md, docs/roadmaps/agentic-dataops/state.md, src/adops/application/heavy_reads.py, src/adops/application/ports.py, src/adops/application/run_lifecycle.py, src/adops/application/run_pipeline.py, src/adops/domain/free_space.py, src/adops/domain/heavy_read.py, src/adops/infrastructure/dlt_sync.py, src/adops/infrastructure/document_load.py, src/adops/infrastructure/pending_load.py, src/adops/infrastructure/raw_tables.py, src/adops/infrastructure/sql_table_load.py, src/adops/infrastructure/staging_load.py, src/adops/infrastructure/warehouse_connections.py, src/adops/infrastructure/warehouse_measurement.py, src/adops/infrastructure/warehouse_schemas.py, tests/.DS_Store, tests/connectors/test_staged_loads.py, tests/unit/application/test_free_space_check.py, tests/unit/application/test_heavy_reads.py, tests/unit/application/test_run_pipeline.py, tests/unit/domain/test_heavy_read.py, tests/unit/infrastructure/test_mongo_batches.py, tests/unit/infrastructure/test_parallel_runs_postgres.py, tests/unit/infrastructure/test_raw_tables.py, tests/unit/infrastructure/test_staging_load.py, tests/unit/infrastructure/test_warehouse_schemas.py, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.rev0.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-60-keep-yesterdays-light-tables-roadmap.status.last_good.json, tests/unit/infrastructure/test_warehouse_connections.py\nChanged in this phase: tests/connectors/test_staged_loads.py (light good run, failed Check, load failing after its rows arrived), docs/adr 0004 0018 0019 0021, GLOSSARY.md, README.md, docs/playbooks promotion.md + upgrade-a-server.md, site/index.html, site/llms-summary.md, discoveries.md. Commits on branch h60-keep-yesterdays-light-tables: 1st = src + unit tests of phases 1-5, 2nd = this phase. New tests fail with light staging switched off (9 of 9).\nPR 19 is open and green; the merge waits for the user. Compensation if merged: revert the merge commit on main.",
+      "unplannedFiles": [],
+      "gradeResult": {
+        "phaseId": "prove-and-document-staged-light-tables",
+        "dimensionScores": [
+          {
+            "dimensionId": "real-sources-proved",
+            "score": 9,
+            "pass": true,
+            "evidence": "Light good run, failed declared Check and failed load pass on MySQL, MariaDB, SQL Server and MongoDB, none skipped; 21 of 21 selected light cases fail with light staging off. Not 10: the lost connection is a monkeypatched raise after the load, not a real mid-read fault."
+          },
+          {
+            "dimensionId": "no-heavy-only-claim-left",
+            "score": 9,
+            "pass": true,
+            "evidence": "Six GLOSSARY entries, promotion.md, ADR-0004/0018/0019/0021, README and site corrected; history unchanged. Not 10: the GLOSSARY Volume Anomaly Check entry omits that a heavy table reloaded after a pii change is missing after a halt."
+          },
+          {
+            "dimensionId": "exceptions-and-limits-stated",
+            "score": 9,
+            "pass": true,
+            "evidence": "Exceptions, disk rule, _dlt_load_id, leftover schemas and Postgres waits are stated, with the release after 0.16.0. Not 10: the note does not say an unmeasurable size skips the disk check, and its heavy_ search can list unrelated schemas beside DROP CASCADE."
+          },
+          {
+            "dimensionId": "clean-merge-without-release",
+            "score": 9,
+            "pass": true,
+            "evidence": "PR 19 open, all 8 jobs passed first attempt on 4581847 (run 52080965043), no .DS_Store, no version change or tag. Not 10: the user has not answered on the merge yet."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The new default reaches nearly every Pipeline with no opt-out, and a DuckDB Step that ran before can now stop on low disk. 1.5x came from a 1M-row table; tables near the light limit were not measured.",
+        "answers": {
+          "rightProblem": "Yes: a failed Check used to leave bad rows visible in small tables; real-Source tests show yesterday's rows stay.",
+          "simplest": "Yes: one small predicate reuses the existing Staging Copy and Swap; no new src code in this phase.",
+          "reliable": "Failed Check and failed load keep old rows; leftovers are dropped by the next staged load; disk use is guarded, see sizeChecks.",
+          "fitsRepo": "Yes: extends test_staged_loads.py, ADR-0018 gets a dated round, upgrade notes follow the README pattern."
+        },
+        "sizeChecks": [
+          {
+            "what": "DuckDB disk used by a Step's Staging Copies of light tables",
+            "math": "1 GB per table (light limit) x 10 tables (estimate) = 10 GB; peak 0.71x = 7.1 GB, worst order 1.04x = 10.4 GB",
+            "limit": "Free-Space Check requires 1.5x = 15 GB free before any read",
+            "ok": true
+          },
+          {
+            "what": "DuckDB file growth over repeated runs",
+            "math": "38.0 MB vs 14.4 MB for 300,000 rows = 2.6x; 12 runs of 40,000 rows stayed at 4.5-7.6 MB",
+            "limit": "Free disk; freed blocks are reused by the next run",
+            "ok": true
+          }
+        ],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "git show 427c2fc",
+          "src/adops/domain/heavy_read.py needs_light_staging_load",
+          "src/adops/domain/free_space.py",
+          "docs/adr/0018 fifth round",
+          "gh pr checks 19, run 52080965043"
+        ]
+      },
+      "gateRun": "uv lock: pass, ruff: pass, identifier guard: pass, site build: pass, wheel: pass; PR 19 run 52080965043: unit, connector-mysql x2, connector-mssql, connector-mongo, connector-community, e2e x2: pass",
+      "completedAt": "2026-12-27T08:50:25Z"
     }
   ]
 }

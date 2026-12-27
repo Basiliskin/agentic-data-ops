@@ -128,3 +128,4 @@
 - 2026-12-26 | horizon 59 | completed | 2 phases | 0.16.0 released (h57 + h58): tag v0.16.0 on 85ea42f, ci 51975990798, pages 51975990854, release 51978556217 green first run
 - 2026-12-26 | horizon 60 | planned | 5 phases | full path, gate passed (0 blockers, 2 majors fixed) | light Full Refresh tables via Staging Copy + Swap (MAP #56), 2x gate passed at 0.95x-1.46x; PR only, no release
 - 2026-12-26 | horizon 60 | replanned | revise-phases, 1 phase added (6 in all) — a heavy reload dropped its table before waiting for the Heavy Read Slot
+- 2026-12-27 | horizon 60 | completed | 6 phases | small Full Refresh tables keep yesterday's rows; PR #19 merged to main ef061c8, all 8 CI jobs green first run (52080965043); no release
