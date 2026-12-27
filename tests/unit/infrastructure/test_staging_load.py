@@ -3,23 +3,38 @@ import hashlib
 import hmac
 import re
 import sqlite3
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import dlt
 import duckdb
 import pytest
+from dlt.destinations.impl.duckdb.sql_client import DuckDbSqlClient
+from dlt.destinations.impl.postgres.sql_client import Psycopg2SqlClient
+from fakes import FakeLoadBaselineReader
 
 from adops.application.pii_plan import PiiPlan
-from adops.application.ports import ResolvedConnection, ResolvedDuckDb, WarehouseUnreachable
-from adops.application.run_pipeline import SyncFailedError
+from adops.application.ports import (
+    ResolvedConnection,
+    ResolvedDuckDb,
+    StepReport,
+    StepStatus,
+    WarehouseUnreachable,
+)
+from adops.application.run_pipeline import PlannedStep, SyncFailedError, run_step
 from adops.domain.branch_environment import SchemaLayout, branch_environment_name
+from adops.domain.checks import CheckName, CheckStatus
 from adops.domain.pii import PiiTreatment
 from adops.domain.pipeline import SyncStep
 from adops.infrastructure import dlt_sync, staging_load
+from adops.infrastructure.adops_store import WarehouseSnapshotStore
+from adops.infrastructure.dlt_state_folder import ensure_warehouse_identity
 from adops.infrastructure.dlt_sync import DltSync
 from adops.infrastructure.sql_table_load import _resource
 from adops.infrastructure.staging_load import (
     REPLACE_STRATEGY,
+    SWAP_ATTEMPTS,
     open_staging,
     staging_pipeline_name,
     staging_schema,
@@ -225,7 +240,7 @@ def test_the_first_ever_heavy_load_creates_the_visible_table_with_the_rows(shop)
     assert_no_staging_left(shop)
 
 
-def test_a_source_table_now_empty_empties_the_visible_table_as_a_light_load_does(shop):
+def test_a_source_table_now_empty_empties_the_visible_table_as_a_direct_load_does(shop):
     shop.light()
     shop.source_execute("DELETE FROM customers")
 
@@ -315,7 +330,7 @@ def test_a_failing_insert_on_the_second_table_rolls_back_the_first(shop):
     assert shop.customers() == yesterday
 
 
-def test_a_light_table_of_the_same_step_loads_straight_into_the_visible_table(shop):
+def test_an_unstaged_table_of_the_same_step_loads_straight_into_the_visible_table(shop):
     both = step(CUSTOMERS, ORDERS, name="customers")
     adapter = shop.adapter()
 
@@ -327,6 +342,84 @@ def test_a_light_table_of_the_same_step_loads_straight_into_the_visible_table(sh
     assert shop.columns(COPY, "customers") == ["id", "email"]
     adapter.swap(both, shop.warehouse.connection, STAGED)
     assert shop.rows("SELECT count(*) FROM raw_shop.customers") == [(3,)]
+
+
+ORDER_ITEMS = {**ORDERS, "name": "orders__items"}
+ORDER_ITEMS_STEP = step(ORDER_ITEMS, name="items")
+NEIGHBOUR_STEP = step({**ORDERS, "name": "orders_items"}, name="neighbour")
+
+
+@pytest.fixture
+def neighbours(shop) -> Shop:
+    """orders__items loaded beside orders_items, a table of its own."""
+    shop.source_execute(
+        "CREATE TABLE orders__items (id INTEGER PRIMARY KEY, amount INTEGER NOT NULL)",
+        "INSERT INTO orders__items VALUES (1, 10), (2, 20)",
+        "CREATE TABLE orders_items (id INTEGER PRIMARY KEY, amount INTEGER NOT NULL)",
+        "INSERT INTO orders_items VALUES (7, 70), (8, 80), (9, 90), (10, 100)",
+    )
+    shop.light(ORDER_ITEMS_STEP)
+    shop.light(NEIGHBOUR_STEP)
+    return shop
+
+
+def load_order_items(shop: Shop, *, staged: bool):
+    if staged:
+        return shop.heavy(ORDER_ITEMS_STEP, frozenset({"orders__items"}))
+    return shop.light(ORDER_ITEMS_STEP)
+
+
+def assert_neighbour_untouched(shop: Shop) -> None:
+    rows = shop.rows("SELECT id, amount FROM raw_shop.orders_items ORDER BY id")
+    assert rows == [(7, 70), (8, 80), (9, 90), (10, 100)]
+
+
+@pytest.mark.parametrize("staged", [True, False], ids=["staged", "direct"])
+def test_a_double_underscore_table_is_refreshed_and_counted_apart_from_its_neighbour(
+    neighbours, staged
+):
+    neighbours.source_execute(
+        "UPDATE orders__items SET amount = 11 WHERE id = 1",
+        "INSERT INTO orders__items VALUES (3, 30)",
+    )
+
+    result = load_order_items(neighbours, staged=staged)
+
+    rows = neighbours.rows("SELECT id, amount FROM raw_shop.orders__items ORDER BY id")
+    assert rows == [(1, 11), (2, 20), (3, 30)]
+    assert_neighbour_untouched(neighbours)
+    facts = result.load_facts["orders__items"]
+    assert (facts.warehouse_rows_before, facts.warehouse_rows_after) == (2, 3)
+    assert result.rows_loaded == {"orders__items": 3}
+
+
+@pytest.mark.parametrize("staged", [True, False], ids=["staged", "direct"])
+def test_a_retyped_column_is_compared_with_the_double_underscore_table_itself(neighbours, staged):
+    neighbours.source_execute(
+        "DROP TABLE orders__items",
+        "CREATE TABLE orders__items (id INTEGER PRIMARY KEY, amount TEXT NOT NULL)",
+        "INSERT INTO orders__items VALUES (1, 'ten')",
+    )
+
+    load_order_items(neighbours, staged=staged)
+
+    rows = neighbours.rows("SELECT id, amount, amount__v_text FROM raw_shop.orders__items")
+    assert rows == [(1, None, "ten")]
+    nullable = neighbours.rows(
+        "SELECT table_name, is_nullable FROM information_schema.columns "
+        "WHERE table_schema = 'raw_shop' AND column_name = 'amount' ORDER BY table_name"
+    )
+    assert sorted(nullable) == [("orders__items", "YES"), ("orders_items", "NO")]
+    assert_neighbour_untouched(neighbours)
+
+
+def test_a_reload_drops_the_double_underscore_table_and_not_its_neighbour(neighbours):
+    neighbours.adapter().drop_tables_for_reload(
+        ORDER_ITEMS_STEP, ["orders__items"], neighbours.warehouse.connection
+    )
+
+    assert neighbours.columns("raw_shop", "orders__items") == []
+    assert_neighbour_untouched(neighbours)
 
 
 def test_a_staging_copy_left_by_a_killed_run_is_dropped_before_the_next_load(shop):
@@ -478,6 +571,118 @@ def test_a_lost_copy_of_a_table_dlt_renames_is_noticed_too(shop):
     assert shop.rows("SELECT id FROM raw_shop.order_lines") == [(1,)]
 
 
+# Locks, and which errors are tried again
+
+
+@pytest.fixture
+def statements(monkeypatch) -> list[str]:
+    """Every statement sent to the Warehouse, with BEGIN for each transaction opened."""
+    sent: list[str] = []
+
+    def record(client: type) -> None:
+        execute_sql, begin_transaction = client.execute_sql, client.begin_transaction
+
+        def recording_execute(self, sql, *args, **kwargs):
+            sent.append(str(sql))
+            return execute_sql(self, sql, *args, **kwargs)
+
+        def recording_begin(self):
+            sent.append("BEGIN")
+            return begin_transaction(self)
+
+        monkeypatch.setattr(client, "execute_sql", recording_execute)
+        monkeypatch.setattr(client, "begin_transaction", recording_begin)
+
+    record(DuckDbSqlClient)
+    record(Psycopg2SqlClient)
+    return sent
+
+
+def writes(statements: list[str]) -> list[str]:
+    return [sql for sql in statements if not sql.startswith("SELECT")]
+
+
+def test_a_swap_locks_every_visible_table_first_in_one_fixed_order(postgres_shop, statements):
+    children = {"orders": 0, "customers": 0, "orders__items": 0}
+    postgres_shop.warehouse.execute(
+        "CREATE SCHEMA raw_shop",
+        *(f"CREATE TABLE raw_shop.{name} (id BIGINT)" for name in children),
+    )
+    copy = postgres_shop.adapter()._copy(CUSTOMERS_STEP, postgres_shop.warehouse.connection)
+
+    for tables in (children, dict(reversed(children.items()))):
+        statements.clear()
+        copy.swap(tables)
+
+        assert writes(statements)[:2] == [
+            "BEGIN",
+            'LOCK TABLE "raw_shop"."customers", "raw_shop"."orders", "raw_shop"."orders__items" '
+            "IN ACCESS EXCLUSIVE MODE",
+        ]
+
+
+@pytest.mark.parametrize("loaded", [["customers"], []], ids=["one-missing", "both-missing"])
+def test_a_visible_table_that_does_not_exist_yet_is_not_locked(postgres_shop, statements, loaded):
+    both, staged = step(CUSTOMERS, ORDERS), frozenset({"customers", "orders"})
+    if loaded:
+        postgres_shop.light()
+    adapter = postgres_shop.adapter()
+    adapter.sync(both, postgres_shop.source, postgres_shop.warehouse.connection, staged)
+    statements.clear()
+
+    adapter.swap(both, postgres_shop.warehouse.connection, staged)
+
+    locks = [sql for sql in statements if sql.startswith("LOCK")]
+    assert locks == [f'LOCK TABLE "raw_shop"."{name}" IN ACCESS EXCLUSIVE MODE' for name in loaded]
+    assert postgres_shop.customers() == [(1, "a@x"), (2, "b@x"), (3, "c@x")]
+    assert postgres_shop.rows("SELECT count(*) FROM raw_shop.orders") == [(2,)]
+
+
+def test_a_duckdb_swap_sends_the_same_statements_as_before(tmp_path, statements):
+    shop = Shop(tmp_path, DuckDbWarehouse(tmp_path))
+    adapter = staged_change(shop, CUSTOMERS_STEP, STAGED)
+    statements.clear()
+
+    adapter.swap(CUSTOMERS_STEP, shop.warehouse.connection, STAGED)
+
+    begin, emptied, inserted, dropped = writes(statements)
+    assert (begin, emptied) == ("BEGIN", 'DELETE FROM "raw_shop"."customers"')
+    assert inserted.startswith('INSERT INTO "raw_shop"."customers" (')
+    assert dropped == f'DROP SCHEMA IF EXISTS "{COPY}" CASCADE'
+    assert len(statements) == 6
+
+
+def test_a_swap_refused_by_a_data_table_is_not_tried_again(shop, statements):
+    adapter = staged_change(shop, CUSTOMERS_STEP, STAGED)
+    shop.warehouse.execute("CREATE UNIQUE INDEX one_email ON raw_shop.customers (email)")
+    statements.clear()
+
+    assert_swap_fails(shop, adapter, CUSTOMERS_STEP, STAGED)
+
+    assert statements.count("BEGIN") == 1
+    assert shop.customers() == [(1, "a@x"), (2, "b@x"), (3, "c@x")]
+
+
+def test_a_swap_that_clashes_every_time_gives_up_and_keeps_yesterdays_rows(
+    postgres_shop, statements
+):
+    both, staged = step(CUSTOMERS, ORDERS), frozenset({"customers", "orders"})
+    adapter = staged_change(postgres_shop, both, staged)
+    postgres_shop.warehouse.execute(
+        "CREATE FUNCTION raw_shop.clash() RETURNS trigger LANGUAGE plpgsql AS "
+        f"$$ BEGIN RAISE EXCEPTION '{SECRET}' USING ERRCODE = 'deadlock_detected'; END $$",
+        "CREATE TRIGGER clash BEFORE INSERT ON raw_shop.orders "
+        "FOR EACH ROW EXECUTE FUNCTION raw_shop.clash()",
+    )
+    statements.clear()
+
+    assert_swap_fails(postgres_shop, adapter, both, staged)
+
+    assert statements.count("BEGIN") == SWAP_ATTEMPTS
+    assert postgres_shop.customers() == [(1, "a@x"), (2, "b@x"), (3, "c@x")]
+    assert postgres_shop.rows("SELECT count(*) FROM raw_shop.orders") == [(2,)]
+
+
 # Clean-up
 
 
@@ -495,7 +700,7 @@ def test_a_clean_up_failing_after_the_swap_is_harmless_and_the_next_load_drops_t
 
     assert notes == (
         f"The new rows are visible, but the Staging Copy {COPY} could not be dropped; "
-        "the Step's next heavy load drops it",
+        "the Step's next staged load drops it",
     )
     assert {email for _, email in shop.customers()} == {"changed"}
     assert COPY in shop.schemas()
@@ -557,7 +762,7 @@ def test_a_branch_loads_into_its_own_prefixed_staging_copy(shop):
     assert_no_staging_left(shop)
 
 
-def test_a_table_moves_from_heavy_to_light_and_back(shop):
+def test_a_table_moves_from_staged_to_direct_loads_and_back(shop):
     shop.heavy()
     shop.source_execute(
         "ALTER TABLE customers ADD COLUMN tier TEXT", "UPDATE customers SET tier = 'gold'"
@@ -623,7 +828,7 @@ MIXED_STEP = step(CUSTOMERS, PAID_ORDERS)
 
 def dropped_for_staging(tables: str) -> tuple[str, ...]:
     return (
-        f"Dropped an unfinished load for {tables}: heavy tables load through a Staging Copy; "
+        f"Dropped an unfinished load for {tables}: staged tables load through a Staging Copy; "
         "the rows will be read again",
     )
 
@@ -647,13 +852,20 @@ def leave_an_unfinished_direct_load(
 
 
 @pytest.mark.parametrize("normalized", [False, True], ids=["extracted", "normalized"])
-@pytest.mark.parametrize("name", ["customers", "CustomerList"])
+@pytest.mark.parametrize(
+    ("name", "loaded"),
+    [
+        ("customers", "customers"),
+        ("CustomerList", "customer_list"),
+        ("customer__list", "customer__list"),
+    ],
+)
 def test_a_leftover_of_a_staged_table_is_dropped_before_the_load_and_never_comes_back(
-    shop, name, normalized
+    shop, name, loaded, normalized
 ):
-    shop.source_execute("CREATE TABLE CustomerList AS SELECT * FROM customers")
+    if name != "customers":
+        shop.source_execute(f"CREATE TABLE {name} AS SELECT * FROM customers")
     sync_step, staged = step({**CUSTOMERS, "name": name}), frozenset({name})
-    loaded = "customers" if name == "customers" else "customer_list"
     shop.light(sync_step)
     shop.source_execute(f"INSERT INTO {name} VALUES (99, 'ghost')")
     leave_an_unfinished_direct_load(shop, sync_step, name, normalized=normalized)
@@ -717,7 +929,7 @@ def test_a_leftover_read_under_other_pii_settings_keeps_its_own_note(shop):
     assert "it was read under different pii: settings" in note
 
 
-def test_a_light_full_refresh_still_finishes_a_leftover(shop):
+def test_a_direct_full_refresh_still_finishes_a_leftover(shop):
     shop.light()
     leave_an_unfinished_direct_load(shop, CUSTOMERS_STEP, "customers")
 
@@ -761,3 +973,238 @@ def test_a_failure_while_settling_is_reported_without_driver_text(shop, monkeypa
         shop.adapter().sync(CUSTOMERS_STEP, shop.source, shop.warehouse.connection, STAGED)
 
     assert str(caught.value) == "Pipeline shop, Step customers, table customers: load failed"
+
+
+# Light tables through a whole Step: measured under the limit, so staged but never batched
+
+INVOICES = {"name": "invoices", "mode": "full_refresh", "primary_key": "id"}
+BILLING = step(CUSTOMERS, INVOICES, name="customers")
+BOTH_LIGHT = frozenset({"customers", "invoices"})
+YESTERDAYS_CUSTOMERS = [(1, "a@x"), (2, "b@x"), (3, "c@x")]
+YESTERDAYS_INVOICES = [(1, "2026-01-01"), (2, "2026-01-02")]
+CHANGED_CUSTOMERS = "UPDATE customers SET email = 'changed'"
+NEW_INVOICE = "INSERT INTO invoices VALUES (7, '2026-02-07 00:00:00')"
+
+
+class FixedNow:
+    def now(self) -> datetime:
+        return datetime(2031, 1, 1, tzinfo=UTC)
+
+
+@pytest.fixture
+def light_shop(shop, monkeypatch) -> Shop:
+    """SQLite keeps no size statistics, so the size is filled in to make every table light."""
+    measured = dlt_sync.measure_table
+
+    def light(*args: object):
+        return replace(measured(*args), rows=3, bytes=300)
+
+    monkeypatch.setattr(dlt_sync, "measure_table", light)
+    shop.source_execute(
+        "CREATE TABLE invoices (id INTEGER, paid_at TIMESTAMP)",
+        "INSERT INTO invoices VALUES (1, '2026-01-01 00:00:00'), (2, '2026-01-02 00:00:00')",
+    )
+    return shop
+
+
+@pytest.fixture
+def table_sets(monkeypatch) -> list[tuple[str, frozenset[str]]]:
+    """The batched tables of every preflight and the staged tables of every load and Swap."""
+    seen: list[tuple[str, frozenset[str]]] = []
+    for name in ("preflight", "sync", "swap"):
+        original = getattr(DltSync, name)
+
+        def recorded(self, *args, original=original, name=name):
+            seen.append((name, args[-1]))
+            return original(self, *args)
+
+        monkeypatch.setattr(DltSync, name, recorded)
+    return seen
+
+
+def run_light(
+    shop: Shop, sync_step: SyncStep, adapter: DltSync | None = None, **options: object
+) -> StepReport:
+    store = WarehouseSnapshotStore(shop.project, shop.warehouse.kind, environment="dev")
+    planned = PlannedStep(
+        sync_step,
+        shop.source,
+        shop.warehouse.connection,
+        "shop",
+        store,
+        FixedNow(),
+        **options,  # type: ignore[arg-type]
+    )
+    return run_step(planned, adapter or shop.adapter())
+
+
+def passed(report: StepReport) -> StepReport:
+    assert report.status is StepStatus.PASSED, report.error
+    return report
+
+
+def invoices(shop: Shop) -> list[tuple[int, str]]:
+    found = shop.rows("SELECT id, paid_at FROM raw_shop.invoices ORDER BY id")
+    return [(id_, f"{paid_at:%Y-%m-%d}") for id_, paid_at in found]
+
+
+def test_good_light_tables_are_shown_together_by_one_swap(light_shop, table_sets):
+    passed(run_light(light_shop, BILLING))
+    assert light_shop.customers() == YESTERDAYS_CUSTOMERS
+    light_shop.source_execute(CHANGED_CUSTOMERS, NEW_INVOICE)
+    table_sets.clear()
+
+    report = passed(run_light(light_shop, BILLING))
+
+    assert table_sets == [("preflight", frozenset()), ("sync", BOTH_LIGHT), ("swap", BOTH_LIGHT)]
+    assert report.rows_loaded == {"customers": 3, "invoices": 3}
+    assert light_shop.customers() == [(1, "changed"), (2, "changed"), (3, "changed")]
+    assert invoices(light_shop) == [*YESTERDAYS_INVOICES, (7, "2026-02-07")]
+    assert_no_staging_left(light_shop)
+
+
+@pytest.mark.parametrize(
+    ("source_change", "table_change", "baseline", "failed"),
+    [
+        ("INSERT INTO invoices VALUES (8, 'not a date')", {}, None, None),
+        (NEW_INVOICE, {}, None, CheckName.PRIMARY_KEY_UNIQUE),
+        (
+            "DELETE FROM invoices WHERE id = 1",
+            {"checks": [{"type": "min_rows", "count": 100}]},
+            None,
+            "min_rows",
+        ),
+        ("DELETE FROM invoices WHERE id = 1", {}, [5000] * 5, CheckName.VOLUME_ANOMALY),
+    ],
+    ids=["failed-load", "built-in-check", "declared-check", "volume-check"],
+)
+def test_a_failing_second_light_table_keeps_yesterdays_rows_in_both(
+    light_shop, table_sets, source_change, table_change, baseline, failed
+):
+    passed(run_light(light_shop, BILLING))
+    light_shop.source_execute(CHANGED_CUSTOMERS, NEW_INVOICE, source_change)
+    table_sets.clear()
+    changed = step(CUSTOMERS, {**INVOICES, **table_change}, name="customers")
+
+    report = run_light(
+        light_shop,
+        changed,
+        load_baseline=baseline and FakeLoadBaselineReader({"invoices": baseline}),
+    )
+
+    assert report.status is (StepStatus.FAILED if failed is None else StepStatus.CHECK_FAILED)
+    failures = {(c.table, c.check) for c in report.checks if c.status is CheckStatus.FAIL}
+    assert failures == (set() if failed is None else {("invoices", failed)})
+    assert table_sets == [("preflight", frozenset()), ("sync", BOTH_LIGHT)]
+    assert light_shop.customers() == YESTERDAYS_CUSTOMERS
+    assert invoices(light_shop) == YESTERDAYS_INVOICES
+    assert_no_staging_left(light_shop)
+
+
+def test_a_breaking_change_in_the_second_light_table_keeps_yesterdays_rows_in_both(
+    light_shop, table_sets
+):
+    passed(run_light(light_shop, BILLING))
+    light_shop.source_execute(CHANGED_CUSTOMERS, "ALTER TABLE invoices DROP COLUMN paid_at")
+    table_sets.clear()
+
+    report = run_light(light_shop, BILLING)
+
+    assert "Breaking Change in invoices: paid_at dropped" in (report.error or "")
+    assert table_sets == [("preflight", frozenset())]
+    assert light_shop.customers() == YESTERDAYS_CUSTOMERS
+    assert invoices(light_shop) == YESTERDAYS_INVOICES
+    assert_no_staging_left(light_shop)
+
+
+@pytest.mark.parametrize(
+    ("skipped", "status", "left"),
+    [
+        ([], StepStatus.CHECK_FAILED, YESTERDAYS_CUSTOMERS),
+        (["source_not_empty"], StepStatus.PASSED, []),
+    ],
+    ids=["checked", "check-skipped"],
+)
+def test_a_light_table_now_empty_is_emptied_only_when_the_check_is_skipped(
+    light_shop, skipped, status, left
+):
+    skip = {"skip_checks": {"checks": skipped, "reason": "may be empty"}} if skipped else {}
+    table = {**CUSTOMERS, **skip}
+    passed(run_light(light_shop, step(table)))
+    light_shop.source_execute("DELETE FROM customers")
+
+    report = run_light(light_shop, step(table))
+
+    assert report.status is status, report.error
+    assert light_shop.customers() == left
+    assert_no_staging_left(light_shop)
+
+
+@pytest.mark.parametrize("lost_by", ["first-run", "accept-schema"])
+def test_the_swap_creates_the_visible_table_of_a_light_run(light_shop, table_sets, lost_by):
+    if lost_by == "accept-schema":
+        passed(run_light(light_shop, CUSTOMERS_STEP))
+        # What accept-schema does in dev to a table that must be read whole again.
+        light_shop.adapter().drop_tables_for_reload(
+            CUSTOMERS_STEP, ("customers",), light_shop.warehouse.connection
+        )
+    assert light_shop.columns("raw_shop", "customers") == []
+    table_sets.clear()
+
+    passed(run_light(light_shop, CUSTOMERS_STEP))
+
+    assert table_sets == [("preflight", frozenset()), ("sync", STAGED), ("swap", STAGED)]
+    assert light_shop.customers() == YESTERDAYS_CUSTOMERS
+    assert_no_staging_left(light_shop)
+
+
+def test_a_light_run_after_a_warehouse_switch_is_swapped_into_the_new_warehouse(
+    light_shop, table_sets
+):
+    state_dir = local_state_dir(light_shop.project, "dev")
+    ensure_warehouse_identity(state_dir, "old")
+    passed(run_light(light_shop, CUSTOMERS_STEP))
+    light_shop.warehouse.execute("DROP SCHEMA raw_shop CASCADE")
+    ensure_warehouse_identity(state_dir, "new", tables_absent=lambda: True)
+    adapter = DltSync(
+        light_shop.project,
+        "shop",
+        environment="dev",
+        source_kind="sqlite",
+        warehouse_kind=light_shop.warehouse.kind,
+        warehouse_identity="new",
+    )
+    facts = adapter.heavy_facts(
+        CUSTOMERS_STEP,
+        CUSTOMERS_STEP.tables[0],
+        light_shop.source,
+        light_shop.warehouse.connection,
+    )
+    table_sets.clear()
+
+    passed(run_light(light_shop, CUSTOMERS_STEP, adapter))
+
+    assert facts.warehouse_switched
+    assert table_sets == [("preflight", frozenset()), ("sync", STAGED), ("swap", STAGED)]
+    assert light_shop.customers() == YESTERDAYS_CUSTOMERS
+    assert_no_staging_left(light_shop)
+
+
+def test_a_staged_light_table_changed_to_incremental_loads_all_rows_then_only_new_ones(
+    light_shop, table_sets
+):
+    passed(run_light(light_shop, CUSTOMERS_STEP))
+    light_shop.source_execute("INSERT INTO customers VALUES (4, 'd@x')")
+    incremental = step({**CUSTOMERS, "mode": "incremental", "cursor": "id"})
+    table_sets.clear()
+
+    first = passed(run_light(light_shop, incremental))
+    light_shop.source_execute(
+        "UPDATE customers SET email = 'unseen' WHERE id = 1",
+        "INSERT INTO customers VALUES (5, 'e@x')",
+    )
+    passed(run_light(light_shop, incremental))
+
+    assert first.rows_loaded == {"customers": 4}
+    assert [tables for _, tables in table_sets] == [frozenset()] * 4
+    assert light_shop.customers() == [*YESTERDAYS_CUSTOMERS, (4, "d@x"), (5, "e@x")]

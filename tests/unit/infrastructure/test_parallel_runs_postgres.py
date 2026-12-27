@@ -2,6 +2,8 @@ import multiprocessing
 import queue
 import re
 import sqlite3
+import threading
+import time
 from collections.abc import Callable
 from functools import partial
 from multiprocessing.queues import Queue
@@ -9,6 +11,7 @@ from multiprocessing.synchronize import Barrier, Event
 from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
 from conftest import PostgresWarehouse
 from dlt.destinations.impl.postgres.sql_client import Psycopg2SqlClient
@@ -255,6 +258,182 @@ def test_a_clean_up_never_drops_the_copy_another_pipeline_is_loading(
     assert outcomes == {"customers": [None, met], "orders": [None, met]}
     assert postgres_warehouse.rows("SELECT count(*) FROM raw_shop.customers") == [(3,)]
     assert postgres_warehouse.rows("SELECT count(*) FROM raw_shop.orders") == [(3,)]
+    left = postgres_warehouse.rows("SELECT schema_name FROM information_schema.schemata")
+    assert not [name for (name,) in left if name.startswith("heavy_")]
+
+
+# 1c. Swaps that clash with another transaction
+
+
+def _connect(warehouse: ResolvedConnection) -> psycopg.Connection:
+    return psycopg.connect(
+        host=warehouse.host,
+        port=warehouse.port,
+        dbname=warehouse.database,
+        user=warehouse.user,
+        password=warehouse.password,
+        autocommit=True,
+    )
+
+
+def _until_a_session_waits_for_a_lock(warehouse: ResolvedConnection) -> None:
+    deadline = time.monotonic() + WAIT
+    with _connect(warehouse) as watcher:
+        while not watcher.execute(
+            "SELECT 1 FROM pg_stat_activity "
+            "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        ).fetchone():
+            assert time.monotonic() < deadline, "no session ever waited for a lock"
+            time.sleep(0.01)
+
+
+def _staging_adapter(project: Path, pipeline: str) -> DltSync:
+    return DltSync(
+        project, pipeline, environment="stage", source_kind="sqlite", warehouse_kind="postgres"
+    )
+
+
+def _first_swap(
+    project: Path,
+    table: dict[str, object],
+    source: ResolvedConnection,
+    warehouse: ResolvedConnection,
+    loaded: Barrier,
+    schema_created: Event,
+    results: Queue,
+) -> None:
+    """The customers Swap creates raw_shop and stays open until the orders Swap waits for it."""
+    name = str(table["name"])
+    staged = frozenset({name})
+    adapter = _staging_adapter(project, f"{name}_sync")
+    execute_sql = Psycopg2SqlClient.execute_sql
+    met: list[str] = []
+
+    def meeting(self, sql, *args, **kwargs):
+        if not str(sql).startswith('CREATE SCHEMA IF NOT EXISTS "raw_shop"'):
+            return execute_sql(self, sql, *args, **kwargs)
+        met.append("create schema")
+        if name == "customers":
+            execute_sql(self, sql, *args, **kwargs)
+            schema_created.set()
+            _until_a_session_waits_for_a_lock(warehouse)
+            met.append("other swap waits")
+            return None
+        assert schema_created.wait(WAIT)
+        return execute_sql(self, sql, *args, **kwargs)
+
+    def load_and_swap() -> None:
+        adapter.sync(sync_step(table), source, warehouse, staged)
+        loaded.wait(WAIT)
+        Psycopg2SqlClient.execute_sql = meeting
+        adapter.swap(sync_step(table), warehouse, staged)
+
+    results.put((name, outcome(load_and_swap), met))
+
+
+def test_two_first_swaps_creating_one_raw_schema_at_once_both_pass(
+    tmp_path: Path, postgres_warehouse: PostgresWarehouse
+) -> None:
+    source = make_source(tmp_path / "shop.db", rows=3)
+    loaded, schema_created, results = SPAWN.Barrier(2), SPAWN.Event(), SPAWN.Queue()
+    swappers = [
+        SPAWN.Process(
+            target=_first_swap,
+            args=(
+                tmp_path,
+                table,
+                source,
+                postgres_warehouse.connection,
+                loaded,
+                schema_created,
+                results,
+            ),
+        )
+        for table in (CUSTOMERS, {**ORDERS, "mode": "full_refresh", "cursor": None})
+    ]
+    for swapper in swappers:
+        swapper.start()
+    try:
+        outcomes = {name: rest for name, *rest in (results.get(timeout=WAIT) for _ in swappers)}
+    finally:
+        stop(swappers)
+
+    # Postgres refuses the second CREATE SCHEMA in spite of its IF NOT EXISTS, so it is sent twice.
+    assert outcomes == {
+        "customers": [None, ["create schema", "other swap waits"]],
+        "orders": [None, ["create schema", "create schema"]],
+    }
+    ids = [(1,), (2,), (3,)]
+    assert postgres_warehouse.rows("SELECT id FROM raw_shop.customers ORDER BY id") == ids
+    assert postgres_warehouse.rows("SELECT id FROM raw_shop.orders ORDER BY id") == ids
+
+
+@pytest.mark.parametrize(
+    ("reader_timeout", "reader_error", "swap_attempts"),
+    [("30s", None, 2), ("10ms", psycopg.errors.DeadlockDetected, 1)],
+    ids=["swap-cancelled", "reader-cancelled"],
+)
+def test_a_swap_that_deadlocks_with_a_reader_still_swaps_every_table(
+    tmp_path: Path,
+    postgres_warehouse: PostgresWarehouse,
+    monkeypatch: pytest.MonkeyPatch,
+    reader_timeout: str,
+    reader_error: type[Exception] | None,
+    swap_attempts: int,
+) -> None:
+    """Postgres cancels the side whose deadlock_timeout ends first; the Swap has the default 1s."""
+    warehouse = postgres_warehouse.connection
+    both = SyncStep.model_validate(
+        {
+            "name": "load_both",
+            "source": "shop",
+            "tables": [CUSTOMERS, {**ORDERS, "mode": "full_refresh", "cursor": None}],
+        }
+    )
+    staged = frozenset({"customers", "orders"})
+    adapter = _staging_adapter(tmp_path, "shop_sync")
+    adapter.sync(both, make_source(tmp_path / "shop.db", rows=3), warehouse, staged)
+    adapter.swap(both, warehouse, staged)
+    adapter.sync(both, make_source(tmp_path / "shop.db", rows=5), warehouse, staged)
+
+    locks: list[str] = []
+    execute_sql = Psycopg2SqlClient.execute_sql
+
+    def recording(self, sql, *args, **kwargs):
+        if str(sql).startswith("LOCK TABLE"):
+            locks.append(sql)
+        return execute_sql(self, sql, *args, **kwargs)
+
+    monkeypatch.setattr(Psycopg2SqlClient, "execute_sql", recording)
+    holds_orders = threading.Event()
+    reader_errors: list[type[Exception] | None] = []
+
+    def read_orders_then_customers() -> None:
+        with _connect(warehouse) as reader:
+            reader.execute(f"SET deadlock_timeout = '{reader_timeout}'")
+            try:
+                with reader.transaction():
+                    reader.execute("SELECT count(*) FROM raw_shop.orders")
+                    holds_orders.set()
+                    _until_a_session_waits_for_a_lock(warehouse)
+                    reader.execute("SELECT count(*) FROM raw_shop.customers")
+                reader_errors.append(None)
+            except psycopg.Error as error:
+                reader_errors.append(type(error))
+
+    reading = threading.Thread(target=read_orders_then_customers)
+    reading.start()
+    try:
+        assert holds_orders.wait(WAIT)
+        adapter.swap(both, warehouse, staged)
+    finally:
+        reading.join(WAIT)
+
+    assert reader_errors == [reader_error]
+    assert len(locks) == swap_attempts
+    ids = [(row,) for row in range(1, 6)]
+    assert postgres_warehouse.rows("SELECT id FROM raw_shop.customers ORDER BY id") == ids
+    assert postgres_warehouse.rows("SELECT id FROM raw_shop.orders ORDER BY id") == ids
     left = postgres_warehouse.rows("SELECT schema_name FROM information_schema.schemata")
     assert not [name for (name,) in left if name.startswith("heavy_")]
 

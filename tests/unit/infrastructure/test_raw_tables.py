@@ -96,6 +96,30 @@ def test_a_table_is_dropped_with_its_child_tables_under_its_normalized_name(clie
     assert tables(client) == {"orders"}
 
 
+def test_a_double_underscore_table_is_dropped_apart_from_its_neighbour(client):
+    create(
+        client,
+        "raw_shop",
+        orders__items=MAIN,
+        orders__items__tags=CHILD,
+        orders_items=MAIN,
+        orders_items__tags=CHILD,
+    )
+
+    assert child_tables(client, "orders__items") == {"orders__items__tags"}
+    drop_loaded_table(client, "orders__items")
+
+    assert tables(client) == {"orders_items", "orders_items__tags"}
+
+
+def test_a_dropped_table_leaves_a_separately_synced_double_underscore_table(client):
+    create(client, "raw_shop", orders=MAIN, orders__items=MAIN)
+
+    drop_loaded_table(client, "orders")
+
+    assert tables(client) == {"orders__items"}
+
+
 def test_child_tables_left_without_their_main_table_are_dropped(client):
     create(client, "raw_shop", orders__items=CHILD)
 

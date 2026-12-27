@@ -16,7 +16,7 @@ from adops.domain.branch_environment import BRANCH_PREFIX, STAGE
 from adops.infrastructure.dlt_state_folder import ensure_warehouse_identity
 from adops.infrastructure.warehouse_connections import (
     DEFAULT_LAYOUT,
-    NAMING,
+    loaded_table_name,
     local_state_dir,
     warehouse_client,
     warehouse_destination,
@@ -127,8 +127,7 @@ class WarehouseSchemaAdmin:
         if not tables:
             return False
         wanted = {
-            (DEFAULT_LAYOUT.raw(source), NAMING.normalize_table_identifier(table))
-            for source, table in tables
+            (DEFAULT_LAYOUT.raw(source), loaded_table_name(table)) for source, table in tables
         }
         schemas = sorted({schema for schema, _ in wanted})
         try:

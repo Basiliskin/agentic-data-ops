@@ -351,6 +351,7 @@ def test_facts_for_every_table_are_asked_before_preflight_and_sync():
         ("heavy_facts", "order_items"),
         ("preflight", "orders"),
         ("sync", "orders"),
+        ("swap", "orders"),
     ]
 
 
@@ -763,11 +764,69 @@ SAMPLED_EMAIL = SampledPiiCount("customers", "email", "email", 3, 3, False)
 FIRST_CUSTOMERS = {("shop", "shop", "customers"): TableShape(TABLE_TYPES["customers"])}
 
 
-def test_the_staged_tables_are_the_heavy_full_refresh_ones():
+def test_the_staged_tables_are_the_full_refresh_ones_light_or_heavy():
     assert judged(1, BOTH_ORDERS_TABLES_BIG).staged_tables == {"order_items"}
-    assert judged(1, {"orders": BIG, "order_items": SMALL}).staged_tables == (frozenset())
-    assert judged(0, {"customers": SMALL}).staged_tables == frozenset()
+    assert judged(1, {"orders": BIG, "order_items": SMALL}).staged_tables == {"order_items"}
+    assert judged(0, {"customers": SMALL}).staged_tables == {"customers"}
     assert judged(2, {}).staged_tables == {"products"}
+
+
+@pytest.mark.parametrize(
+    ("name", "step_index", "facts", "backfill"),
+    [
+        ("customers", 0, replace(SMALL, not_judged=True), None),
+        ("orders", 1, SMALL, None),
+        ("orders", 1, replace(SMALL, warehouse_switched=True), None),
+        (
+            "orders",
+            1,
+            replace(SMALL, cursor_indexed=True, saved_cursor=True, cursor_match_rows=1),
+            None,
+        ),
+        ("orders", 1, replace(SMALL, saved_cursor=True), "orders"),
+        ("customers", 0, SMALL, "customers"),
+    ],
+    ids=[
+        "community",
+        "incremental-first-run",
+        "incremental-after-a-switch",
+        "cursor-run",
+        "backfill",
+        "full-refresh-backfill",
+    ],
+)
+def test_a_small_table_that_is_not_a_plain_full_refresh_is_not_staged(
+    name, step_index, facts, backfill
+):
+    heavy = judged(step_index, {name: facts}, backfill_table=backfill)
+
+    assert name not in heavy.staged_tables
+
+
+@pytest.mark.parametrize(
+    ("facts", "heavy_too"),
+    [
+        ({"orders": SMALL, "order_items": SMALL}, False),
+        ({"orders": BIG, "order_items": SMALL}, False),
+        ({"orders": SMALL, "order_items": BIG}, True),
+        ({"orders": SMALL, "order_items": UNMEASURED}, True),
+    ],
+    ids=["all-light", "heavy-incremental", "heavy", "size-unknown"],
+)
+def test_a_step_stages_a_heavy_table_only_when_a_full_refresh_one_is_heavy(facts, heavy_too):
+    heavy = judged(1, facts)
+
+    assert heavy.staged_tables == {"order_items"}
+    assert heavy.stages_a_heavy_table is heavy_too
+
+
+def test_a_light_table_after_a_warehouse_switch_is_staged_until_a_pii_reload_drops_it():
+    heavy = judged(0, {"customers": replace(SMALL, warehouse_switched=True)})
+    assert heavy.staged_tables == {"customers"}
+
+    heavy.rejudge_reloads({"customers": ReadKind.RELOAD_PII_TIGHTENING})
+
+    assert heavy.staged_tables == frozenset()
 
 
 def test_the_staged_tables_are_judged_again_after_a_pii_reload():
@@ -820,7 +879,7 @@ def test_a_reloaded_incremental_table_never_loads_through_a_staging_copy():
 
     heavy.rejudge_reloads({"orders": ReadKind.RELOAD_PII_CLEANUP})
 
-    assert heavy.staged_tables == frozenset()
+    assert heavy.staged_tables == {"order_items"}
 
 
 def test_a_heavy_table_is_swapped_after_every_check_and_before_its_snapshot_is_saved():
@@ -928,25 +987,98 @@ def test_a_breaking_change_stops_before_anything_is_staged():
     assert store.shapes[("shop", "shop", "customers")] == TableShape(widened)
 
 
-def test_a_light_step_makes_no_swap_or_discard_call():
+def test_a_light_table_is_swapped_after_every_check_and_before_its_snapshot_is_saved():
     sync = RecordingSync()
     step, store = staged_step(sync)
 
     step(sync)
 
-    assert load_events(sync) == [("sync", "customers"), ("save_snapshot", "customers")]
-    assert sync.staged == [("sync", frozenset())]
+    assert load_events(sync) == [
+        ("sync", "customers"),
+        ("swap", "customers"),
+        ("save_snapshot", "customers"),
+    ]
+    assert sync.staged == [("sync", {"customers"}), ("swap", {"customers"})]
     assert store.shapes == FIRST_CUSTOMERS
 
 
-def test_a_failing_light_step_makes_no_discard_call():
+def test_a_failing_light_step_discards_its_staging_copy_and_keeps_the_snapshot():
     sync = RecordingSync(load_facts={"customers": healthy_load(duplicate_keys=2)})
-    step, _ = staged_step(sync)
+    step, store = staged_step(sync)
 
     with pytest.raises(CheckFailedError):
         step(sync)
 
-    assert load_events(sync) == [("sync", "customers")]
+    assert load_events(sync) == [("sync", "customers"), ("discard", "customers")]
+    assert sync.staged[-1] == ("discard", {"customers"})
+    assert store.saves == []
+
+
+INCREMENTAL_ONLY = SyncStep.model_validate(
+    {
+        "name": "orders",
+        "source": "shop",
+        "tables": [
+            {
+                "name": "orders",
+                "mode": "incremental",
+                "primary_key": "id",
+                "cursor": "updated_at",
+            }
+        ],
+    }
+)
+
+
+def test_a_light_step_with_only_incremental_tables_makes_no_swap_call():
+    sync = RecordingSync()
+    step, _ = staged_step(sync, step=INCREMENTAL_ONLY)
+
+    step(sync)
+
+    assert load_events(sync) == [("sync", "orders"), ("save_snapshot", "orders")]
+    assert sync.staged == [("sync", frozenset())]
+
+
+def test_a_failing_light_step_with_only_incremental_tables_makes_no_discard_call():
+    sync = RecordingSync(load_facts={"orders": healthy_load(duplicate_keys=2)})
+    step, _ = staged_step(sync, step=INCREMENTAL_ONLY)
+
+    with pytest.raises(CheckFailedError):
+        step(sync)
+
+    assert load_events(sync) == [("sync", "orders")]
+
+
+BOTH_FULL_REFRESH = PIPELINE.replace("        mode: incremental\n", "        mode: full_refresh\n")
+
+
+def test_a_step_of_light_tables_is_swapped_once_with_no_heavy_treatment():
+    both: SyncStep = load_pipeline(BOTH_FULL_REFRESH).steps[1]  # type: ignore[assignment]
+    sync = RecordingSync(heavy={"orders": SMALL, "order_items": SMALL})
+    slot = RecordingHeavyReadSlot(events=sync.events)
+    reports: list[object] = []
+    step, _ = staged_step(
+        sync,
+        step=both,
+        environment="dev",
+        heavy_slot=slot_access(slot),
+        on_unapproved_reads=lambda *report: reports.append(report),
+    )
+
+    outcome = step(sync)
+
+    assert load_events(sync) == [
+        ("sync", "orders"),
+        ("swap", "orders"),
+        ("save_snapshot", "orders"),
+        ("save_snapshot", "order_items"),
+    ]
+    both_tables = {"orders", "order_items"}
+    assert sync.staged == [("sync", both_tables), ("swap", both_tables)]
+    assert sync.batched == [frozenset()]
+    assert slot.waits == [] and reports == []
+    assert outcome.notes == ()
 
 
 def test_only_the_heavy_full_refresh_table_of_a_mixed_step_is_swapped():
@@ -1073,7 +1205,7 @@ def test_one_refused_table_stops_its_approved_neighbour_and_every_later_step():
     assert result.steps[1].error == (
         REFUSED_START.format(step="orders") + REFUSED_BIG.format(table="order_items")
     )
-    assert load_events(sync) == [("sync", "customers")]
+    assert load_events(sync) == [("sync", "customers"), ("swap", "customers")]
     assert not result.succeeded and not result.retryable
 
 
@@ -1242,13 +1374,13 @@ def reloading_sync(heavy: dict[str, HeavyFacts]) -> RecordingSync:
     return RecordingSync(source_facts={"orders": facts_with_types(NOTED_ORDERS)}, heavy=heavy)
 
 
-def reloading_run(sync: RecordingSync, reports: ReadReports):
+def reloading_run(sync: RecordingSync, reports: ReadReports, pipeline: str = HASHED_NOTE):
     """Runs only the orders Step, whose note column was loaded raw and is hashed from now on."""
     key = ("shop", "shop", "orders")
     store = FakeSnapshotStore({key: TableShape(NOTED_ORDERS)})
     store.treatments[key] = {}
     return run_pipeline(
-        HASHED_NOTE,
+        pipeline,
         STAGE_SETTINGS,
         "stage",
         ENV,
@@ -1258,6 +1390,22 @@ def reloading_run(sync: RecordingSync, reports: ReadReports):
         resume_from="orders",
         on_unapproved_reads=reports,
     )
+
+
+def test_a_light_pii_reload_is_dropped_and_loaded_directly_beside_a_swapped_neighbour():
+    sync = reloading_sync({"orders": SMALL, "order_items": SMALL})
+    pipeline = HASHED_NOTE.replace("        mode: incremental\n", "        mode: full_refresh\n")
+
+    assert reloading_run(sync, ReadReports(), pipeline).succeeded
+
+    assert load_events(sync) == [
+        ("drop_tables_for_reload", "orders"),
+        ("sync", "orders"),
+        ("swap", "orders"),
+    ]
+    assert sync.reloaded == [("orders", ("orders",))]
+    assert sync.staged == [("sync", {"order_items"}), ("swap", {"order_items"})]
+    assert sync.batched == [frozenset(), frozenset()]
 
 
 def test_a_note_from_the_swap_reaches_the_step_report():

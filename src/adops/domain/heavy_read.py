@@ -305,6 +305,15 @@ def needs_staging_load(verdict: HeavyVerdict) -> bool:
     return verdict.outcome in STAGED_OUTCOMES and verdict.kind in STAGED_KINDS
 
 
+LIGHT_STAGED_KINDS = frozenset({ReadKind.FULL_REFRESH, ReadKind.RELOAD_WAREHOUSE_SWITCH})
+
+
+def needs_light_staging_load(verdict: HeavyVerdict) -> bool:
+    """A light whole-table replace loads into a Staging Copy too, but gets no other heavy
+    treatment. A pii, redaction or key reload drops its table first, so it has none to keep."""
+    return verdict.outcome is HeavyOutcome.LIGHT and verdict.kind in LIGHT_STAGED_KINDS
+
+
 def needs_batched_read(verdict: HeavyVerdict) -> bool:
     """A heavy read that replaces a whole table, or starts an Incremental one, is read in
     Batches rather than held in memory; cursor runs and backfills read only part of a table."""

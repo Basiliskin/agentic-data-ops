@@ -1,0 +1,1051 @@
+{
+  "task": "Load light Full Refresh tables (SQL and MongoDB) through the Staging Copy and Swap so a failed Step keeps Yesterday's Table (MAP #56); measured first, 2x gate passed.",
+  "analysis": {
+    "objective": "Load every ordinary light Full Refresh table (SQL and MongoDB) through the existing Staging Copy and Swap, so a Step whose load or Check fails keeps Yesterday's Table, as heavy tables already do.",
+    "successDefinition": "All of these hold: (1) On DuckDB and Postgres Warehouses, a light Full Refresh Step from a SQL Source or MongoDB (Child tables included) that fails in its load, a Built-in or declared Check, a volume Check or on a Breaking Change leaves every one of its staged visible tables with exactly yesterday's rows, and a good run shows the new rows after one Swap transaction. (2) A zero-row light read keeps Yesterday's Table through source_not_empty, and empties the table only when that Check is skipped. (3) On DuckDB, a Step whose staged tables together (light and heavy) do not fit on the disk stops before any Source read, with a clear message and yesterday's rows kept. (4) Light tables still take no Heavy Read Slot, Batches, approval, Heavy Read Stop, Heavy Read Alert or heavy note. (5) pii and key-retype reloads, Community tables and Incremental tables load exactly as before. (6) In a run, rows left by a killed run never reach a staged light table before its Checks, also in a MongoDB Step that mixes light Full Refresh and Incremental tables. (7) ADR-0018, GLOSSARY, README, playbooks, site text and other docs that call the guarantee heavy-only are corrected. (8) Unit tests keep 100% line and branch coverage, staged light loads are proved on real MySQL/MariaDB, SQL Server and MongoDB, all CI jobs are green on one PR, and it is merged only after the user is asked.",
+    "assumptions": [
+      "confirmed: the measurement is done (2026-12-26, whole runs, staged against direct: 0.95x-1.46x, worst +0.22 s on a 100-row table's first run), so the 2x gate has passed and no measuring phase is planned.",
+      "confirmed: on DuckDB the Free-Space Check also covers light staged tables; a Step stops before any read when the copies of all its staged tables will not fit, and yesterday's rows stay.",
+      "confirmed: the horizon ends as one merged PR with all CI jobs green, merged only after asking the user; no version bump, tag or release.",
+      "confirmed: pii and primary-key-retype reloads stay drop-first, Community tables stay unstaged and Incremental tables are not staged (decided in horizon 58).",
+      "confirmed: a staged light read of zero rows behaves as a heavy one does: source_not_empty keeps Yesterday's Table; when that Check is skipped the table is emptied (blocker resolved 2026-12-25).",
+      "confirmed: light staged tables take no Heavy Read Slot, no Batches, no approval and no heavy notes.",
+      "confirmed: a light Full Refresh after a Warehouse Switch is staged too.",
+      "confirmed: there is no setting to opt out of staging light tables.",
+      "The rule is a separate pure domain rule in src/adops/domain/heavy_read.py: outcome LIGHT with kind FULL_REFRESH or RELOAD_WAREHOUSE_SWITCH, on Full Refresh mode tables only. STAGED_OUTCOMES, needs_batched_read and needs_heavy_slot stay heavy-only.",
+      "The existing machinery is reused unchanged in design: the private heavy_<source>_<token> schema per Step, truncate-and-insert staging load, Swap in one transaction after all Checks, and discard on failure. The schema name keeps its heavy_ prefix.",
+      "The Free-Space Check keeps its 1.5x multiplier of the Source-statistics size and its behaviour on an unknown size (go ahead with a note). A LIGHT verdict already requires both rows and bytes to be measured, so light tables add no unknown sizes.",
+      "confirmed: On a Postgres Warehouse a Step with only light staged tables should not gain the note 'Free-Space Check skipped on Postgres' on every run; the note stays for Steps with heavy staged tables.",
+      "Approvals and size limits stay outside the Step Fingerprint, and staging light tables adds no Pipeline setting, so no Step Fingerprint change is expected; a test or a code check should confirm it.",
+      "confirmed: docs say the change comes with the release after 0.16.0, because the site goes live on merge.",
+      "confirmed: accept-schema replaying a neighbour MongoDB table's leftover stays an old, documented gap.",
+      "confirmed: the Swap retries deadlocks on Postgres, and the Sync port keeps its signature (candid review changes)."
+    ],
+    "risks": [
+      "MongoDB preflight takes its staged set from the batched set (dlt_sync.py _preflight_collection: Full Refresh tables whose name is in batched). Light tables will be staged but not batched, so in a Step that also has an Incremental collection a killed run's leftover rows could be replayed over the visible light table before any Check. Sync.preflight must learn the staged set separately from the batched set.",
+      "Light Full Refresh is the default path for most Pipelines, so a fault in the Staging Copy or Swap now reaches nearly every user, not only those with heavy tables.",
+      "If the light rule is added by widening STAGED_OUTCOMES or needs_staging_load, light tables could also get Batches, and light pii or key-retype reloads could become staged; the rules must stay separate, with tests for each excluded case.",
+      "The Free-Space Check sums every staged table in the Step, so a DuckDB Step that ran before on a nearly full disk can now stop before reading, in stage and prod too. The message and upgrade notes must explain it.",
+      "The 1.5x multiplier was measured on a 1M-row table. Small tables carry fixed DuckDB file overhead (10 tables of 1,000 rows peaked at 10.8 MB staged against 6.2 MB direct), so many tiny tables may need more than the estimate says.",
+      "When a Step has a drop-first reload, the Free-Space Check runs a second time after the drop. With light tables counted, a disk that fills between the two checks could stop the Step after the reloaded table is gone. The promise 'yesterday's rows stay' does not cover reloaded tables.",
+      "The table at the 1M-row light limit, failed runs and many repeats at 300,000 rows were not measured; the end size of the DuckDB file was up to about 2.7x the direct one in one case (38.0 against 14.4 MB).",
+      "A Staging Copy left by a killed run or failed clean-up is dropped only by that Step's next staged load; more Steps can now leave one behind, and a renamed or removed Step never cleans up. Texts that say 'next heavy load' become wrong.",
+      "Several Pipelines can now stage and Swap in parallel on Postgres far more often; two Pipelines creating the same raw schema in their first Swap may collide (known, no retry today).",
+      "Many unit tests and fakes expect no swap or discard events for light tables and will change; an expectation updated without thought could hide a real regression. The known SQL fault for table names with '__' (measured as 0 rows) could matter more once the Swap relies on row counts, so it must be checked for data loss.",
+      "ADR-0018 and other decisions from horizons 44 and 55 still say only heavy tables are staged. The horizon 58 decision supersedes that part; the docs must be corrected without weakening the Incremental and Community parts.",
+      "CI limits (15 minutes per connector job, 30 minutes per e2e job) and known timing-sensitive tests could delay a green PR; the connector tests must stay small."
+    ],
+    "outOfScope": [
+      "Version bump, tag, PyPI release: the user chose to end at a merged PR.",
+      "A new measuring phase: the measurement is done and the 2x gate passed.",
+      "Making pii and primary-key-retype reloads keep Yesterday's Table: they stay drop-first by user choice, because old values must not remain.",
+      "Staging Community tables: their size is never judged and the user chose to leave them unstaged.",
+      "Staging Incremental tables, their first runs and backfills: a Staging Copy would lose the cursor or has no table to keep.",
+      "Heavy Read Slot, Batches, approvals, stops and alerts for light tables: those protect the Source from big reads, which light reads are not.",
+      "An opt-out setting for light staging: no need shown, and it would add a second path to maintain.",
+      "A Free-Space Check on Postgres Warehouses: the server may be remote with no disk access, so it stays skipped.",
+      "A separate DuckDB staging file or releasing the DuckDB lock during a load: earlier rounds deferred both and nothing here needs them.",
+      "Automatic clean-up of Staging Copies left by renamed or removed Steps: document the limit; it needs its own design.",
+      "Renaming the heavy_ staging schema or the heavy_read modules: names only, and a schema rename would strand existing leftovers.",
+      "General refactoring of the loaders, or a fix for '__' table names beyond what is needed to avoid data loss through the Swap: separate old issues."
+    ],
+    "domainShape": "business",
+    "domainShapeReason": "The task changes a guarantee and its rules in adops's own domain (which Sync tables are staged, when a Step stops, what a failed Check leaves visible), and those rules live in the pure domain layer.",
+    "ubiquitousLanguage": [
+      {
+        "term": "Light table",
+        "meaning": "A Sync table whose measured size is within the Heavy Limit; here, a Full Refresh one that will now be staged."
+      },
+      {
+        "term": "Full Refresh",
+        "meaning": "The Sync mode that replaces a table's whole contents on every run."
+      },
+      {
+        "term": "Staging Copy",
+        "meaning": "The hidden, per-Step schema in the Warehouse that new rows load into before anyone can see them."
+      },
+      {
+        "term": "Swap",
+        "meaning": "The one transaction that replaces the visible tables' rows with the Staging Copy's after every Check has passed."
+      },
+      {
+        "term": "Yesterday's Table",
+        "meaning": "The visible table as the last successful run left it, which a failed Step must keep."
+      },
+      {
+        "term": "Free-Space Check",
+        "meaning": "The rule that stops a Step before any read when a DuckDB Warehouse's disk cannot hold the copies of all its staged tables."
+      },
+      {
+        "term": "Drop-first reload",
+        "meaning": "A reload after a pii or primary-key change that drops the visible table before loading, so it does not keep Yesterday's Table."
+      },
+      {
+        "term": "Heavy Read",
+        "meaning": "A read over the Heavy Limit, or of unknown size, which alone needs an approval, the Heavy Read Slot and Batches."
+      }
+    ]
+  },
+  "discoveryFindings": [
+    {
+      "area": "measurement",
+      "finding": "# Measurement, 2026-12-26 (throwaway script, whole runs through run_and_record, commit a0012c6)\nMachine: Apple Silicon Mac, 10 CPUs. Real postgres:17 and mongo:8 in Docker as Source; Warehouse DuckDB file or Postgres 17.\nStaged mode = today's staged path with needs_staging_load also true for LIGHT tables (nothing else changed).\nColumns: first run s; median repeat s [min-max]; swap s; peak MB (DuckDB file+wal or pg_database_size); end MB.\nGate: more than 2x -> stop and ask. Result: PASSED (0.95x-1.46x; worst is a 100-row table's first run, +0.22 s).\nNot measured: a table at the 1M-row limit; failed runs; 300k rows has one repeat only.\npg 1x100 duckdb direct 0.49 / 0.50, staged 0.71 / 0.57 (1.46x first, 1.14x repeat)\npg 1x100 postgres direct 0.49 / 0.49, staged 0.66 / 0.64 (1.36x first, 1.32x repeat)\npg       10x1000 duckdb   direct    4.48       4.60 [4.54-4.81]   0.00     6.2    5.5\npg       10x1000 duckdb   staged    4.66       4.76 [4.61-4.79]   0.04    10.8   10.8\n                 duckdb   ratio: first 1.04x, repeat 1.03x, +0.16s\npg       10x1000 postgres direct    4.04       4.18 [4.14-4.50]   0.00    13.7   13.6\npg       10x1000 postgres staged    3.95       4.23 [4.17-4.28]   0.04    13.4   10.6\n                 postgres ratio: first 0.98x, repeat 1.01x, +0.04s\npg       1x50000 duckdb   direct    4.30       4.30 [4.25-4.33]   0.00    10.7    4.7\npg       1x50000 duckdb   staged    4.63       4.36 [4.36-4.38]   0.03     8.4    8.4\n                 duckdb   ratio: first 1.07x, repeat 1.02x, +0.07s\npg       1x50000 postgres direct    2.45       2.44 [2.42-2.52]   0.00    32.6   29.2\npg       1x50000 postgres staged    2.46       2.40 [2.37-2.42]   0.05    32.3   16.4\n                 postgres ratio: first 1.00x, repeat 0.98x, +-0.04s\nmongo      1x100 duckdb   direct    0.44       0.53 [0.52-0.60]   0.00     3.7    3.7\nmongo      1x100 duckdb   staged    0.64       0.64 [0.63-0.70]   0.01     3.4    2.9\n                 duckdb   ratio: first 1.43x, repeat 1.19x, +0.10s\nmongo      1x100 postgres direct    0.51       0.53 [0.53-0.68]   0.00     8.4    8.4\nmongo      1x100 postgres staged    0.70       0.61 [0.58-0.71]   0.01     8.4    8.2\n                 postgres ratio: first 1.37x, repeat 1.14x, +0.08s\nmongo    1x10000 duckdb   direct    2.05       2.14 [2.12-2.25]   0.00     6.3    3.9\nmongo    1x10000 duckdb   staged    2.19       2.29 [2.28-2.39]   0.02     6.3    5.0\n                 duckdb   ratio: first 1.07x, repeat 1.07x, +0.15s\nmongo    1x10000 postgres direct    1.99       1.96 [1.95-2.00]   0.00    17.2   17.0\nmongo    1x10000 postgres staged    1.93       2.01 [2.01-2.11]   0.02    15.9   11.3\n                 postgres ratio: first 0.97x, repeat 1.03x, +0.05s\nmongo     5x1000 duckdb   direct    2.68       3.12 [3.08-3.16]   0.00     6.1    5.8\nmongo     5x1000 duckdb   staged    2.95       3.40 [3.40-3.40]   0.04    10.8   10.8\n                 duckdb   ratio: first 1.10x, repeat 1.09x, +0.28s\nmongo     5x1000 postgres direct    2.98       3.16 [3.14-3.18]   0.00    13.9   13.9\nmongo     5x1000 postgres staged    2.93       3.28 [3.23-3.33]   0.04    13.0   10.3\n                 postgres ratio: first 0.98x, repeat 1.04x, +0.12s\npg      1x300000 duckdb   direct   23.08      23.27 [23.27-23.27]   0.00    14.2   14.4\npg      1x300000 duckdb   staged   23.57      23.36 [23.36-23.36]   0.15    38.0   38.0\n                 duckdb   ratio: first 1.02x, repeat 1.00x, +0.09s\npg      1x300000 postgres direct   11.84      11.91 [11.91-11.91]   0.00   189.3  132.5\npg      1x300000 postgres staged   11.20      11.46 [11.46-11.46]   0.25   168.9   58.2\n                 postgres ratio: first 0.95x, repeat 0.96x, +-0.46s\nDuckDB file over 12 runs, 1x40000 rows, end MB: direct 4.2-4.5, staged 4.5-7.6, no growth trend; peak up to 9.4 direct, 12.6 staged.\n",
+      "implication": "The 2x gate passed (0.95x-1.46x), so no measuring phase is needed; quote these numbers in ADR-0018."
+    },
+    {
+      "area": "needs: single place that decides staging",
+      "finding": "present. domain/heavy_read.py:287-311 holds STAGED_OUTCOMES, STAGED_KINDS, needs_staging_load and needs_batched_read. HeavyReads.staged_tables (application/heavy_reads.py:184-192) adds the Full Refresh mode filter. staged_in_order (:203) and staged_bytes (:208) derive from it; batched_tables (:195) and needs_slot (:176) do not. The only src consumers are run_pipeline.py:468, 491, 497, 564 and 571.",
+      "filePath": "src/adops/application/heavy_reads.py",
+      "implication": "Add a separate pure rule (LIGHT + FULL_REFRESH or RELOAD_WAREHOUSE_SWITCH) and OR it into staged_tables only. Batches, Slot, approvals, stops, alerts and heavy notes then stay heavy-only. Everything reading staged_tables (sync, swap, discard, Free-Space Check) picks up light tables automatically."
+    },
+    {
+      "area": "needs: load, swap and discard work for a staged but not batched table",
+      "finding": "present, by code reading. SQL _load_staged never looks at batched (sql_table_load.py:115-133). Mongo preflight with batched=False keeps the documents in memory (mongo_feed.py:128-130) and _load_staged_documents uses fed.resource either way (document_load.py:86-117). measurement.md says the staged mode was run on Postgres and Mongo Sources with only needs_staging_load widened to LIGHT, so batched stayed false there.",
+      "filePath": "src/adops/infrastructure/document_load.py",
+      "implication": "No loader change is needed. Existing Mongo staged tests pass STAGED as batched too (test_mongo_batches.py:98-101), so add a staged-but-not-batched Mongo test with Child tables."
+    },
+    {
+      "area": "conflict: Mongo preflight derives the staged set from batched",
+      "finding": "_preflight_collection computes staged as Full Refresh tables in `batched` (dlt_sync.py:368-371) and settles the leftover there. In a Mongo Step mixing a light Full Refresh and an Incremental collection, the light one would be missing from that list, so _finish_pending_load replays the package into the visible table (pending_load.py:128-139). _sync_documents then sees `settled` is not None and skips the staged-aware settle (dlt_sync.py:390-398). An all-Full-Refresh Mongo Step is safe (returns at :359-360, settled at :397), and so is SQL (:211-213).",
+      "filePath": "src/adops/infrastructure/dlt_sync.py",
+      "implication": "Must be fixed in or before the phase that turns the light rule on. After the change light tables stop entering the Step's own pipeline, so the leftover mostly comes from a run killed before the upgrade, or from a table that was Incremental or pii-reloaded. The first run after upgrade is exactly when it can happen. Reuse events_after_a_killed_mixed_run (test_mongo_batches.py ~:607) with batched empty."
+    },
+    {
+      "area": "Sync.preflight signature: implementers, fakes, callers",
+      "finding": "Port: ports.py:221-230. Implementer: DltSync.preflight (dlt_sync.py:166), passed on through _preflight_documents (:324) and _preflight_collection (:346). MongoFeed.preflight (mongo_feed.py:96) and CommunityFeed.preflight (community_feed.py:263) are not the port. Callers: run_pipeline.py:468 and :564, accept_schema.py:166. Fakes: tests/unit/application/fakes.py:272, test_dagster_orchestrator.py:145, test_mcp_server.py:193, plus closures with exactly (step, source, warehouse, batched) at test_run_pipeline.py:243 and test_accept_schema.py:118. About 25 direct adapter calls in tests rely on the adapter's default for batched.",
+      "filePath": "src/adops/application/ports.py",
+      "implication": "Option A: add `staged: frozenset[str]` after batched (default empty on the adapter), and update 3 callers, 3 fakes and 2 closures in the same phase. Option B: no port change; in _preflight_collection treat every Full Refresh table of the Step as staged. B looks safe because a light pii reload aborts the leftover anyway (pii_reset.py:31-34) and a dropped leftover is read again, but it hides the rule in the adapter. A matches the port's explicit style."
+    },
+    {
+      "area": "accept-schema can replay a neighbour's leftover",
+      "finding": "accept_schema.py:166 runs preflight on a Step cut down to the one table (_only_step_with, :358-373). For an Incremental Mongo collection that still settles the leftover (dlt_sync.py:368-371), and the staged list cannot name a Full Refresh neighbour that was cut away, so its rows could be replayed into the visible table. The same gap exists today for heavy tables. Inferred from code, not run.",
+      "filePath": "src/adops/application/accept_schema.py",
+      "implication": "Neither signature option fixes this. Decide: fix it narrowly or record it as a known limit. Do not claim killed-run rows can never reach a light table unless it is covered."
+    },
+    {
+      "area": "LIGHT verdict on pii, redaction and key-retype reloads",
+      "finding": "Yes, a reload can be LIGHT: _judge_table_size ignores kind (heavy_read.py:256-272). rejudge_reloads changes the kind to RELOAD_PII_* or RELOAD_REDACTION_CHANGE (heavy_reads.py:152-155) before staged is read at run_pipeline.py:571, so the proposed kind filter excludes them and they drop first and load direct. A reload cause wins over a Warehouse Switch (heavy_reads.py:66-72). Key-retype reloads exist only for Community (run_pipeline.py:627-635), whose verdict is always NOT_JUDGED (heavy_read.py:232). Heavy pii reloads drop first and are then staged, as today.",
+      "filePath": "src/adops/application/heavy_reads.py",
+      "implication": "The rule is enough by itself. Add domain tests over every kind x LIGHT, and an application test that a light pii reload calls sync with an empty staged set for that table. Before the rejudge the table counts as FULL_REFRESH, so the first Free-Space Check includes it; harmless."
+    },
+    {
+      "area": "staging after accept-schema dropped the table",
+      "finding": "In dev or --branch, accept-schema drops the table itself. ADR-0018 says the next run reads it again; by then its accepted shape is saved, so the expected kind is plain FULL_REFRESH and a light one would be staged with no visible table. _swap_table creates it (staging_load.py:203-205). The saved-shape step was not traced line by line.",
+      "filePath": "src/adops/infrastructure/staging_load.py",
+      "implication": "Works, but 'pii reloads stay drop-first' is exact only for reloads found inside a run. Cover the path with one test."
+    },
+    {
+      "area": "first-ever run and Warehouse Switch, visible table absent",
+      "finding": "Kind is FULL_REFRESH or RELOAD_WAREHOUSE_SWITCH (heavy_reads.py:70-74); both are in the proposed rule. Swap creates the raw schema and table with CREATE TABLE AS, then inserts (staging_load.py:203-211); covered by test_staging_load.py:219. A zero-row first read creates no visible table (test_staging_load.py:239). With no visible table visible_types is empty, so no Variant Column is made. switched_away needs the Step's own dlt folder (dlt_state_folder.py:56), and _copy builds that pipeline (dlt_sync.py:294), whose construction makes the folder per the docstring at dlt_state_folder.py:53.",
+      "filePath": "src/adops/infrastructure/staging_load.py",
+      "implication": "No code change needed for either case. After a Switch there is no Yesterday's Table on the new Warehouse, so docs must not promise one. Add a light Switch test (heavy one: test_heavy_reads.py:791)."
+    },
+    {
+      "area": "dlt schema and type knowledge for light staged tables",
+      "finding": "Staged loads compare the Source with the visible table's real columns, not dlt's schema (sql_table_load.py:136-155; document_load.py:41-52), so Variant Columns work the same. test_staging_load.py:560 covers heavy to light and back, test_mongo_batches.py:406 compares staged with light output, and connector test_staged_loads.py:203 mixes both paths over every column type. A Step whose tables are all staged never loads through its own pipeline, so its raw schema gets no _dlt_loads, _dlt_version or _dlt_pipeline_state rows from it.",
+      "filePath": "src/adops/infrastructure/sql_table_load.py",
+      "implication": "No retype work needed. Existing direct-loaded tables move to the Swap in place. Worth one test: a light staged table later changed to Incremental."
+    },
+    {
+      "area": "Free-Space Check: timing and double run",
+      "finding": "First run at run_pipeline.py:463, after heavy_facts and the approval stop, before the Slot and any preflight read. Second run at :560 whenever anything was reloaded, which is AFTER _drop_for_reload (:558). The second check covers all staged tables, not only the reloaded one. test_free_space_check.py:212 pins refusal after the drop.",
+      "filePath": "src/adops/application/run_pipeline.py",
+      "implication": "With light tables counted, a light Full Refresh neighbour can make the second check stop the Step after a pii table is already dropped, while the message says 'yesterday's table is kept'. Cheapest fix: run the second check before _drop_for_reload, next to the refusal at :551-555 that already carries the comment 'Before the first Warehouse change'; then update the event list at test_free_space_check.py:212. Otherwise state the limit."
+    },
+    {
+      "area": "Free-Space Check: exact texts",
+      "finding": "SHORT raises NotEnoughDiskSpaceError with: 'Step {step}: not enough free disk to read {tables}: needs {1.5x} (1.5 x {size} Source size), {free} free; yesterday's table is kept' (free_space.py:41-47); it is not in RETRYABLE_ERRORS (run_pipeline.py:260). UNKNOWN adds: 'Free-Space Check could not measure the Source size or the free disk for {tables}; the read went ahead' (:50-54). Postgres adds: 'Free-Space Check skipped on Postgres' (:57). A repeated note is shown once (run_pipeline.py:506).",
+      "filePath": "src/adops/domain/free_space.py",
+      "implication": "Texts work for light tables. The module docstring (:1) and ports.py:190 say 'heavy'. A Step with many small tables lists every name; acceptable."
+    },
+    {
+      "area": "Free-Space Check: what a light-only Step prints",
+      "finding": "DuckDB with room: nothing. DuckDB short: the Step fails before any read. DuckDB with unmeasurable disk: the UNKNOWN note; the size itself is always known because LIGHT needs both rows and bytes (heavy_read.py:259-265), but one SIZE_UNKNOWN neighbour makes the whole sum None (free_space.py:23-30). Postgres: 'Free-Space Check skipped on Postgres' on every run, because _check_free_space only asks whether any table is staged (run_pipeline.py:491-495).",
+      "filePath": "src/adops/application/run_pipeline.py",
+      "implication": "To keep light-only Postgres Steps quiet, the note needs a heavy-staged condition, e.g. staged_tables & batched_tables (every heavy staged table is batched, test_heavy_read.py:483). This is a visible choice the user has not confirmed. test_free_space_check.py:163 expects no note and no measurement on both Warehouses; its DuckDB case has 0 free bytes and will now refuse."
+    },
+    {
+      "area": "needs: LIGHT means measured",
+      "finding": "present. An unmeasured size is SIZE_UNKNOWN and already staged today. That includes a Postgres Source table never analyzed (reltuples -1, source_statistics.py:25-39 and heavy_read.py:263-264) and every SQLite test Source (table_size returns None for unknown dialects).",
+      "filePath": "src/adops/infrastructure/source_statistics.py",
+      "implication": "Unit tests that run a real DltSync through a planned Step with SQLite already use the staged path and should not change. Tests that must prove LIGHT need explicit facts (MeasuredMongo or fake heavy_facts) or a real analyzed Source."
+    },
+    {
+      "area": "conflict: '__' in SQL table names, name mismatch",
+      "finding": "Checked by snippet: NAMING.normalize_table_identifier('orders__items') = 'orders_items', but dlt names the table with normalize_tables_path = 'orders__items' (dlt json/helpers.py:35-39; compute_table_schema also gave 'orders__items'). adops uses the first form for row counts (sql_table_load.py:92, 133), measurement (warehouse_measurement.py:82), visible types (sql_table_load.py:147), _remember_staged (dlt_sync.py:278), the settle list (dlt_sync.py:272), pii reset (raw_tables.py:113), none_exist (warehouse_schemas.py:130) and Mongo loads (document_load.py:46, 80, 113). So rows_loaded and measured rows are 0 on both paths. SQL table names have no pattern that forbids '__' (pipeline.py:138).",
+      "filePath": "src/adops/infrastructure/sql_table_load.py",
+      "implication": "Names without '__' give the same result from both functions in the samples tried, so switching the main-table lookups to normalize_tables_path is a small shared fix. Community column handling (warehouse_measurement.py:119-124) is a separate matter; leave it."
+    },
+    {
+      "area": "conflict: '__' light tables would silently go stale or empty another table",
+      "finding": "Path by code reading, not run. Normal case: row_count_matches sees 0 against N and fails (checks.py:297-302); staged then discards, so yesterday's rows stay (today the rows land and the Step still fails). If row_count_matches is skipped with a reason: Checks pass, _remember_staged stores {'orders_items': 0}, _swap_table finds no staging columns for 'orders_items' and rows is 0, so StagingCopyLostError is not raised (staging_load.py:191-200). If a visible table named orders_items exists (another table) it is EMPTIED; otherwise nothing happens. clear() then drops the Staging Copy with the real rows and the Step PASSES. Today the same setup does refresh orders__items.",
+      "filePath": "src/adops/infrastructure/staging_load.py",
+      "implication": "Real data-loss and silent-staleness regression for light tables; heavy ones have it already. Fix before enabling the rule: use one correct loaded-name function for the staged names and row counts, or as a minimum keep tables whose two normalized names differ on the direct path. Add a test with row_count_matches skipped and a separate orders_items table present."
+    },
+    {
+      "area": "zero-row light read",
+      "finding": "source_not_empty runs on preflight facts before any load (run_pipeline.py:524-528), so Yesterday's Table stays. When it is skipped, the Swap empties a present visible table (staging_load.py:194-200; test_staging_load.py:228). For Mongo, yesterday's Child tables are listed with 0 rows and are emptied too (document_load.py:102-103).",
+      "filePath": "src/adops/infrastructure/staging_load.py",
+      "implication": "Matches the decided behaviour; needs only a light-path test."
+    },
+    {
+      "area": "first Swaps racing on Postgres",
+      "finding": "_swap_table runs CREATE SCHEMA IF NOT EXISTS (staging_load.py:204). The dlt load has a schema-race retry (pending_load.py:36-57), but the Swap has none: any error becomes SyncFailedError 'swap failed' (staging_load.py:122-130), which is not retryable (run_pipeline.py:260). test_parallel_runs_postgres.py:128 covers two first loads on the direct path only. The race on the Swap is inferred, not reproduced.",
+      "filePath": "src/adops/infrastructure/staging_load.py",
+      "implication": "First runs of new light Pipelines on one Source would now meet it, where today dlt retries. Either retry the Swap on a schema race and add a parallel staged test, or record it as a known limit."
+    },
+    {
+      "area": "tests: assertions that will break, unit",
+      "finding": "About 8 tests. tests/unit/application/test_heavy_reads.py: :344 facts_for_every_table (gains swap), :766 staged_tables_are_the_heavy_full_refresh_ones, :818 reloaded_incremental_never_staged (light order_items becomes staged), :931 light_step_makes_no_swap, :942 failing_light_step_no_discard. test_free_space_check.py:163 (2 params) and :212 if the second check moves. test_run_pipeline.py:5305 (light order_items adds a swap event). Tests on RecordingSync.calls are safe because fakes.py records swap and discard only in events.",
+      "filePath": "tests/unit/application/test_heavy_reads.py",
+      "implication": "Rewrite these on purpose, one by one: invert the light ones and keep a light-only Incremental Step with no swap. A wider failure list than this is a warning sign, not something to bulk-update."
+    },
+    {
+      "area": "tests: domain, adapter-level and Dagster",
+      "finding": "tests/unit/domain/test_heavy_read.py:441, 471 and 483 assert LIGHT is not in needs_staging_load and that every staged read is batched; they stay true if the light rule is a separate function. Adapter tests in test_staging_load.py (:318, :560, :720) and test_mongo_batches.py (:675) pass staged explicitly and stay green. The Dagster RecordingSync returns LIGHT facts and records swap in calls (test_dagster_orchestrator.py:142, :173), but its exact-equality assertion (:355) stops at preflight. Community tests stay unstaged (test_run_pipeline.py:5777).",
+      "filePath": "tests/unit/domain/test_heavy_read.py",
+      "implication": "Adding LIGHT to STAGED_OUTCOMES would break these guards, which is the signal wanted. Names that say 'light' for the direct path become misleading; rename only where touched."
+    },
+    {
+      "area": "tests: connectors and e2e",
+      "finding": "tests/connectors/test_staged_loads.py uses limit None to mean the direct path and asserts no Swap there: :219, :242 and :268 (3 sql_only tests, run per SQL Source) will fail, and the 'direct' ids (:181, :202) lose their meaning. No assertion on _dlt_loads or _dlt_load_id was found in tests/connectors or tests/e2e; test_mongodb_documents.py:321 uses _dlt_id and _dlt_root_id on an updated-document case. In e2e no assertion on swaps or staging was found; tests/e2e/test_demo_sync.py:404 compares whole Warehouse contents, which a Swap should not disturb as staging schemas are dropped.",
+      "filePath": "tests/connectors/test_staged_loads.py",
+      "implication": "Turn limit None into 'light staged' and heavy LIMIT into 'heavy staged', and extend this file for failed Check and failed load on light tables. That proves criterion 8 on real Sources with few new tests and stays inside the 15-minute job limit (g5)."
+    },
+    {
+      "area": "consumers of _dlt_loads and _dlt_load_id",
+      "finding": "None in src: grep finds no use. Freshness alerts and the volume baseline read adops's own load history, outcome 'loaded' only (adops_store.py:530-576), filled from StepReport.rows_loaded (run_pipeline.py:1195-1236). A failed Check still reports the rows it read, as for heavy tables. Tests that touch dlt tables: test_staging_load.py:364-370 and test_parallel_runs_postgres.py:168 (direct adapter load). No template mentions these tables.",
+      "filePath": "src/adops/infrastructure/adops_store.py",
+      "implication": "No code change. User-visible effect: rows of a swapped light table carry a _dlt_load_id that has no row in raw_<source>._dlt_loads (ADR-0018:70), so a user's own dbt join on it returns nothing. Now common, so mention it in the upgrade notes."
+    },
+    {
+      "area": "Step Fingerprint and Run Log",
+      "finding": "heavy and stale_after are excluded from the table's model_dump (pipeline.py:146-148) and the task adds no Pipeline or project setting. Step notes for light tables change only if the Postgres skipped note is left on, if a leftover is dropped, or if clean-up fails.",
+      "filePath": "src/adops/domain/pipeline.py",
+      "implication": "No fingerprint change expected, so no redeploy of unchanged Steps. ADR-0018:131 names this as unmeasured; close that sentence."
+    },
+    {
+      "area": "source strings and docstrings that say heavy-only",
+      "finding": "User-visible: staging_load.py:32-35 'the Step's next heavy load drops it' (asserted at test_staging_load.py:498); pending_load.py:131-134 'heavy tables load through a Staging Copy' (asserted at test_staging_load.py:626 and test_mongo_batches.py:555). Docstrings: staging_load.py:1-7, heavy_reads.py:186 and :196-197, heavy_read.py:303-305, free_space.py:1, ports.py:190, run_lifecycle.py:79, run_pipeline.py:1079.",
+      "filePath": "src/adops/infrastructure/staging_load.py",
+      "implication": "Change both user strings with their three test constants in one phase, e.g. 'next staged load' and 'Full Refresh tables load through a Staging Copy'."
+    },
+    {
+      "area": "docs: README and GLOSSARY",
+      "finding": "README.md:62-66 and :724-727 tie the Staging Copy and Yesterday's Table to heavy Full Refresh; :533 and :543 say 'next heavy load' and 'no longer heavy' inside the 0.15 to 0.16 notes (true for 0.16.0). GLOSSARY.md:94, :377, :417 ('Light tables never use one'), :429, :433 ('A light table has no such guarantee'), and :291 (Volume check: 'A halt does not roll back the loaded rows').",
+      "filePath": "GLOSSARY.md",
+      "implication": "Update the general texts and all six GLOSSARY entries; leave 0.16.0 upgrade notes as history. There is no version bump, so new upgrade notes need an 'unreleased' home or wait for the release horizon. Keep the exceptions: pii reloads, Community, Incremental."
+    },
+    {
+      "area": "docs: ADRs and playbooks",
+      "finding": "ADR-0018 lines 5, 29, 31 ('heavy tables only'), 87 (Free-Space Check), 122 and 125 ('next heavy load', 'no longer heavy'), 131 (deferred 'Routing every replace table through the Swap'). ADR-0004:5 and ADR-0019:5 say only a heavy Full Refresh is staged. ADR-0021:20 and docs/playbooks/promotion.md:467 say a volume halt leaves the loaded rows in the Warehouse, which becomes wrong for Full Refresh tables. docs/playbooks/upgrade-a-server.md:75 and :79 are 0.16.0 notes.",
+      "filePath": "docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md",
+      "implication": "Amend ADR-0018 with a dated fifth round and the measured 0.95x-1.46x, move line 131 out of Deferred, and add short amendments to 0004, 0019 and 0021. ADR-0021 and promotion.md are easy to miss because they never say 'heavy'."
+    },
+    {
+      "area": "docs: site and Skills",
+      "finding": "site/index.html:62-64, :118 and :124 ('light tables still have no Yesterday's Table guarantee'); site/llms-summary.md:37-39, :44 and :58-60. The demo and plain Skills under src/adops/templates never mention staging or Yesterday's Table; their only heavy: hit is adops-build/SKILL.md:94 (Community).",
+      "filePath": "site/index.html",
+      "implication": "Update the feature text. The dated scorecard re-check lines describe released versions, and the site goes live on merge while 0.16.0 is the published version, so word this as coming in the next release or keep the dated lines. No Skill edit needed."
+    },
+    {
+      "area": "guard g10: site and docs publish on merge",
+      "finding": "pages.yml publishes site, ADRs, GLOSSARY and playbooks on push to main (stage0-guards.json g10), but this horizon ends at a merged PR with no release.",
+      "implication": "Docs would describe behaviour PyPI users do not have yet. State the version boundary in the texts, or show the user this gap when asking to merge."
+    },
+    {
+      "area": "guard g1 and g2: coverage and purity",
+      "finding": "100% line and branch coverage applies to src/adops, and domain and application must stay framework-free. The planned changes sit in domain/heavy_read.py, application/heavy_reads.py, run_pipeline.py, ports.py and the infrastructure loaders.",
+      "implication": "Each phase must bring its own tests. The '__' naming decision needs dlt's NAMING, so keep it in infrastructure and not in the domain rule."
+    }
+  ],
+  "repoGuards": [
+    {
+      "id": "g1",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (unit) + pyproject.toml [tool.coverage]",
+      "trigger": "on pull request and push to main",
+      "effect": "blocks",
+      "enforces": "100% line+branch coverage of adops; Postgres tests need ADOPS_TEST_POSTGRES_DSN.",
+      "paths": [
+        "src/adops/**"
+      ],
+      "command": "uv run pytest tests/unit --cov --cov-report=term-missing"
+    },
+    {
+      "id": "g2",
+      "mechanism": "ci-gate",
+      "source": "tests/unit/application/test_application_purity.py, tests/unit/domain/test_domain_purity.py",
+      "trigger": "unit job",
+      "effect": "blocks",
+      "enforces": "Domain and application may not import frameworks, os, pathlib, etc.",
+      "paths": [
+        "src/adops/domain/**",
+        "src/adops/application/**"
+      ]
+    },
+    {
+      "id": "g3",
+      "mechanism": "git-hook",
+      "source": ".githooks/pre-commit (core.hooksPath=.githooks)",
+      "trigger": "pre-commit",
+      "effect": "blocks",
+      "enforces": "Identifier Guard: public IPs, EC2 hostnames, account ids and local .env values in staged docs/site files.",
+      "paths": [
+        "*.md",
+        "docs/**",
+        "site/**"
+      ],
+      "command": "uv run python scripts/identifier_guard.py --staged"
+    },
+    {
+      "id": "g4",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (unit), pages.yml",
+      "trigger": "on pull request and push to main",
+      "effect": "blocks",
+      "enforces": "The same Identifier Guard over all tracked files in scope.",
+      "paths": [
+        "*.md",
+        "docs/**",
+        "site/**"
+      ],
+      "command": "uv run python scripts/identifier_guard.py"
+    },
+    {
+      "id": "g5",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (connector-mysql x2, connector-mssql, connector-mongo, connector-community)",
+      "trigger": "on pull request and push to main",
+      "effect": "blocks",
+      "enforces": "The Connector Test Suite must pass on each real Source, 15 minutes per job.",
+      "paths": [
+        "src/adops/**",
+        "tests/connectors/**"
+      ],
+      "command": "uv run pytest tests/connectors -k <mysql|mssql|mongodb|community>"
+    },
+    {
+      "id": "g6",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (e2e)",
+      "trigger": "on pull request and push to main",
+      "effect": "blocks",
+      "enforces": "Both Docker e2e matrix jobs must pass, 30 minutes each.",
+      "paths": [
+        "src/adops/**",
+        "tests/e2e/**"
+      ],
+      "command": "uv run pytest tests/e2e -m e2e -k <select>"
+    },
+    {
+      "id": "g7",
+      "mechanism": "ci-gate",
+      "source": "pyproject.toml [tool.ruff], ci.yml (unit)",
+      "trigger": "on lint",
+      "effect": "blocks",
+      "enforces": "ruff rules E, F, W, I, B, UP; line length 100.",
+      "paths": [],
+      "command": "uv run ruff check"
+    },
+    {
+      "id": "g8",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (every job)",
+      "trigger": "on pull request and push to main",
+      "effect": "requires",
+      "enforces": "uv.lock must match pyproject.toml.",
+      "paths": [
+        "pyproject.toml",
+        "uv.lock"
+      ],
+      "command": "uv sync --locked"
+    },
+    {
+      "id": "g9",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (unit)",
+      "trigger": "on pull request and push to main",
+      "effect": "requires",
+      "enforces": "A fixed list of Project template files must be in the wheel.",
+      "paths": [
+        "src/adops/templates/**"
+      ],
+      "command": "uv build --wheel"
+    },
+    {
+      "id": "g10",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/pages.yml",
+      "trigger": "on push to main",
+      "effect": "requires",
+      "enforces": "The site build and link check must pass; ADRs, GLOSSARY and playbooks go live on merge.",
+      "paths": [
+        "site/**",
+        "docs/adr/**",
+        "docs/playbooks/**",
+        "GLOSSARY.md"
+      ],
+      "command": "uv run python scripts/build_site.py"
+    },
+    {
+      "id": "g11",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/release.yml",
+      "trigger": "on tag v*",
+      "effect": "requires",
+      "enforces": "Tag must equal __version__; a pushed tag publishes to PyPI.",
+      "paths": [
+        "src/adops/__init__.py"
+      ]
+    }
+  ],
+  "requiredMaterials": [],
+  "phases": [
+    {
+      "id": "fix-loaded-names-with-double-underscore",
+      "order": 0,
+      "name": "Fix row counts for double-underscore table names",
+      "goal": "Make every place that looks up a loaded main table use the exact name dlt (the library that writes rows into the Warehouse) gives it, so a table such as orders__items is counted, checked and swapped under its real name.",
+      "rationale": "adops looks for a table called orders__items under the name orders_items, while dlt really creates orders__items. With staged loading (rows go to a hidden copy first and replace the visible table in one transaction, the Swap) this mismatch can leave the visible table stale, or empty a different table called orders_items. It must be fixed before most tables start to load that way.",
+      "filesAffected": [
+        "src/adops/infrastructure/warehouse_connections.py",
+        "src/adops/infrastructure/sql_table_load.py",
+        "src/adops/infrastructure/document_load.py",
+        "src/adops/infrastructure/raw_tables.py",
+        "src/adops/infrastructure/warehouse_schemas.py",
+        "src/adops/infrastructure/warehouse_measurement.py",
+        "src/adops/infrastructure/dlt_sync.py",
+        "tests/unit/infrastructure/test_staging_load.py",
+        "tests/unit/infrastructure/test_raw_tables.py",
+        "tests/unit/infrastructure/test_warehouse_schemas.py"
+      ],
+      "changes": [
+        "First write a failing test: a staged SQL table orders__items with row_count_matches skipped, next to a separate visible table orders_items; assert the Swap refreshes orders__items and leaves every row of orders_items alone",
+        "Add one small shared function beside NAMING in warehouse_connections.py that returns the loaded table name through NAMING.normalize_tables_path",
+        "Replace all normalize_table_identifier calls on main table names with it: row counts, visible types, staged names, leftover names, measurement, dropping NOT NULL, table reset and the none_exist probe",
+        "Leave column naming as it is, including the Community column handling in warehouse_measurement.py",
+        "Test that row counts and measured rows of orders__items are right on the direct path too, that a reload drops orders__items and not orders_items, and that ordinary and mixed-case names give the same result as before"
+      ],
+      "boundedContext": "Staging Copy",
+      "layer": "infrastructure",
+      "blastRadius": "medium",
+      "inputs": [
+        "Existing Staging Copy and Swap (src/adops/infrastructure/staging_load.py)",
+        "dlt naming rules behind NAMING in warehouse_connections.py"
+      ],
+      "expectedResult": "One shared loaded-table-name function used by every main-table lookup, proved by a test where a staged orders__items is swapped correctly and a separate orders_items keeps its rows.",
+      "dependsOn": [],
+      "guardNotes": [
+        "g1: every changed line and branch is covered by the new and existing unit tests, with the Postgres test Warehouse running",
+        "g2: the function needs dlt, so it stays in infrastructure; domain and application are not touched",
+        "g5: the loaders change, so the connector tests that reach them must still pass; ordinary table names keep the same loaded name",
+        "g7: ruff check passes with the 100-character line limit",
+        "g6: the demo's table names have no double underscore, so both e2e jobs must stay green; confirmed on the final pull request"
+      ],
+      "rubric": [
+        {
+          "id": "no-neighbour-data-loss",
+          "label": "A staged orders__items never touches orders_items",
+          "ruleStatement": "The Swap of a staged SQL table named orders__items refreshes that table and leaves a separate visible table orders_items exactly as it was, also when row_count_matches is skipped. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 8.",
+          "passCriteria": [
+            "A test in tests/unit/infrastructure/test_staging_load.py loads orders__items staged and swaps it while a separate raw table orders_items holds rows; it asserts the new row values of orders__items and the unchanged row values of orders_items",
+            "That test skips row_count_matches with a reason, or calls the adapter's sync and swap directly, so no Check can hide the fault",
+            "With the src changes of this phase reverted, that test fails because orders__items is stale or orders_items is emptied, not because of a setup error",
+            "The test passes on DuckDB and on Postgres (the file's shop fixture runs both)"
+          ],
+          "failureExamples": [
+            "The test asserts only row counts, and both tables happen to hold the same number of rows, so a swap of the wrong table still passes",
+            "The test leaves row_count_matches on, so the Step stops before the Swap and the data-loss path is never run",
+            "Only orders__items is checked; the rows of orders_items are never read back"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "every-main-table-lookup-uses-one-function",
+          "label": "One function names loaded main tables everywhere",
+          "ruleStatement": "Every lookup of a loaded main table gets its name from one shared function in src/adops/infrastructure/warehouse_connections.py that uses NAMING.normalize_tables_path. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 8.",
+          "passCriteria": [
+            "`grep -rn normalize_table_identifier src/adops` prints nothing",
+            "`grep -rn normalize_tables_path src/adops` shows it only inside the shared function",
+            "The shared function is used in sql_table_load.py, document_load.py, raw_tables.py, warehouse_schemas.py, warehouse_measurement.py and dlt_sync.py, including the list of staged names used to settle a leftover and the names remembered for the Swap",
+            "Column names are still built as before: the `_column` function in warehouse_measurement.py has no change in the diff"
+          ],
+          "failureExamples": [
+            "The loaders are changed but WarehouseSchemaAdmin.none_exist still looks for orders_items, so a Warehouse that holds only orders__items is reported as having no raw tables",
+            "The rename is made with a wide search and replace that also changes column names, so Community columns such as region_c are no longer found",
+            "Two helpers with the same body are added in two modules"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "counts-and-resets-are-right",
+          "label": "Counts, Checks and reloads see the real table",
+          "ruleStatement": "Row counts, measured rows, visible types and the drop before a reload all act on orders__items, on the direct path as well as the staged one. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 7.",
+          "passCriteria": [
+            "A direct (not staged) load of orders__items with 3 rows reports rows_loaded 3 and measured warehouse rows 3 in its load facts",
+            "A test drops orders__items for a reload while orders_items is present; afterwards orders__items is gone and orders_items still has its rows",
+            "A test shows that none_exist returns False when the Warehouse holds only orders__items and that table is asked for",
+            "A test covers an accepted type change or a column made nullable on orders__items, so the visible types are read from the right table"
+          ],
+          "failureExamples": [
+            "Only the staged path is tested; the direct path still reports 0 rows for orders__items",
+            "The reset test has no neighbouring orders_items, so dropping the wrong table goes unnoticed",
+            "A parent table named orders is present and its reload also drops the separately synced orders__items"
+          ],
+          "minScore": 7
+        },
+        {
+          "id": "ordinary-names-unchanged",
+          "label": "Ordinary and mixed-case names load as before",
+          "ruleStatement": "Tables without a double underscore keep the loaded name they had, so no existing Warehouse table is orphaned. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 8.",
+          "passCriteria": [
+            "A parametrised test pins the shared function's result for a plain name, a mixed-case name (OrderLines gives order_lines) and a name with a space or symbol",
+            "The existing test for a renamed table, test_a_lost_copy_of_a_table_dlt_renames_is_noticed_too, passes without a changed assertion",
+            "The expected names in the new test are written as literals, or compared with the table names dlt really created, and are not computed with the function under test"
+          ],
+          "failureExamples": [
+            "The test compares the function with NAMING.normalize_tables_path itself, so it can never fail",
+            "Only lower-case names are tested, and a mixed-case table silently moves to another name"
+          ],
+          "minScore": 8
+        }
+      ],
+      "healerHint": "The likeliest miss is one lookup left on the old function, usually none_exist, the settle list in dlt_sync.py or _drop_not_null; grep for normalize_table_identifier, switch the rest to the shared function and add the orders_items neighbour to that lookup's test."
+    },
+    {
+      "id": "protect-visible-tables-before-loading",
+      "order": 1,
+      "name": "Protect visible tables before a staged load starts",
+      "goal": "Make sure that nothing a Step does before its load can change or remove a visible table that is to be swapped: rows left by a killed run are never replayed into a Full Refresh table, and a stop for lack of disk space happens before any table is dropped.",
+      "rationale": "Two steps before the load can break the promise that a failed run keeps yesterday's table. In a MongoDB Step that mixes full-replace and incremental tables, rows left by a killed run are written straight into the visible table unless that table is read in batches, which small tables are not. The second disk-space check also runs only after tables that need a reload were dropped. This is one small slice across the run order and the Sync adapter.",
+      "filesAffected": [
+        "src/adops/infrastructure/dlt_sync.py",
+        "src/adops/application/run_pipeline.py",
+        "tests/unit/infrastructure/test_mongo_batches.py",
+        "tests/unit/application/test_free_space_check.py",
+        "src/adops/infrastructure/pending_load.py (user message only)",
+        "src/adops/application/ports.py (FreeSpace docstring only)",
+        "src/adops/domain/free_space.py (docstring only)",
+        "src/adops/application/run_lifecycle.py (docstring only)",
+        "tests/unit/infrastructure/test_staging_load.py (message constant)"
+      ],
+      "changes": [
+        "Write a failing test first: in a mixed MongoDB Step, a killed run's leftover holds rows of a Full Refresh collection that is staged but not batched; assert none of its rows reach the visible table and the incremental rows are read again",
+        "In DltSync._preflight_collection, treat every Full Refresh table of the Step as staged when the leftover is settled, instead of only the batched ones; leave the Sync port, its callers and the fakes unchanged",
+        "Run the second Free-Space Check before any Warehouse change (before columns are made nullable and before _drop_for_reload), after the reloads have been judged again",
+        "Change the event order pinned in test_free_space_check.py: when space is short, no table was dropped",
+        "Reword the pending_load.py message 'heavy tables load through a Staging Copy' to say 'staged tables', with its two test constants, and the free-disk docstrings in ports.py, free_space.py and run_lifecycle.py, so they are true before and after small tables are staged"
+      ],
+      "boundedContext": "Yesterday's Table",
+      "layer": "cross-cutting",
+      "blastRadius": "medium",
+      "inputs": [
+        "Existing unfinished-load handling (src/adops/infrastructure/pending_load.py)",
+        "Existing Free-Space Check (src/adops/domain/free_space.py)"
+      ],
+      "expectedResult": "A Step that stops or resumes before its load leaves its staged visible tables untouched, proved by the mixed MongoDB leftover test and the no-drop-when-space-is-short test.",
+      "dependsOn": [],
+      "guardNotes": [
+        "g1: both reload branches and both leftover cases have unit tests, so line and branch coverage stays at 100%",
+        "g2: application gains no framework import",
+        "g5: heavy MongoDB Steps behave as before, so the MongoDB connector job must still pass",
+        "g7: ruff check passes with the 100-character line limit",
+        "g6: the demo has no reload that runs short of disk and no MongoDB leftover, so both e2e jobs must stay green; confirmed on the final pull request"
+      ],
+      "rubric": [
+        {
+          "id": "killed-run-rows-stay-out",
+          "label": "A killed run's rows never reach a visible Full Refresh collection",
+          "ruleStatement": "In a run, rows left by a killed run never reach a staged light table before its Checks, also in a MongoDB Step that mixes light Full Refresh and Incremental tables. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 8.",
+          "passCriteria": [
+            "A test in tests/unit/infrastructure/test_mongo_batches.py leaves an unfinished load holding a changed Full Refresh document, then calls preflight and sync on the mixed Step with the collection staged and the batched set empty",
+            "Before any Swap, the test reads the visible collection and its Child table and finds exactly yesterday's rows",
+            "The test fails when _preflight_collection in src/adops/infrastructure/dlt_sync.py is put back to its old form, which takes only batched tables",
+            "The test runs on DuckDB and Postgres and also checks the Step note that names the dropped tables"
+          ],
+          "failureExamples": [
+            "The test passes the same set as staged and as batched, as the current helper does, so it was green before the fix",
+            "The test looks at the visible rows only after the Swap, when leaked rows have already been replaced",
+            "Only the main collection is checked and the leaked Child table rows are missed"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "incremental-rows-not-lost",
+          "label": "Dropping the leftover loses no Incremental rows",
+          "ruleStatement": "When a mixed leftover is dropped, the Incremental collection's cursor moves back and its rows are read again; a leftover with no Full Refresh rows is still finished as before. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 8.",
+          "passCriteria": [
+            "The mixed test asserts that every Incremental document, including those only in the dropped leftover, is in the visible table after the run",
+            "The test asserts the filter of the Incremental read starts at the older cursor value, not at the one the killed run had reached",
+            "A second case with the batched set empty leaves a leftover holding only Incremental rows; it is finished, the Step has no note about it, and the read starts at the newer cursor"
+          ],
+          "failureExamples": [
+            "The cursor is read before the leftover is settled, so the killed run's Incremental rows are skipped for good",
+            "All leftovers of a mixed Step are now dropped, also those with only Incremental rows, and the second case is not tested"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "space-check-before-any-change",
+          "label": "Too little disk stops the Step before anything is dropped",
+          "ruleStatement": "The Free-Space Check that follows a reload decision runs before the first change to the Warehouse, on the tables as judged again after the reload was found. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 8.",
+          "passCriteria": [
+            "In src/adops/application/run_pipeline.py the second call of _check_free_space comes after rejudge_reloads and before both _relax_dropped and _drop_for_reload",
+            "In tests/unit/application/test_free_space_check.py the test of a table that is heavy only as a pii reload now expects no drop_tables_for_reload event, and still expects NotEnoughDiskSpaceError with the 6.0 GB text",
+            "A test or an added assertion shows that no column was made nullable when space was short",
+            "The test in which the reload fits still drops the table, swaps it and asks for the free space once"
+          ],
+          "failureExamples": [
+            "The check is moved above rejudge_reloads, so a table that becomes heavy only through the reload is never counted",
+            "The check is moved between _relax_dropped and _drop_for_reload, so columns are already changed when the Step stops",
+            "The old event list is loosened to a check that the error was raised, so the order is no longer pinned"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "sync-port-unchanged",
+          "label": "The fix stays inside the adapter and the run order",
+          "ruleStatement": "The Sync port keeps its signature: the adapter works out the Full Refresh tables from the Step itself, and the application layer learns nothing about leftovers. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 8.",
+          "passCriteria": [
+            "`git diff` for this phase shows no change in src/adops/application/accept_schema.py or tests/unit/application/fakes.py, and only a docstring change in src/adops/application/ports.py",
+            "The staged list in _preflight_collection depends on each table's mode only, not on the batched argument",
+            "The batched argument still decides alone whether a collection is read in Batches: a preflight with an empty batched set reads no Batch",
+            "run_pipeline.py gains no import from src/adops/infrastructure",
+            "`grep -rn \"heavy tables load through\" src tests` prints nothing"
+          ],
+          "failureExamples": [
+            "Every Full Refresh collection is added to the batched set to reach the same result, so small collections are now read in Batches",
+            "A new optional argument is added to preflight on the adapter only, so the port and the adapter differ"
+          ],
+          "minScore": 8
+        }
+      ],
+      "healerHint": "The likeliest failure is a leftover test that already passed before the fix because it passes the staged collection as batched too; call preflight with an empty batched set, keep the staged set for sync, and read the visible rows before the Swap."
+    },
+    {
+      "id": "make-postgres-swaps-survive-lock-clashes",
+      "order": 2,
+      "name": "Retry a Swap that clashes on Postgres",
+      "goal": "Make a Swap on Postgres succeed when it clashes with something else at the same moment: another Pipeline creating the same new raw schema, or a query that joins two of the Step's tables and deadlocks with it.",
+      "rationale": "The Swap (the transaction that puts new rows into the visible tables) creates the Source's schema on a first run and locks the Step's tables one after another. Postgres can then reject it when another Pipeline creates the same schema, or cancel it to end a deadlock with a reader that holds one table and waits for another. The direct load retries the first case; the Swap retries neither, and once small tables use it, most Steps will go through it.",
+      "filesAffected": [
+        "src/adops/infrastructure/staging_load.py",
+        "tests/unit/infrastructure/test_parallel_runs_postgres.py",
+        "tests/unit/infrastructure/test_staging_load.py"
+      ],
+      "changes": [
+        "Add a two-process test in test_parallel_runs_postgres.py, using the existing barrier helpers, in which both Pipelines reach CREATE SCHEMA for one new raw schema inside their first Swaps",
+        "Add a test in which a reader holds one visible table of a two-table Step and then asks for the other, so the Swap and the reader deadlock; record which side Postgres cancels",
+        "On Postgres, lock all existing visible tables of the Swap in one statement at the start of its transaction, in a fixed order, so the window for a deadlock is short; keep the lock order the same for every Swap",
+        "Retry the whole Swap transaction a bounded number of times, following the direct load's pattern in pending_load.py, only for a deadlock or for the duplicate-schema or duplicate-table error of the first-Swap race; add a retry for the race only if its test reproduces it",
+        "Check which driver error the Swap really raises; dlt's own race test recognises only dlt load errors and may not match a raw driver error",
+        "Test that other Swap errors are not retried and that a clash on every attempt still ends in the existing 'swap failed' error with yesterday's rows kept; DuckDB behaviour is unchanged",
+        "Reword the staging_load.py message 'the Step's next heavy load drops it' to 'next staged load', with its test constant, and the module docstring that names only heavy tables"
+      ],
+      "boundedContext": "Staging Copy",
+      "layer": "infrastructure",
+      "blastRadius": "medium",
+      "inputs": [
+        "Existing parallel-run test helpers (tests/unit/infrastructure/test_parallel_runs_postgres.py)",
+        "Existing bounded retry of the direct load (src/adops/infrastructure/pending_load.py)"
+      ],
+      "expectedResult": "A Swap on Postgres that retries after a clash, proved by a parallel first-Swap test and a reader deadlock test in which every Step's table holds its new rows.",
+      "dependsOn": [],
+      "guardNotes": [
+        "g1: any retry branch (success after a race, attempts used up, other error) has its own test; the Postgres test Warehouse must be running",
+        "g7: ruff check passes with the 100-character line limit",
+        "g2: no domain or application file changes; the retry stays in infrastructure",
+        "g5: connector tests swap on DuckDB, whose statements stay the same, so they must still pass; confirmed on the final pull request",
+        "g6: the Postgres e2e job runs the changed Swap for any table of unknown size and must stay green; confirmed on the final pull request"
+      ],
+      "rubric": [
+        {
+          "id": "deadlock-retry-proved",
+          "label": "A Swap cancelled by a deadlock is retried and succeeds",
+          "ruleStatement": "A Swap that Postgres cancels to end a deadlock runs again as a whole new transaction and leaves the new rows in every table of the Step; a test proves this. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 8.",
+          "passCriteria": [
+            "A test in tests/unit/infrastructure/test_parallel_runs_postgres.py makes a reader hold one visible table of a two-table Step and then ask for the other while the Swap waits; it uses events or barriers, not only sleeps",
+            "The test fixes or records which side Postgres cancels, and at least one test has the Swap as the cancelled side and shows a second attempt",
+            "After the Swap both visible tables hold exactly the new rows, once each, and the Staging Copy schema is gone",
+            "The test for the Swap as the cancelled side fails when the retry is removed"
+          ],
+          "failureExamples": [
+            "Postgres always cancels the reader in the test, so it passes with no retry in the code",
+            "The new lock at the start removes the deadlock from the test, and no other test forces the Swap to be cancelled",
+            "Only the failed statement is run again inside the aborted transaction, which Postgres refuses"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "first-swap-race-tested-honestly",
+          "label": "The first-Swap race is tested and the code matches the result",
+          "ruleStatement": "Two Pipelines whose first Swaps create the same raw schema at the same moment are really run against Postgres. If the clash reproduces, it is retried; if it does not, the phase still passes with the test kept and no retry added for it. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 8.",
+          "passCriteria": [
+            "A two-process test makes both Swaps overlap at CREATE SCHEMA for one new raw schema, with one side sending it while the other side's transaction is still open, and shows that both processes reached that point",
+            "The test asserts that both Pipelines succeed and that each visible table holds its own rows",
+            "If the clash was reproduced: the retry condition matches the error Postgres really raised, and the test fails without that retry",
+            "If the clash was not reproduced: the overlap test is kept and passes, src/adops has no retry branch for a schema or table race, and a comment or docstring at the test says what was tried and seen"
+          ],
+          "failureExamples": [
+            "Both processes meet at a barrier long before the Swap, never overlap, and the race is reported as not reproduced",
+            "A retry for DuplicateSchema is added by assumption, while the overlap raises a UniqueViolation on the schema catalogue, so the real clash still fails the Step",
+            "A race that did not reproduce is still given a retry branch covered only by a made-up error"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "only-clashes-are-retried",
+          "label": "Other errors fail at once and attempts are limited",
+          "ruleStatement": "Only the named clashes are retried, a fixed number of times. Every other error, and a clash on every attempt, ends in the existing error with yesterday's rows kept. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 8.",
+          "passCriteria": [
+            "A test raises a different database error in the Swap, for example a unique or not-null violation on a data table, and counts exactly one attempt",
+            "A test makes every attempt clash: the number of attempts equals the named constant, the error is SyncFailedError ending in 'swap failed', and all visible tables hold yesterday's rows",
+            "The error text shown to the user holds no driver text, host, or row value",
+            "The clash is recognised by the psycopg2 error type or SQLSTATE under dlt's wrapper, not by searching the message text"
+          ],
+          "failureExamples": [
+            "Every DatabaseTransientException is retried, which also covers lost connections and other operational errors",
+            "The retry is placed outside _in_warehouse, where the driver error has already been replaced by SyncFailedError, so it never matches",
+            "StagingCopyLostError is retried, which hides lost rows behind several attempts"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "one-lock-order",
+          "label": "Visible tables are locked together, first and in a fixed order",
+          "ruleStatement": "On Postgres the Swap takes the strong lock it needs on all visible tables that exist, in one statement at the start of its transaction, in an order that does not depend on how the Step lists them. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 7.",
+          "passCriteria": [
+            "The first locking statement in the Swap transaction is one LOCK TABLE that names every existing visible table of the Swap, Child tables included",
+            "The lock mode is ACCESS EXCLUSIVE, the one TRUNCATE needs, so no lock is raised later in the transaction",
+            "A test shows the same lock order for two different orders of the tables",
+            "A test shows that a first run, where some or all visible tables are missing, sends no LOCK for the missing ones and still swaps"
+          ],
+          "failureExamples": [
+            "A weaker lock is taken first and TRUNCATE then raises it, which creates a new way to deadlock with a reader",
+            "A Step with one new table fails because LOCK TABLE names a table that does not exist yet",
+            "The tables are locked in the order of the Step file, so two Swaps of the same tables can still wait for each other"
+          ],
+          "minScore": 7
+        },
+        {
+          "id": "duckdb-and-atomicity-kept",
+          "label": "A retried Swap stays all-or-nothing, and DuckDB is untouched",
+          "ruleStatement": "Each attempt is one complete transaction, and a DuckDB Warehouse runs the same statements as before this phase. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 8.",
+          "passCriteria": [
+            "A test on DuckDB records the statements of a Swap, or raises an error in it, and shows no LOCK statement and exactly one attempt",
+            "The existing tests test_a_failing_insert_on_the_second_table_rolls_back_the_first and test_the_swap_keeps_the_postgres_table_identity pass without changed assertions",
+            "The Staging Copy is dropped only after a successful attempt, so a retry still finds its rows",
+            "`grep -rn \"next heavy load\" src tests` prints nothing"
+          ],
+          "failureExamples": [
+            "The clean-up runs in a finally block between attempts, so the second attempt finds no Staging Copy",
+            "The retry also wraps DuckDB, so a locked file waits through several attempts before it is reported"
+          ],
+          "minScore": 8
+        }
+      ],
+      "healerHint": "The likeliest failure is a deadlock test in which Postgres cancels the reader and not the Swap; give the reader's session a longer deadlock_timeout so the Swap is the one cancelled, and catch the psycopg2 cause inside _in_warehouse before it becomes SyncFailedError."
+    },
+    {
+      "id": "load-light-tables-through-staging-copy",
+      "order": 3,
+      "name": "Load small Full Refresh tables through the Swap",
+      "goal": "Turn on staged loading for light Full Refresh tables (tables measured as within the size limit and fully replaced on each run) from SQL Sources and MongoDB, so a failed load or a failed Check keeps yesterday's table.",
+      "rationale": "Today a small table's new rows become visible before its quality checks run, so a failed run leaves bad or partial data for users. Large tables already avoid this by loading into a hidden copy first. This is one small slice across layers: a rule in the domain and its use in the application; the loading code itself needs no change.",
+      "filesAffected": [
+        "src/adops/domain/heavy_read.py",
+        "src/adops/application/heavy_reads.py",
+        "src/adops/application/run_pipeline.py",
+        "tests/unit/domain/test_heavy_read.py",
+        "tests/unit/application/test_heavy_reads.py",
+        "tests/unit/application/test_free_space_check.py",
+        "tests/unit/application/test_run_pipeline.py",
+        "tests/unit/infrastructure (test_staging_load.py, test_mongo_batches.py)",
+        "tests/connectors/test_staged_loads.py"
+      ],
+      "changes": [
+        "Add a separate pure rule in heavy_read.py: a LIGHT verdict with kind FULL_REFRESH or RELOAD_WAREHOUSE_SWITCH is staged; leave STAGED_OUTCOMES, needs_staging_load, needs_batched_read and needs_heavy_slot as they are",
+        "Use the new rule in HeavyReads.staged_tables only, so light tables get no Heavy Read Slot, Batches, approval, stop, alert or heavy note, and add no setting",
+        "Let the Free-Space Check cover light staged tables on DuckDB, and show 'Free-Space Check skipped on Postgres' only when the Step has a heavy staged table",
+        "Correct the staging docstrings in heavy_reads.py and run_pipeline.py that still say heavy only",
+        "Rewrite the roughly 8 unit tests that expect no Swap for light tables one by one; treat any wider list of failures as a possible regression",
+        "Test every read kind with a LIGHT verdict: pii, redaction and key-retype reloads, Community tables and Incremental tables stay unstaged",
+        "Test failed load, failed Check, Breaking Change, zero rows with and without source_not_empty, first run and Warehouse Switch for light tables, plus a staged but unbatched MongoDB collection with Child tables",
+        "Test a light table loaded after accept-schema dropped it, a staged light table later changed to Incremental, and that the Step Fingerprint does not change"
+      ],
+      "boundedContext": "Yesterday's Table",
+      "layer": "cross-cutting",
+      "blastRadius": "medium",
+      "inputs": [
+        "Correct loaded names from phase fix-loaded-names-with-double-underscore",
+        "Safe leftovers and early space check from phase protect-visible-tables-before-loading",
+        "Swap retry from phase make-postgres-swaps-survive-lock-clashes",
+        "Existing Staging Copy and Swap (src/adops/infrastructure/staging_load.py)"
+      ],
+      "expectedResult": "A light Full Refresh Step from a SQL Source or MongoDB that fails its load or a Check keeps yesterday's rows in every staged table, on DuckDB and Postgres, proved by unit tests.",
+      "dependsOn": [
+        "fix-loaded-names-with-double-underscore",
+        "protect-visible-tables-before-loading",
+        "make-postgres-swaps-survive-lock-clashes"
+      ],
+      "guardNotes": [
+        "g1: the new rule and the Postgres note condition are covered in both directions; coverage stays at 100% line and branch",
+        "g2: the rule is pure Python in domain and is only called from application",
+        "g5: tests/connectors/test_staged_loads.py has three tests that expect no Swap for light tables; change those expectations in this phase so the connector tests stay green",
+        "g6: no e2e expectation about Swaps is known; the whole-Warehouse comparison in test_demo_sync.py must still pass",
+        "g7: ruff check passes with the 100-character line limit"
+      ],
+      "compensation": "Remove the light rule from HeavyReads.staged_tables and restore the changed messages and test expectations; light tables then load directly again, with no data migration. A Staging Copy left by a killed light run would have to be dropped by hand.",
+      "rubric": [
+        {
+          "id": "failed-light-step-keeps-yesterday",
+          "label": "A failed light Step keeps yesterday's rows",
+          "ruleStatement": "On DuckDB and Postgres Warehouses, a light Full Refresh Step from a SQL Source or MongoDB (Child tables included) that fails in its load, a Built-in or declared Check, a volume Check or on a Breaking Change leaves every one of its staged visible tables with exactly yesterday's rows, and a good run shows the new rows after one Swap transaction. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 8.",
+          "passCriteria": [
+            "Tests with a measured size under the limit cover each failure: failed load, Built-in Check, declared Check, volume Check and Breaking Change",
+            "At least one failed Check on a light SQL table and one on a light MongoDB collection with a Child table compare the visible row values, not only counts or events, on DuckDB and on Postgres",
+            "In a Step with two light tables where the second fails, both visible tables keep yesterday's rows",
+            "A good run calls the Swap once with all staged tables of the Step, after the last Check and before the saved shape is written",
+            "The MongoDB test loads the collection as staged with an empty batched set"
+          ],
+          "failureExamples": [
+            "The test uses a SQLite Source with no given size; that size is unknown, so the table was already staged and nothing new is proved",
+            "The MongoDB case passes the collection as batched too, so the staged but unbatched path is never run",
+            "Only the first table of a failing Step is checked"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "excluded-reads-unchanged",
+          "label": "Excluded tables load as before and light tables get no heavy treatment",
+          "ruleStatement": "Light tables still take no Heavy Read Slot, Batches, approval, Heavy Read Stop, Heavy Read Alert or heavy note, and pii and key-retype reloads, Community tables and Incremental tables load exactly as before. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 8.",
+          "passCriteria": [
+            "The new rule is its own function in src/adops/domain/heavy_read.py; STAGED_OUTCOMES, STAGED_KINDS, needs_staging_load, needs_batched_read and needs_heavy_slot are not changed in the diff",
+            "A domain test goes through every ReadKind with a LIGHT verdict and expects staging only for FULL_REFRESH and RELOAD_WAREHOUSE_SWITCH",
+            "An application test with a light table that has a pii reload shows a drop, a sync call whose staged set leaves that table out, and no Swap for it, while a light neighbour in the same Step is swapped",
+            "A run test with only light tables shows no Slot event, an empty batched set, no alert and no heavy note",
+            "Tests show that Community tables, Incremental first runs, cursor runs and backfills with a light size stay out of the staged set"
+          ],
+          "failureExamples": [
+            "LIGHT is added to STAGED_OUTCOMES, so small tables are also read in Batches and light pii reloads are staged",
+            "The set of kinds is copied from STAGED_KINDS, so redaction reloads keep rows that should have been removed",
+            "The rule forgets the Full Refresh mode, so an Incremental table after a Warehouse Switch is staged and loses its cursor"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "space-check-covers-light",
+          "label": "The disk check counts light and heavy staged tables together",
+          "ruleStatement": "On DuckDB, a Step whose staged tables together (light and heavy) do not fit on the disk stops before any Source read, with a clear message and yesterday's rows kept. A Postgres Step gets the 'skipped' note only when it has a heavy staged table. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 8.",
+          "passCriteria": [
+            "A test with several light tables, each fitting alone but not together, ends in NotEnoughDiskSpaceError that names all of them, with no preflight or sync event",
+            "A test with one light and one heavy staged table shows that the needed size is 1.5 times the sum of both",
+            "On Postgres a Step with only light tables has no Free-Space Check note, and a Step with a heavy or unknown-size staged table still has 'Free-Space Check skipped on Postgres'",
+            "The former test test_a_light_step_gets_no_free_space_note_and_no_measurement is split: the DuckDB case with 0 bytes free now expects a refusal, and the Postgres case still expects no note"
+          ],
+          "failureExamples": [
+            "The Postgres note is shown only for approved or unapproved tables, so a table of unknown size loses its note",
+            "The DuckDB case is removed from the old test and no refusal test takes its place",
+            "The test has only one light table, so a check that looks at the largest table instead of the sum would pass"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "edge-runs-covered",
+          "label": "Empty reads, first runs and changed tables behave as agreed",
+          "ruleStatement": "A zero-row light read keeps Yesterday's Table through source_not_empty, and empties the table only when that Check is skipped; first runs, a Warehouse Switch and mode changes also work for light tables. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 7.",
+          "passCriteria": [
+            "Two light tests cover zero rows: with source_not_empty the visible rows stay; with it skipped the visible table, and for MongoDB its Child tables, end with 0 rows",
+            "Tests cover a light first run and a light run after a Warehouse Switch, where the visible table is created by the Swap",
+            "A test loads a light table again after accept-schema has dropped it",
+            "A test changes a staged light table to Incremental: the next run loads all rows, and the one after starts from the saved cursor without duplicates",
+            "A test or a short code check shows that the Step Fingerprint of a light Step is the same as before this phase"
+          ],
+          "failureExamples": [
+            "The table changed to Incremental is run only once, so a cursor that was never saved is not noticed",
+            "The zero-row test empties the main collection and forgets yesterday's Child rows"
+          ],
+          "minScore": 7
+        },
+        {
+          "id": "tests-and-texts-changed-on-purpose",
+          "label": "Old expectations and messages are changed one by one",
+          "ruleStatement": "Only tests that said light tables are not swapped get new expectations, and no user message or docstring still says that only heavy tables use a Staging Copy. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 7.",
+          "passCriteria": [
+            "Every changed existing assertion in the diff is about a light Full Refresh table gaining a Swap, discard or space check; none is removed without a replacement",
+            "A light Step with only Incremental tables still has a test that expects no Swap and no discard",
+            "`grep -rn \"next heavy load\\|heavy tables load through\" src tests` prints nothing",
+            "The docstrings in heavy_reads.py, run_pipeline.py and staging_load.py that describe staging no longer limit it to heavy tables",
+            "The three tests in tests/connectors/test_staged_loads.py that use the limit None now expect a Swap for each such run, with exact counts"
+          ],
+          "failureExamples": [
+            "Exact event lists are replaced by 'swap is in events', so the order of Check, Swap and saved shape is no longer tested",
+            "needs_batched_read's text is changed too, although Batches are still for heavy tables only"
+          ],
+          "minScore": 7
+        }
+      ],
+      "healerHint": "The likeliest failure is a test that never reaches the light path because its Source has no measured size; give the table explicit rows and bytes under the limit, assert the batched set is empty, and compare the visible row values after the failure."
+    },
+    {
+      "id": "prove-and-document-staged-light-tables",
+      "order": 4,
+      "name": "Test real Sources and document the new guarantee",
+      "goal": "Prove on real MySQL, MariaDB, SQL Server and MongoDB that a failed run of a small Full Refresh table keeps yesterday's rows, correct every document that limits this promise to heavy tables, and bring the whole change to main through one pull request.",
+      "rationale": "Unit tests use stand-in Sources, so the promise must also be shown on the real databases users connect to. The documents and website now say that small tables have no such protection, which becomes wrong with this change, and they are published as soon as the change is merged.",
+      "filesAffected": [
+        "tests/connectors/test_staged_loads.py",
+        "docs/adr/ (0018, 0004, 0019 and 0021)",
+        "GLOSSARY.md",
+        "README.md",
+        "docs/playbooks/ (promotion.md, upgrade-a-server.md)",
+        "site/index.html",
+        "site/llms-summary.md"
+      ],
+      "changes": [
+        "Turn the 'direct' cases in test_staged_loads.py into 'light staged' cases and add a failed Check and a failed load on a light table for each real Source, with MongoDB Child tables included; keep the tables tiny",
+        "Add a dated round to ADR-0018 with the rule and the measured 0.95x to 1.46x run time, take 'every replace table through the Swap' off its deferred list, and add short corrections to ADR-0004, 0019 and 0021",
+        "Correct the general README texts, the six GLOSSARY entries and the volume-check text in promotion.md, which says loaded rows stay after a halt",
+        "Correct the website feature texts; keep dated comparison lines and the 0.16.0 upgrade notes as history",
+        "Say everywhere that the change comes with the release after 0.16.0, since the site goes live on merge and no release is made",
+        "Write upgrade notes: a DuckDB Step can now stop when the copies of all its staged tables do not fit; _dlt_load_id of a swapped row has no match in _dlt_loads; removed or renamed Steps can leave a Staging Copy behind",
+        "Keep the exceptions in the texts: pii and key-retype reloads, Community and Incremental tables; there is no Yesterday's Table on a new Warehouse after a switch; state two known limits: accept-schema on one MongoDB table can still replay a leftover of a neighbour table, and readers wait while a Swap holds its locks on Postgres",
+        "Work on a branch, commit only this horizon's files, open one pull request, get every CI job green, show the user the chosen defaults and the gap between site and release, and ask before merging"
+      ],
+      "boundedContext": "Yesterday's Table",
+      "layer": "cross-cutting",
+      "blastRadius": "medium",
+      "inputs": [
+        "Staged light tables from phase load-light-tables-through-staging-copy",
+        "Measured run times (this roadmap's discovery findings, area \"measurement\")",
+        "Existing real-Source test setup (tests/connectors)",
+        "EXTERNAL: the user's answer to the request to merge the pull request"
+      ],
+      "expectedResult": "One pull request with the real-Source tests and corrected documents, all CI jobs green, merged to main only after the user agrees.",
+      "dependsOn": [
+        "load-light-tables-through-staging-copy"
+      ],
+      "guardNotes": [
+        "g1: no new src code is planned; the unit job must stay at 100% line and branch coverage on the pull request",
+        "g3: run the Identifier Guard on the staged docs and site files before each commit; use no real addresses, hostnames or account ids in examples",
+        "g4: the same guard must pass over all tracked files in CI",
+        "g5: only tiny tables are added, so each connector job stays under 15 minutes",
+        "g6: both Docker e2e jobs must pass on the pull request within 30 minutes each",
+        "g7: ruff check passes on the changed connector tests",
+        "g10: run scripts/build_site.py locally so links and pages build; the texts name the release after 0.16.0 because they go live on merge",
+        "g11: no version change and no tag, so nothing is published to PyPI"
+      ],
+      "compensation": "Revert the merge commit on main; this restores the old behaviour and republishes the old site and documents.",
+      "rubric": [
+        {
+          "id": "real-sources-proved",
+          "label": "Real databases show that a failed light run keeps yesterday's rows",
+          "ruleStatement": "Staged light loads are proved on real MySQL/MariaDB, SQL Server and MongoDB: a good run swaps, and a failed Check and a failed load both leave exactly yesterday's rows. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 8.",
+          "passCriteria": [
+            "tests/connectors/test_staged_loads.py has light cases (no heavy limit set) for a good run, a failed declared Check and a failed load, run for every real Source kind the file supports",
+            "Each failure case first loads the table, then changes the Source rows, and after the failure compares the visible row values with the first load",
+            "The MongoDB cases also compare the Child table orders__items, and show that no Batch was read",
+            "The good run asserts exactly one Swap naming all its tables, and every case asserts that no heavy_ schema is left",
+            "The failed load gets past the first read of the Source, so rows were on their way when it failed",
+            "`uv run pytest tests/connectors -k <mysql|mssql|mongodb>` passes on the pull request with no new case skipped"
+          ],
+          "failureExamples": [
+            "The failed-load case uses a wrong password or a missing table, so the run stops before any load and proves nothing about the Staging Copy",
+            "The Source is not changed between the two runs, so new rows and yesterday's rows look the same",
+            "The cases still set the heavy limit of 2 rows, so they repeat the heavy proof",
+            "Table statistics are not refreshed, so the size is unknown and the light rule is not reached"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "no-heavy-only-claim-left",
+          "label": "No current text limits the guarantee to heavy tables",
+          "ruleStatement": "ADR-0018, GLOSSARY, README, playbooks, site text and other docs that call the guarantee heavy-only are corrected, while text about past versions stays as history. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 8.",
+          "passCriteria": [
+            "GLOSSARY.md: the six entries that mention it (Heavy read, Heavy Read, Staging Copy, Free-Space Check, Yesterday's Table and Volume Anomaly Check) describe light Full Refresh tables correctly; 'A light table has no such guarantee' and 'A halt does not roll back the loaded rows' no longer stand as general statements",
+            "docs/playbooks/promotion.md and docs/adr/0021 say that after a volume halt a staged Full Refresh table keeps yesterday's rows, while an Incremental table keeps the loaded ones",
+            "docs/adr/0018 has a dated round with the rule and the measured 0.95x to 1.46x, says which cases were not measured, and no longer lists 'Routing every replace table through the Swap' as deferred",
+            "docs/adr/0004 and docs/adr/0019 carry a short correction",
+            "The feature texts in README.md, site/index.html and site/llms-summary.md are corrected; the 0.16.0 upgrade notes and the dated 're-checked' lines are unchanged in the diff"
+          ],
+          "failureExamples": [
+            "Only texts with the word 'heavy' are searched, so the volume-halt statements in promotion.md and ADR-0021 stay wrong",
+            "The dated 0.16 line on the website is rewritten, so it now claims something 0.16.0 does not do",
+            "ADR-0018 gets the new round but its older paragraph still says 'heavy tables only' with no pointer to it"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "exceptions-and-limits-stated",
+          "label": "A reader learns what is not covered and what can go wrong",
+          "ruleStatement": "The documents promise no more than the software does, and tell an upgrading user what can change for them. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 8.",
+          "passCriteria": [
+            "Wherever the new guarantee is described in full (README, ADR-0018 and GLOSSARY), pii and key-retype reloads, Community tables and Incremental tables are named as exceptions",
+            "The upgrade notes say that a DuckDB Step can now stop when the copies of all its staged tables do not fit, how much space is needed, and what the user can do",
+            "The upgrade notes say that _dlt_load_id of a swapped row has no match in _dlt_loads, and that a renamed or removed Step can leave a schema to drop by hand, with the way to find it",
+            "ADR-0018 states that a new Warehouse has no Yesterday's Table after a switch, that accept-schema on one MongoDB table can still replay a neighbour's leftover, and that readers wait while a Swap holds its locks on Postgres",
+            "README, the playbook and the site text say that the change comes with the release after 0.16.0"
+          ],
+          "failureExamples": [
+            "The text says 'every failed run keeps yesterday's table', which is wrong for a pii reload that drops the table first",
+            "The upgrade note names the disk rule but not the 1.5 times size or the message the user will see",
+            "The site says small tables are protected with no version, while PyPI still offers 0.16.0"
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "clean-merge-without-release",
+          "label": "One green pull request, merged only after a yes, with no release",
+          "ruleStatement": "All CI jobs are green on one pull request, it is merged only after the user is asked, and nothing is published to PyPI. Scale: 10 = nothing left to ask for, 8 = competent and complete; pass from 8.",
+          "passCriteria": [
+            "`gh pr checks <number>` shows every job as passed for the last commit of the pull request, with no job skipped or left out",
+            "The pull request's file list has no .DS_Store and no file unrelated to this change",
+            "The pull request text names the chosen defaults (no opt-out, no Slot or note for light tables, the disk check covers light tables) and the gap between the live site and the published version",
+            "The merge commit exists only if the user agreed to it after the checks were green; without an answer the pull request stays open and ready",
+            "`git diff <base> -- src/adops/__init__.py pyproject.toml` shows no version change, and `git tag --contains <merge commit>` prints nothing"
+          ],
+          "failureExamples": [
+            "A flaky job is run again until it is green, and the failure is not mentioned",
+            "A last documents commit is pushed after the user agreed, and the merge happens before its checks finish",
+            "The untracked .DS_Store files in the working folder are added with a broad git add"
+          ],
+          "minScore": 8
+        }
+      ],
+      "healerHint": "The likeliest failure is a heavy-only statement that does not use the word heavy, such as the volume-halt text in promotion.md and ADR-0021; search for 'halt', 'loaded rows', 'Yesterday' and 'Staging Copy' across docs, README, GLOSSARY and site, and correct every general statement."
+    }
+  ],
+  "successCriteria": [
+    "All of these hold: (1) On DuckDB and Postgres Warehouses, a light Full Refresh Step from a SQL Source or MongoDB (Child tables included) that fails in its load, a Built-in or declared Check, a volume Check or on a Breaking Change leaves every one of its staged visible tables with exactly yesterday's rows, and a good run shows the new rows after one Swap transaction. (2) A zero-row light read keeps Yesterday's Table through source_not_empty, and empties the table only when that Check is skipped. (3) On DuckDB, a Step whose staged tables together (light and heavy) do not fit on the disk stops before any Source read, with a clear message and yesterday's rows kept. (4) Light tables still take no Heavy Read Slot, Batches, approval, Heavy Read Stop, Heavy Read Alert or heavy note. (5) pii and key-retype reloads, Community tables and Incremental tables load exactly as before. (6) In a run, rows left by a killed run never reach a staged light table before its Checks, also in a MongoDB Step that mixes light Full Refresh and Incremental tables. (7) ADR-0018, GLOSSARY, README, playbooks, site text and other docs that call the guarantee heavy-only are corrected. (8) Unit tests keep 100% line and branch coverage, staged light loads are proved on real MySQL/MariaDB, SQL Server and MongoDB, all CI jobs are green on one PR, and it is merged only after the user is asked.",
+    "Fix row counts for double-underscore table names: One shared loaded-table-name function used by every main-table lookup, proved by a test where a staged orders__items is swapped correctly and a separate orders_items keeps its rows.",
+    "Protect visible tables before a staged load starts: A Step that stops or resumes before its load leaves its staged visible tables untouched, proved by the mixed MongoDB leftover test and the no-drop-when-space-is-short test.",
+    "Retry a Swap that clashes on Postgres: A Swap on Postgres that retries after a clash, proved by a parallel first-Swap test and a reader deadlock test in which every Step's table holds its new rows.",
+    "Load small Full Refresh tables through the Swap: A light Full Refresh Step from a SQL Source or MongoDB that fails its load or a Check keeps yesterday's rows in every staged table, on DuckDB and Postgres, proved by unit tests.",
+    "Test real Sources and document the new guarantee: One pull request with the real-Source tests and corrected documents, all CI jobs green, merged to main only after the user agrees."
+  ],
+  "deferred": [
+    "Version bump, tag, PyPI release: the user chose to end at a merged PR.",
+    "A new measuring phase: the measurement is done and the 2x gate passed.",
+    "Making pii and primary-key-retype reloads keep Yesterday's Table: they stay drop-first by user choice, because old values must not remain.",
+    "Staging Community tables: their size is never judged and the user chose to leave them unstaged.",
+    "Staging Incremental tables, their first runs and backfills: a Staging Copy would lose the cursor or has no table to keep.",
+    "Heavy Read Slot, Batches, approvals, stops and alerts for light tables: those protect the Source from big reads, which light reads are not.",
+    "An opt-out setting for light staging: no need shown, and it would add a second path to maintain.",
+    "A Free-Space Check on Postgres Warehouses: the server may be remote with no disk access, so it stays skipped.",
+    "A separate DuckDB staging file or releasing the DuckDB lock during a load: earlier rounds deferred both and nothing here needs them.",
+    "Automatic clean-up of Staging Copies left by renamed or removed Steps: document the limit; it needs its own design.",
+    "Renaming the heavy_ staging schema or the heavy_read modules: names only, and a schema rename would strand existing leftovers.",
+    "General refactoring of the loaders, or a fix for '__' table names beyond what is needed to avoid data loss through the Swap: separate old issues.",
+    "Measuring staged against direct loads: gate 2 (needed now) - already done on 2026-12-26, 0.95x to 1.46x, under the 2x limit.",
+    "Version bump, tag and PyPI release: gate 1 (asked for) - the user chose to end at a merged pull request.",
+    "Setting to opt out of staging light tables: gate 3 (speculative) - nobody has asked for it and it would keep a second path alive.",
+    "Automatic clean-up of Staging Copies left by renamed or removed Steps: gate 2 (needed now) - an existing limit that blocks nothing here; it is documented and needs its own design.",
+    "Staging pii and key-retype reloads, Community tables or Incremental tables: gate 1 (asked for) - the user decided these stay as they are.",
+    "Free-Space Check on Postgres Warehouses: gate 1 (asked for) - the server may be remote and its disk cannot be read; the check stays skipped.",
+    "Renaming the heavy_ staging schema and the heavy_read modules: gate 1 (asked for) - names only, and a new schema name would strand existing leftovers.",
+    "Tuning the 1.5x disk estimate for many tiny tables: gate 2 (needed now) - the extra space measured was a few MB; revisit if a user meets it.",
+    "Stopping accept-schema from replaying a neighbour MongoDB table's leftover: gate 2 (needed now) - an old gap that heavy tables have too; the user agreed to document it."
+  ],
+  "revision": 0
+}

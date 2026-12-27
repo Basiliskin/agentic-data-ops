@@ -25,6 +25,7 @@ from adops.domain.heavy_read import (
     judge_heavy_read,
     needs_batched_read,
     needs_heavy_slot,
+    needs_light_staging_load,
     needs_staging_load,
 )
 from adops.domain.pii import EnvironmentKind
@@ -183,17 +184,19 @@ class HeavyReads:
 
     @property
     def staged_tables(self) -> frozenset[str]:
-        """The heavy Full Refresh tables that load through a Staging Copy and a Swap."""
-        return frozenset(
-            table.name
-            for table in self.step.tables
-            if table.mode is SyncMode.FULL_REFRESH
-            and needs_staging_load(self._verdicts[table.name])
+        """The Full Refresh tables, light and heavy, that load through a Staging Copy and a
+        Swap."""
+        return self._full_refresh_tables(
+            lambda verdict: needs_staging_load(verdict) or needs_light_staging_load(verdict)
         )
 
     @property
+    def stages_a_heavy_table(self) -> bool:
+        return bool(self._full_refresh_tables(needs_staging_load))
+
+    @property
     def batched_tables(self) -> frozenset[str]:
-        """The heavy tables whose rows are read in Batches: every staged table, and heavy
+        """The heavy tables whose rows are read in Batches: every heavy staged table, and heavy
         Incremental first runs, which load straight into the visible table."""
         return frozenset(
             name for name, verdict in self._verdicts.items() if needs_batched_read(verdict)
@@ -208,6 +211,13 @@ class HeavyReads:
     def staged_bytes(self) -> int | None:
         """The staged tables' summed Source-statistics size; None when any is unmeasured."""
         return total_bytes(self.facts.get(name, UNMEASURED).bytes for name in self.staged_in_order)
+
+    def _full_refresh_tables(self, chosen: Callable[[HeavyVerdict], bool]) -> frozenset[str]:
+        return frozenset(
+            table.name
+            for table in self.step.tables
+            if table.mode is SyncMode.FULL_REFRESH and chosen(self._verdicts[table.name])
+        )
 
     def _judge(self, table: SyncTable, cause: ReadKind | None) -> None:
         facts = self.facts.get(table.name, UNMEASURED)

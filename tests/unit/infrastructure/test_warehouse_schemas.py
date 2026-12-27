@@ -225,6 +225,16 @@ def test_none_exist_finds_a_table_by_the_name_dlt_loads_it_under(warehouses):
     assert warehouses.admin().none_exist(warehouses.connection, {("shop", "OrderItems")}) is False
 
 
+def test_none_exist_tells_a_double_underscore_table_from_its_neighbour(warehouses):
+    warehouses.warehouse.execute(
+        "CREATE SCHEMA raw_shop", "CREATE TABLE raw_shop.orders__items (id INTEGER)"
+    )
+    admin = warehouses.admin()
+
+    assert admin.none_exist(warehouses.connection, {("shop", "orders__items")}) is False
+    assert admin.none_exist(warehouses.connection, {("shop", "orders_items")}) is True
+
+
 def test_none_exist_leaves_no_state_folder_behind(warehouses):
     warehouses.admin().none_exist(warehouses.connection, {("shop", "orders")})
 

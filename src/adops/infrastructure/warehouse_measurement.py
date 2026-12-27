@@ -14,7 +14,11 @@ from adops.domain.pipeline import (
     NotNullCheck,
     SyncTable,
 )
-from adops.infrastructure.warehouse_connections import NAMING, warehouse_client
+from adops.infrastructure.warehouse_connections import (
+    NAMING,
+    loaded_table_name,
+    warehouse_client,
+)
 
 
 def _loaded_types(pipeline: dlt.Pipeline) -> dict[str, dict[str, str]]:
@@ -79,7 +83,7 @@ def _measure_warehouse(
     cursor_column: str | None = None,
 ) -> _Measurement:
     """`cursor_column` is where new cursor values load when it is not `table.cursor` itself."""
-    name = NAMING.normalize_table_identifier(table.name)
+    name = loaded_table_name(table.name)
     measured = [check for check in declared if isinstance(check, _MEASURED_CHECKS)]
     with warehouse_client(pipeline) as client:
         found = client.execute_sql(
@@ -165,7 +169,7 @@ def _as_datetime(column: str, value: object) -> datetime | None:
 
 
 def _drop_not_null(pipeline: dlt.Pipeline, table: SyncTable, columns: Collection[str]) -> None:
-    name = NAMING.normalize_table_identifier(table.name)
+    name = loaded_table_name(table.name)
     wanted = {NAMING.normalize_path(column) for column in columns}
     with warehouse_client(pipeline) as client:
         _drop_not_null_in_dataset(client, name, wanted)

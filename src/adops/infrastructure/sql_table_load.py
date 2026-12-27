@@ -33,7 +33,11 @@ from adops.infrastructure.raw_tables import (
     visible_types,
 )
 from adops.infrastructure.source_reads import _cursor_start, _reach_source, _source_row_count
-from adops.infrastructure.warehouse_connections import NAMING, warehouse_client
+from adops.infrastructure.warehouse_connections import (
+    NAMING,
+    loaded_table_name,
+    warehouse_client,
+)
 from adops.infrastructure.warehouse_measurement import (
     _drop_not_null,
     _load_facts,
@@ -89,7 +93,7 @@ def _load_table(
     _remove_loaded_packages(pipeline)
     after = _measure_warehouse(pipeline, table, table.checks, cursor_column=cursor_column)
     facts = _load_facts(before, after, source_rows)
-    return row_counts.get(NAMING.normalize_table_identifier(table.name), 0), facts, aborted
+    return row_counts.get(loaded_table_name(table.name), 0), facts, aborted
 
 
 def _load_stream(
@@ -101,7 +105,7 @@ def _load_stream(
 ) -> tuple[int, LoadFacts, tuple[str, ...]]:
     aborted = _finish_pending_load(pipeline, pii.marker)
     read.resume_from(pipeline)
-    loaded = _loaded_types(pipeline).get(NAMING.normalize_table_identifier(table.name), {})
+    loaded = _loaded_types(pipeline).get(loaded_table_name(table.name), {})
     resource = read.resource(loaded, pii.columns, pii.salt, sample)
     before = _measure_warehouse(pipeline, table, cursor_column=read.retyped_cursor)
     _save_marker(pipeline, pii.marker)
@@ -109,7 +113,7 @@ def _load_stream(
     _remove_loaded_packages(pipeline)
     after = _measure_warehouse(pipeline, table, table.checks, cursor_column=read.retyped_cursor)
     facts = _load_facts(before, after, read.records)
-    return row_counts.get(NAMING.normalize_table_identifier(table.name), 0), facts, aborted
+    return row_counts.get(loaded_table_name(table.name), 0), facts, aborted
 
 
 def _load_staged(
@@ -130,7 +134,7 @@ def _load_staged(
     _remove_loaded_packages(staging)
     after = _measure_warehouse(staging, table, table.checks)
     facts = _load_facts(before, after, source_rows)
-    return row_counts.get(NAMING.normalize_table_identifier(table.name), 0), facts, ()
+    return row_counts.get(loaded_table_name(table.name), 0), facts, ()
 
 
 def _read_beside_retypes(
@@ -144,7 +148,7 @@ def _read_beside_retypes(
 
     `pipeline` is the Step's own, so types are compared with the visible table.
     """
-    name = NAMING.normalize_table_identifier(table.name)
+    name = loaded_table_name(table.name)
     with warehouse_client(pipeline) as client:
         visible = visible_types(client, [name]).get(name, {})
     resource = _resource(engine, table, pii, sample)

@@ -487,11 +487,13 @@ class PlannedStep:
 
     def _check_free_space(self, heavy: HeavyReads, notes: list[str]) -> None:
         """Refuse the Step before any read when the disk cannot hold its staged tables; the
-        notes say when the check was skipped or could not measure."""
+        notes say when the check was skipped for a heavy table or could not measure."""
         tables = heavy.staged_in_order
         if self.free_space is None or not tables:
             return
         if not isinstance(self.warehouse, ResolvedDuckDb):
+            if not heavy.stages_a_heavy_table:
+                return
             note = SKIPPED_ON_POSTGRES_NOTE
         else:
             source_bytes = heavy.staged_bytes
@@ -553,12 +555,14 @@ class PlannedStep:
         self._report_unapproved(
             tuple(read for read in heavy.unapproved if read.table not in reported)
         )
+        if reloaded:
+            self._take_heavy_slot(slot, heavy)
+            # After the wait: free disk measured before it could be up to 2 hours old.
+            self._check_free_space(heavy, space_notes)
         if documents is None:
             self._relax_dropped(sync, accepted)
         dropped_notes = self._drop_for_reload(sync, reloaded, key_retypes)
         if reloaded:
-            self._check_free_space(heavy, space_notes)
-            self._take_heavy_slot(slot, heavy)
             # A Mongo read starts at the saved cursor, which the reload has just cleared.
             source_facts = self._guard(
                 lambda: sync.preflight(self.step, self.source, self.warehouse, heavy.batched_tables)
@@ -1076,7 +1080,8 @@ def run_pipeline(
     A stage or prod run given a `load_baseline` judges each loaded table's row count against
     its past loads, except `backfill_table`, whose Load Record is marked as a backfill.
     A Sync Step with a table that needs it holds `heavy_slot` once, before its first read.
-    A Sync Step that stages a heavy table into DuckDB first asks `free_space` for free disk.
+    A Sync Step that loads a table through a Staging Copy into DuckDB first asks `free_space`
+    for free disk.
     A Sync Step tells `on_unapproved_reads` of the unapproved Heavy Reads it is about to start.
     """
     if branch is not None and deploy is not None:

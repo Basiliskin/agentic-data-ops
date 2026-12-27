@@ -76,7 +76,7 @@ class RunContext:
 
     `heavy_slot` is the Heavy Read Slot a Sync Step holds while it reads a heavy table, waiting
     up to `heavy_slot_timeout` for it and telling `notice` it waits; None lets heavy reads run
-    without it. `free_space` measures free disk before a heavy read into DuckDB; None skips the
+    without it. `free_space` measures free disk before a staged load into DuckDB; None skips the
     Free-Space Check. `on_unapproved_reads` hears of a Step's unapproved or stale Heavy Reads
     before they start, where they do not stop the Step; a Branch run never calls it.
     """

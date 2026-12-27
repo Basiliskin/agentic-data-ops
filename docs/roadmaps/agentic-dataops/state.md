@@ -126,3 +126,5 @@
 - 2026-12-26 | horizon 58 | completed | 5 phases | 2 amendments, 1 Rethink redone | Staging Copy faults fixed and proved on real Sources; PR #18 merged to main 2c72fc9, CI green, no release
 - 2026-12-26 | horizon 59 | planned | 2 phases | template of horizon 56 | release 0.16.0 (h57 + h58): upgrade notes, then push, CI, tag and PyPI; ask before the push and before the tag
 - 2026-12-26 | horizon 59 | completed | 2 phases | 0.16.0 released (h57 + h58): tag v0.16.0 on 85ea42f, ci 51975990798, pages 51975990854, release 51978556217 green first run
+- 2026-12-26 | horizon 60 | planned | 5 phases | full path, gate passed (0 blockers, 2 majors fixed) | light Full Refresh tables via Staging Copy + Swap (MAP #56), 2x gate passed at 0.95x-1.46x; PR only, no release
+- 2026-12-26 | horizon 60 | replanned | revise-phases, 1 phase added (6 in all) — a heavy reload dropped its table before waiting for the Heavy Read Slot

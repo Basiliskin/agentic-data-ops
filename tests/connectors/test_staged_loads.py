@@ -1,5 +1,6 @@
-"""Heavy Full Refresh reads on real Sources load into a Staging Copy and reach the visible table
-through one Swap, with a Heavy Limit of two rows so the three seeded orders are heavy.
+"""Full Refresh reads on real Sources load into a Staging Copy and reach the visible table
+through one Swap. A Heavy Limit of two rows makes the three seeded orders heavy; without it they
+are light.
 
 Heavy collections load in Batches of two through one cursor (the `mongo_batches` seam).
 """
@@ -7,6 +8,7 @@ Heavy collections load in Batches of two through one cursor (the `mongo_batches`
 import hashlib
 import hmac
 import re
+from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
 
@@ -22,7 +24,7 @@ from conftest import (
 from dialects.sql import create_typed_table, execute
 
 from adops.application.ports import RunResult, StepReport, StepStatus
-from adops.infrastructure import staging_load
+from adops.infrastructure import document_load, sql_table_load, staging_load
 
 LIMIT = {"rows": 2}
 STAGE = "stage"
@@ -49,7 +51,7 @@ def orders(source: SourceDatabase, **table: Any) -> dict[str, Any]:
 
 @pytest.fixture
 def swaps(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
-    """The tables of every Swap, so a table wrongly judged light fails the test."""
+    """The tables of every Swap, so a table loaded without one fails the test."""
     done: list[tuple[str, ...]] = []
     swap = staging_load.swap
 
@@ -175,10 +177,10 @@ def test_too_little_free_disk_refuses_the_read_and_keeps_yesterdays_table(
         assert items(heavy_project) == [("a", 1), ("b", 2)]
 
 
-# Changed column types, on a direct load and through a Staging Copy
+# Light tables, with the default Heavy Limit, then changed column types on both sizes
 
 sql_only = pytest.mark.parametrize("source_kind", SQL_DIALECTS, indirect=True)
-both_paths = pytest.mark.parametrize("limit", [None, LIMIT], ids=["direct", "staged"])
+both_sizes = pytest.mark.parametrize("limit", [None, LIMIT], ids=["light", "heavy"])
 
 
 def run_with(project: ProjectOnDisk, step: dict[str, Any], limit: dict | None) -> StepReport:
@@ -191,6 +193,126 @@ def passed(report: StepReport) -> StepReport:
     return report
 
 
+def loaded_light(source: SourceDatabase, project: ProjectOnDisk, swaps: list) -> None:
+    """The first run of a light table, then other rows in the Source than in the Warehouse."""
+    passed_light(run_with(project, orders(source), None))
+    assert swaps == swapped(source)
+    assert_the_first_rows(source, project)
+    swaps.clear()
+    add_later_orders(source)
+    if source.kind == "mongodb":
+        source.dialect.set_items(source.connection, 1, [{"sku": "c", "qty": 3}])
+
+
+def passed_light(report: StepReport) -> None:
+    passed(report)
+    assert report.notes == (), "a light table gets no heavy or unknown-size note"
+
+
+def assert_the_first_rows(source: SourceDatabase, project: ProjectOnDisk) -> None:
+    assert amounts(project) == SEEDED_AMOUNTS
+    if source.kind == "mongodb":
+        assert items(project) == [("a", 1), ("b", 2)]
+    assert staging_schemas(project) == []
+
+
+def test_a_good_light_run_replaces_the_visible_table_through_one_swap(
+    source, heavy_project, swaps, mongo_batches
+):
+    loaded_light(source, heavy_project, swaps)
+
+    report = run_with(heavy_project, orders(source), None)
+
+    passed_light(report)
+    assert report.rows_loaded == {"orders": 6}
+    assert swaps == swapped(source)
+    assert amounts(heavy_project) == ALL_AMOUNTS
+    if source.kind == "mongodb":
+        assert items(heavy_project) == [("c", 3)]
+    assert staging_schemas(heavy_project) == []
+    assert mongo_batches == []
+
+
+def test_a_light_table_failing_a_declared_check_keeps_yesterdays_rows(
+    source, heavy_project, swaps, mongo_batches
+):
+    loaded_light(source, heavy_project, swaps)
+
+    report = run_with(heavy_project, orders(source, checks=[FAILING_CHECK]), None)
+
+    assert report.status is StepStatus.CHECK_FAILED
+    assert report.rows_loaded == {"orders": 6}
+    assert swaps == []
+    assert_the_first_rows(source, heavy_project)
+    assert mongo_batches == []
+
+
+@pytest.fixture
+def lost_after_loading(monkeypatch: pytest.MonkeyPatch) -> Callable[[], list[int]]:
+    """Once called, each load reads the Source and writes its rows, then fails as if the
+    connection was lost. Returns the orders written by each such load."""
+
+    def lose_connections() -> list[int]:
+        written: list[int] = []
+        for module in (sql_table_load, document_load):
+            load = module._run
+
+            def lost(pipeline: Any, data: Any, load: Any = load) -> None:
+                written.append(load(pipeline, data)["orders"])
+                raise ConnectionError("lost")
+
+            monkeypatch.setattr(module, "_run", lost)
+        return written
+
+    return lose_connections
+
+
+def test_a_light_load_that_fails_after_its_rows_arrived_keeps_yesterdays_rows(
+    source, heavy_project, swaps, mongo_batches, lost_after_loading
+):
+    loaded_light(source, heavy_project, swaps)
+    written = lost_after_loading()
+
+    report = run_with(heavy_project, orders(source), None)
+
+    assert report.status is StepStatus.FAILED
+    assert (report.error or "").endswith("table orders: load failed")
+    assert written == [6]
+    assert swaps == []
+    assert_the_first_rows(source, heavy_project)
+    assert mongo_batches == []
+
+
+def test_a_light_table_is_swapped_in_again_after_accept_schema_dropped_it(
+    source, heavy_project, swaps
+):
+    hashed = orders(source, pii={"amount": "hash"})
+    [first] = heavy_project.run(orders(source)).steps
+    passed(first)
+    [halted] = heavy_project.run(hashed).steps
+    assert "Breaking Change in orders" in (halted.error or "")
+    heavy_project.accept_in_dev("orders")
+    assert heavy_project.columns("dev", "orders") == {}
+
+    [again] = heavy_project.run(hashed).steps
+
+    passed(again)
+    assert swaps == swapped(source) * 2
+    assert len(heavy_project.rows("dev", "orders", "amount")) == 3
+
+
+def test_a_light_table_after_a_warehouse_switch_is_swapped_into_the_new_warehouse(
+    source, heavy_project, swaps
+):
+    passed(run_with(heavy_project, orders(source), None))
+    moved = heavy_project.switched(STAGE, "stage-moved.duckdb")
+
+    passed(run_with(moved, orders(source), None))
+
+    assert swaps == swapped(source) * 2
+    assert amounts(moved) == SEEDED_AMOUNTS
+
+
 def accept_the_reported_change(project: ProjectOnDisk, report: StepReport, table: str) -> None:
     """Records exactly the changes the halted run named, as a person would."""
     found = re.search(rf"Breaking Change in {table}: (.+?)(?: — |$)", report.error or "")
@@ -198,7 +320,7 @@ def accept_the_reported_change(project: ProjectOnDisk, report: StepReport, table
     project.record("accepted", table, *re.split(r", (?=\w+ (?:dropped|retyped))", found.group(1)))
 
 
-@pytest.mark.parametrize("first", [None, LIMIT], ids=["first direct", "first staged"])
+@pytest.mark.parametrize("first", [None, LIMIT], ids=["first light", "first heavy"])
 @sql_only
 def test_no_unchanged_column_of_any_type_gets_an_extra_column(
     source, project_on_disk, swaps, first
@@ -215,11 +337,11 @@ def test_no_unchanged_column_of_any_type_gets_an_extra_column(
         assert project_on_disk.columns(STAGE, "typed") == loaded
 
     assert set(loaded) == {"id", *types}
-    assert swaps == [("typed",)] * (2 if first is None else 3)
+    assert swaps == [("typed",)] * 6
     assert project_on_disk.rows(STAGE, "typed", "id", "price")[0] == (1, Decimal("12345678.91"))
 
 
-@both_paths
+@both_sizes
 @sql_only
 def test_an_accepted_number_to_text_change_loads_beside_the_old_column(
     source, heavy_project, swaps, limit
@@ -239,10 +361,10 @@ def test_an_accepted_number_to_text_change_loads_beside_the_old_column(
             (2, None, "20"),
             (3, None, "30"),
         ]
-    assert swaps == ([] if limit is None else [("orders",)] * 3)
+    assert swaps == [("orders",)] * 3
 
 
-@both_paths
+@both_sizes
 @sql_only
 def test_a_widened_decimal_keeps_every_digit_in_its_extra_column(
     source, heavy_project, swaps, limit
@@ -265,7 +387,7 @@ def test_a_widened_decimal_keeps_every_digit_in_its_extra_column(
         (2, None, Decimal("20")),
         (3, None, Decimal("30")),
     ]
-    assert len(swaps) == (0 if limit is None else 2)
+    assert swaps == [("orders",)] * 2
 
 
 def test_hashing_a_number_in_a_table_only_a_swap_ever_filled_leaves_no_plain_value(
