@@ -37,8 +37,7 @@
   at a time. MongoDB reads heavy collections in Batches from one cursor.
 - Yesterday's Table: a Full Refresh of a SQL or MongoDB table loads into a hidden Staging Copy and
   one Swap shows it after every Check passes, so a failed run keeps yesterday's rows. Up to 0.16.0
-  this covers Heavy Reads only; light tables get it with the release after 0.16.0 (not published
-  yet). Not covered: reloads after a `pii:` or redaction change or a primary-key retype, Community
+  this covers Heavy Reads only; light tables have it from 0.17.0. Not covered: reloads after a `pii:` or redaction change or a primary-key retype, Community
   tables and Incremental tables. On DuckDB a Free-Space Check needs 1.5x the staged size free or
   fails the Step before reading (skipped on Postgres).
 - The home page shows a replay of a real terminal session and a Comparison section: a star
@@ -61,7 +60,8 @@
   2026-12-26 for 0.16, scores kept: reliability, as Steps no longer share a staging schema, so one
   heavy load cannot drop another's rows, and rows left by a killed run no longer reach a heavy
   table before its Checks, but light tables still have no Yesterday's Table guarantee; still one VM
-  and no failover) against
+  and no failover; re-checked 2026-12-27 for 0.17, scores kept: reliability, as a failed Full Refresh
+  of a small SQL or MongoDB table now keeps yesterday's rows too; still one VM and no failover) against
   mature SaaS taken together, then
   a feature table against Fivetran, dbt Cloud, Dagster+, Hightouch, Monte Carlo and DIY Airbyte +
   Airflow.

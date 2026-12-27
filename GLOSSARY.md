@@ -91,7 +91,7 @@ A Sync that reads the Source database's own change log, so it also captures dele
 _Avoid_: replication, streaming sync
 
 **Heavy read**:
-A Sync table read larger than the Project's limit (by default more than 1 million rows or documents, or 1 GB), from any Source (ADR-0018); see **Heavy Read** under Heavy reads for the full rules. A Full Refresh or a first run should carry a written approval committed through Git, recording the size it was approved for; without one a **Heavy Read Stop** refuses it, except in stage and prod, where the run goes on and the Server sends a **Heavy Read Alert**. Only one runs per Server at a time. A heavy Full Refresh loads into a **Staging Copy** that replaces the visible table through one **Swap** only after every Check has passed, and so does a light one from the release after 0.16.0; an Incremental run, however big, loads straight into the visible table.
+A Sync table read larger than the Project's limit (by default more than 1 million rows or documents, or 1 GB), from any Source (ADR-0018); see **Heavy Read** under Heavy reads for the full rules. A Full Refresh or a first run should carry a written approval committed through Git, recording the size it was approved for; without one a **Heavy Read Stop** refuses it, except in stage and prod, where the run goes on and the Server sends a **Heavy Read Alert**. Only one runs per Server at a time. A heavy Full Refresh loads into a **Staging Copy** that replaces the visible table through one **Swap** only after every Check has passed, and so does a light one from 0.17.0; an Incremental run, however big, loads straight into the visible table.
 _Avoid_: big sync, large load, expensive query
 
 **Child table**:
@@ -288,7 +288,7 @@ _Avoid_: sensor cursor, alert status
 ### Load volume
 
 **Volume Anomaly Check**:
-The built-in `volume_anomaly` Check on every Sync table in stage and prod runs (ADR-0021). After the load it fails on a Spike, or, for a Full Refresh table, on a Drop (volume), judged against the table's Load Baseline. It passes with fewer than 5 past loads or when the Load Baseline cannot be read. dev and Branch runs give no result for it. After a halt a Full Refresh table loaded through a Staging Copy still holds **Yesterday's Table**; an Incremental or Community table keeps the rows just loaded. Skipped per table with `skip_checks` and a reason.
+The built-in `volume_anomaly` Check on every Sync table in stage and prod runs (ADR-0021). After the load it fails on a Spike, or, for a Full Refresh table, on a Drop (volume), judged against the table's Load Baseline. It passes with fewer than 5 past loads or when the Load Baseline cannot be read. dev and Branch runs give no result for it. After a halt a Full Refresh table loaded through a Staging Copy still holds **Yesterday's Table**; an Incremental or Community table keeps the rows just loaded. A table being reloaded after a `pii:` or redaction change is not judged by this Check itself. A heavy one was dropped before the reload, so when another table or Check in its Step halts, it is missing until the next good run; a light one keeps the rows just loaded. Skipped per table with `skip_checks` and a reason.
 _Avoid_: row-count alert, volume monitor, anomaly detection
 
 **Load Baseline**:
@@ -374,7 +374,7 @@ _Avoid_: re-hash, scrub, backfill (a backfill rewinds one cursor and keeps the t
 ### Heavy reads
 
 **Heavy Read**:
-A Sync table read bigger than the Heavy Limit (ADR-0018): a Full Refresh, an Incremental first run, or a reload that reads the whole table (after a stricter `pii` setting, a changed Redaction Rule, an accepted `pii` change, a Warehouse switch, or a backfill window over the limit). Its size is measured from the Source's own statistics at Sync start, before any row is read. It needs a Heavy Approval: without a valid one it meets a Heavy Read Stop or, in stage and prod, a Heavy Read Alert from the Server. A heavy Full Refresh loads through a Staging Copy and a Swap, as a light one does from the release after 0.16.0; only a heavy MongoDB read loads in Batches.
+A Sync table read bigger than the Heavy Limit (ADR-0018): a Full Refresh, an Incremental first run, or a reload that reads the whole table (after a stricter `pii` setting, a changed Redaction Rule, an accepted `pii` change, a Warehouse switch, or a backfill window over the limit). Its size is measured from the Source's own statistics at Sync start, before any row is read. It needs a Heavy Approval: without a valid one it meets a Heavy Read Stop or, in stage and prod, a Heavy Read Alert from the Server. A heavy Full Refresh loads through a Staging Copy and a Swap, as a light one does from 0.17.0; only a heavy MongoDB read loads in Batches.
 _Avoid_: big table, large sync, full scan
 
 **Heavy Limit**:

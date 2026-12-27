@@ -81,7 +81,7 @@ rebuild.
   retyped with a `columns:` pin is read again from the change on every run; and a MongoDB field such
   as `Region__c` still gets an extra empty `region_c` column. The details are in the README's
   [Upgrading from 0.15.0](https://github.com/Basiliskin/agentic-data-ops#upgrading-from-0150-staged-loads-and-type-changes).
-- For 0.16.0 to the release after it (not published yet) there is nothing to edit before this rebuild
+- For 0.16.0 to 0.17.0 there is nothing to edit before this rebuild
   and no reload on upgrade. Small Full Refresh tables of SQL and MongoDB Sources now load through a
   hidden Staging Copy, so a failed run keeps yesterday's rows. On a DuckDB Warehouse, check the free
   disk before the rebuild: a Step now stops with `not enough free disk to read ...` before it reads

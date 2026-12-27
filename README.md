@@ -19,7 +19,7 @@ One `uv tool install adops` gives you the whole data pipeline: extract and load,
 schedule, deploy and reverse sync, already wired together. You don't have to connect a loader (such
 as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yourself.
 
-> **Status: 0.16.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
+> **Status: 0.17.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
 > through GitHub (pull request → stage → release → prod) is proven on real self-hosted runners.
 > `adops init` starts your own Project with a working Starter Pipeline, and `adops upgrade` keeps
 > it current. Docs and a comparison with SaaS tools: https://basiliskin.github.io/agentic-data-ops/
@@ -65,7 +65,7 @@ as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yo
 - **A failed Full Refresh keeps yesterday's table.** A Full Refresh of a SQL or MongoDB table loads
   into a hidden Staging Copy, and one Swap makes it visible only after every Check passes, so a
   failed Check, a Breaking Change, an error or a killed run keeps Yesterday's Table. Up to 0.16.0
-  this holds for Heavy Reads only; small tables get it with the release after 0.16.0.
+  this holds for Heavy Reads only; small tables have it from 0.17.0.
   A reload after a `pii:` or redaction change or a primary-key retype drops the table first, and
   Community and Incremental tables load straight into the visible table, so these are not covered.
   On a DuckDB Warehouse a Free-Space Check first needs 1.5x the staged size free, and otherwise
@@ -512,11 +512,8 @@ before each such read, on every run until the table is approved. The exact rules
 
 ### Upgrading from 0.16.0: small tables keep yesterday's rows
 
-**This is not published yet.** It comes with the release after 0.16.0, and `uv tool install adops`
-still gives you 0.16.0.
-
-From that release every Full Refresh table of a SQL or MongoDB Source loads into a hidden Staging
-Copy, and one Swap makes the Step's tables visible after every Check has passed. Until now only
+From 0.17.0 every Full Refresh table of a SQL or MongoDB Source loads into a hidden Staging
+Copy, and one Swap makes the Step's tables visible after every Check has passed. Up to 0.16.0 only
 [Heavy Reads](#approve-a-heavy-read) did. A failed run leaves such a table, however small, with
 yesterday's rows. Nothing reloads on upgrade, there is nothing to edit, and there is no setting to
 turn it off. Small tables still need no `heavy:` approval. In our tests whole runs took 0.95 to 1.46
@@ -538,18 +535,44 @@ Then check these four things:
    Free some disk, or split the Step into smaller Steps: each Step is checked by itself. An
    approval does not lift this rule. The DuckDB file also ends larger than before, because it keeps
    the space of the dropped copy for the next run.
+
+   The check can also be skipped. When the Source can't give the size of even one of these tables,
+   however small, or the free disk can't be measured, adops skips the check for the whole Step, not
+   only for that table. The read goes ahead, and the disk can still fill up. A Step note then lists
+   all the Step's Full Refresh tables that load through a Staging Copy, not only the unmeasured one:
+
+   ```text
+   Free-Space Check could not measure the Source size or the free disk for customers, orders; the read went ahead
+   ```
 2. **`_dlt_load_id` no longer leads to `_dlt_loads`.** The rows of a swapped table keep a
    `_dlt_load_id`, but `raw_<source>._dlt_loads` has no row for it, and on a new Warehouse that table
    may not exist at all. If a dbt model joins the two, use adops's own load history,
    `adops._adops_load_history`, instead.
 3. **A renamed or removed Step can leave a schema behind.** A Staging Copy is dropped at the end of
    each run, and one left by a killed run is dropped by the Step's next run. A Step that you rename
-   or remove has no next run. While no run is in progress, list what is left and drop it:
+   or remove has no next run. While no run is in progress, list what may be left:
 
    ```sql
-   SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE '%heavy_%';
+   SELECT schema_name FROM information_schema.schemata
+   WHERE schema_name ~ '^(br_[a-z0-9]+(_[a-z0-9]+)*__)?heavy_[a-z0-9_]+_[a-z2-7]{5}$';
+   ```
+
+   **Check each name before you drop it: the list can include schemas that are not leftovers.** A
+   leftover is named `heavy_<source>_<token>`, where the token is 5 characters from a-z and 2-7. In a
+   Branch it has `br_<branch>__` in front. Drop a schema only if the part between `heavy_` and the
+   token is the name of a Source you use or used before (a very long name is cut) and you did not
+   create the schema yourself:
+
+   ```sql
    DROP SCHEMA heavy_<source>_<token> CASCADE;
    ```
+
+   - Never drop a schema whose name starts with `raw_`, with or without a Branch prefix. It holds
+     real data: a Source named `heavy_x` has `raw_heavy_x`.
+   - A schema of your own, such as `heavy_users_daily`, is listed too. Keep it.
+   - An old shared `heavy_<source>` schema whose last word looks like a token, such as
+     `heavy_my_store`, is listed too. For that one, follow
+     [Upgrading from 0.15.0](#upgrading-from-0150-staged-loads-and-type-changes).
 4. **On Postgres, old copies of small tables stay in `raw_<source>_staging`.** 0.16.0 and earlier kept
    a second copy of each small Full Refresh table there, and nothing refreshes it any more. To free
    the space, run `TRUNCATE raw_<source>_staging.<table>` while no run is in progress. Do not drop
@@ -787,8 +810,8 @@ update the Server with [Upgrade a Server](https://github.com/Basiliskin/agentic-
   documents from one cursor.
 - **Yesterday's Table**: a Full Refresh of a SQL or MongoDB table loads into a Staging Copy
   (`heavy_<source>_<token>`, one per Step), and a Swap after the Checks replaces the visible rows, so
-  a failure keeps Yesterday's Table (up to 0.16.0 for heavy tables only; light ones follow in the
-  release after it).
+  a failure keeps Yesterday's Table (up to 0.16.0 for heavy tables only; light ones have it from
+  0.17.0).
   A reload after a `pii:` or redaction change or a primary-key retype drops the table first, and
   Community and Incremental tables load straight into the visible table, so these are not covered.
   On DuckDB a Free-Space Check (1.5x the size of all the Step's staged tables) fails the Step before

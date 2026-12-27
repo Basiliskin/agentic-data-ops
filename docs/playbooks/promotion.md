@@ -465,7 +465,7 @@ median of the table's last 10 loads, or, for a Full Refresh table whose median i
 fewer than a tenth of it. An Incremental table never halts for loading few rows.
 
 **What is in the table after a halt depends on how it loads.** The halt always stops the Transform
-and the Reverse Sync. From the release after 0.16.0:
+and the Reverse Sync. From 0.17.0:
 
 - **A Full Refresh table of a SQL or MongoDB Source still holds yesterday's rows.** The new rows were
   checked in a hidden Staging Copy, which is gone, so look for the wrong rows in the Source. (Up to
@@ -473,7 +473,8 @@ and the Reverse Sync. From the release after 0.16.0:
 - **An Incremental table and a Community table already hold the new rows.** The halt does not undo
   that load. Look at the table itself.
 - **A table being reloaded after a `pii:` or redaction change was dropped first.** A small one holds
-  the new rows; a heavy one is missing until the next good run.
+  the new rows; a heavy one is missing until the next good run. The Check does not judge the reloaded
+  table itself, so the halt came from another table or Check in its Step.
 
 Then decide:
 
@@ -630,8 +631,8 @@ git-ignored, because raw outputs can hold hostnames, IPs or `.env` values.
    empties the table and commits that before it inserts the new rows, so dbt read 0 rows. Since
    then a full refresh on Postgres is loaded into the staging schema and replaces the table in
    one transaction; dbt now waits for that transaction and then reads the whole new table. The
-   cost is a second copy of each full-refresh table in `raw_<source>_staging`. (From the release
-   after 0.16.0 a full refresh of a SQL or MongoDB table goes through a Staging Copy that is dropped
+   cost is a second copy of each full-refresh table in `raw_<source>_staging`. (From 0.17.0
+   a full refresh of a SQL or MongoDB table goes through a Staging Copy that is dropped
    after the load instead; it still replaces the table in one transaction.)
 9. **If a reboot hits during the 300 s retry wait, is the result FAILURE, one alert and a green
    next tick?** Yes, once the Server comes back. On the first try it did not come back: no

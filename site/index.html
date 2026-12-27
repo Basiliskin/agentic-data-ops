@@ -63,7 +63,7 @@ and the Server sends a Heavy Read Alert before the read. Up to 0.10.0 it only go
 Batches. <a href="docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.html">How it works</a></li>
 <li><strong>A failed Full Refresh keeps yesterday's table.</strong> A Full Refresh of a SQL or MongoDB table loads
 into a hidden Staging Copy, and one Swap shows it after every Check passes, so a failed run keeps Yesterday's Table.
-Up to 0.16.0 this covers Heavy Reads only; small tables get it with the release after 0.16.0. Personal-data and
+Up to 0.16.0 this covers Heavy Reads only; small tables have it from 0.17.0. Personal-data and
 primary-key reloads, Community tables and Incremental tables are not covered. On DuckDB a Free-Space Check needs 1.5x
 the staged size free or fails the Step before reading (skipped on Postgres).</li>
 <li><strong>Schema change detection.</strong> When a source table drops or changes a column, adops stops
@@ -125,6 +125,7 @@ Re-checked on 2026-12-18 for 0.13, scores kept: Data privacy (pii: now also cove
 Re-checked on 2026-12-21 for 0.14, score kept: Connectors (Community tables can now be Incremental, but only Airbyte connectors that run without Docker, and the Warehouse is still Postgres or DuckDB only).
 Re-checked on 2026-12-24 for 0.15, scores kept: Reliability (after a Warehouse Switch, a big SQL or MongoDB table read whole is a Heavy Read named for the switch, stopped in dev and Branch Environments until a heavy: approval is merged and alerted in stage and prod; Community tables are still not judged, and a Step whose dlt folder already exists in the new State Folder gets the plain first-run reason; there is still one VM and no failover).
 Re-checked on 2026-12-26 for 0.16, scores kept: Reliability (Steps no longer share a staging schema, so one heavy load cannot drop another's rows, and rows left by a killed run no longer reach a heavy table before its Checks; but light tables still have no Yesterday's Table guarantee, and there is still one VM and no failover).
+Re-checked on 2026-12-27 for 0.17, scores kept: Reliability (a failed Full Refresh of a small SQL or MongoDB table now keeps yesterday's rows too, but there is still one VM and no failover).
 "Mature SaaS" means Fivetran, dbt Cloud, Dagster+, Hightouch and Monte Carlo taken together.</span></caption>
 <thead>
 <tr><th scope="col">Area</th><th scope="col">adops</th><th scope="col">Mature SaaS</th></tr>
