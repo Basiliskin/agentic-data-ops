@@ -58,8 +58,8 @@ from adops.infrastructure.sql_table_load import (
 )
 from adops.infrastructure.warehouse_connections import (
     DEFAULT_LAYOUT,
-    NAMING,
     duckdb_file,
+    loaded_table_name,
     local_state_dir,
     source_engine,
     warehouse_client,
@@ -269,13 +269,13 @@ class DltSync:
             pipeline,
             self._marker(step),
             never_replay=retyped_tables(pipeline),
-            staged=[NAMING.normalize_table_identifier(name) for name in staged],
+            staged=[loaded_table_name(name) for name in staged],
         )
 
     def _remember_staged(
         self, step: SyncStep, table: SyncTable, rows: int, child_rows: Mapping[str, int]
     ) -> None:
-        loaded = {NAMING.normalize_table_identifier(table.name): rows, **child_rows}
+        loaded = {loaded_table_name(table.name): rows, **child_rows}
         self._staged[step.name][table.name] = loaded
 
     def _open_staging(self, step: SyncStep, warehouse: ResolvedWarehouse) -> dlt.Pipeline:
@@ -365,10 +365,8 @@ class DltSync:
             start = rewind_start(kind, rewind.start, self._where(step, table), table.cursor)
         # An unfinished load is settled before the cursor is read: an aborted one moves the
         # cursor back, and its rows are only read again if the read starts from there.
-        staged = [
-            t.name for t in step.tables if t.mode is SyncMode.FULL_REFRESH and t.name in batched
-        ]
-        settled = self._settle(step, warehouse, staged)
+        full_refresh = [t.name for t in step.tables if t.mode is SyncMode.FULL_REFRESH]
+        settled = self._settle(step, warehouse, full_refresh)
         self._settled[step.name] = self._settled.get(step.name, ()) + settled
         after = cursor_bound(self._warehouse_pipeline(step, warehouse), table)
         if rewind is not None and after is None:
@@ -429,7 +427,7 @@ class DltSync:
     def _sync_community(
         self, step: SyncStep, source: ResolvedCommunitySource, warehouse: ResolvedWarehouse
     ) -> SyncResult:
-        """Community tables are never heavy reads, so none is staged."""
+        """Community tables are never judged by size, so none is staged."""
         pipeline = self._warehouse_pipeline(step, warehouse)
         rows_loaded: dict[str, int] = {}
         load_facts: dict[str, LoadFacts] = {}

@@ -1,4 +1,4 @@
-"""The Free-Space Check: can the Server's disk hold a heavy replace read into DuckDB?"""
+"""The Free-Space Check: can the Server's disk hold a Step's staged tables in DuckDB?"""
 
 from collections.abc import Iterable, Sequence
 from enum import StrEnum

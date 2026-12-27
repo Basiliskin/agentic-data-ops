@@ -1,5 +1,5 @@
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -7,11 +7,13 @@ import dlt
 import duckdb
 import pytest
 from bson import ObjectId
+from fakes import FakeLoadBaselineReader
 from mongo_fakes import FakeMongo
 
 from adops.application.pii_plan import PiiPlan
 from adops.application.ports import ResolvedConnection, ResolvedDuckDb, ResolvedMongo, StepStatus
 from adops.application.run_pipeline import PlannedStep, SyncFailedError, run_step
+from adops.domain.accepted_change_record import AcceptedChangeRecord, parse_change
 from adops.domain.branch_environment import SchemaLayout
 from adops.domain.checks import CheckName, CheckStatus
 from adops.domain.document_shape import ChildLoadFacts, CollectionKind, DocumentTally
@@ -95,9 +97,14 @@ class Shop:
         adapter.preflight(sync_step, SOURCE, self.warehouse)
         return adapter.sync(sync_step, SOURCE, self.warehouse)
 
-    def staged(self, sync_step: SyncStep = ORDERS_STEP, adapter: DltSync | None = None):
+    def staged(
+        self,
+        sync_step: SyncStep = ORDERS_STEP,
+        adapter: DltSync | None = None,
+        batched: frozenset[str] = STAGED,
+    ):
         adapter = adapter or self.adapter()
-        adapter.preflight(sync_step, SOURCE, self.warehouse, STAGED)
+        adapter.preflight(sync_step, SOURCE, self.warehouse, batched)
         return adapter, adapter.sync(sync_step, SOURCE, self.warehouse, STAGED)
 
     def count(self, table: str) -> int:
@@ -266,6 +273,23 @@ def test_a_heavy_collection_and_its_child_table_load_into_staging_copies_then_sw
     assert shop.count("raw_shop.orders__items") == 14
     assert shop.rows("SELECT min(sku) FROM raw_shop.orders__items") == [("s11",)]
     assert_no_staging_left(shop)
+
+
+def test_a_staged_double_underscore_collection_becomes_visible_with_its_rows(shop):
+    name = "web__orders"
+    documents = orders(3)
+    for document in documents:
+        del document["items"]
+    shop.mongo.add(name, documents)
+    sync_step, staged = step({**ORDERS, "name": name}), frozenset({name})
+    adapter = shop.adapter()
+    adapter.preflight(sync_step, SOURCE, shop.warehouse, staged)
+
+    result = adapter.sync(sync_step, SOURCE, shop.warehouse, staged)
+    adapter.swap(sync_step, shop.warehouse, staged)
+
+    assert result.rows_loaded == {name: 3}
+    assert shop.count("raw_shop.web__orders") == 3
 
 
 def test_discarding_keeps_yesterdays_main_and_child_rows_and_drops_both_copies(shop):
@@ -552,7 +576,7 @@ MIXED = SyncStep.model_validate({"name": "orders", "source": "shop", "tables": [
 
 def dropped_for_staging(tables: str) -> tuple[str, ...]:
     return (
-        f"Dropped an unfinished load for {tables}: heavy tables load through a Staging Copy; "
+        f"Dropped an unfinished load for {tables}: staged tables load through a Staging Copy; "
         "the rows will be read again",
     )
 
@@ -609,19 +633,25 @@ def test_a_leftover_holding_only_a_child_table_is_dropped_too(shop):
     assert skus == [("s1",), ("s2",), ("t1",), ("t2",)]
 
 
-def events_after_a_killed_mixed_run(shop: Shop, *left: str):
+BATCHED_OR_LIGHT = pytest.mark.parametrize("batched", [STAGED, frozenset()], ids=["heavy", "light"])
+
+
+def events_after_a_killed_mixed_run(shop: Shop, batched: frozenset[str], *left: str):
     shop.mongo.add("orders", orders(2))
     shop.mongo.add("events", orders(2, items=[]))
     shop.light(MIXED)
-    shop.mongo.add("orders", [order(99)])
+    shop.mongo.add("orders", [{**order(1), "n": 99, "items": [{"sku": "leaked", "q": 9}]}])
     shop.mongo.add("events", orders(3, items=[]))
     leave_an_unfinished_direct_load(shop, MIXED, *left)
-    shop.mongo.add("orders", orders(3))
+    full_refresh = shop.mongo.add("orders", orders(3))
     events = shop.mongo.add("events", orders(4, items=[]))
 
-    adapter, result = shop.staged(MIXED)
+    adapter, result = shop.staged(MIXED, batched=batched)
 
+    assert full_refresh.batch_sizes == ([2, 2] if batched else [None])
     assert shop.rows("SELECT n FROM raw_shop.orders ORDER BY n") == [(1,), (2,)]
+    skus = shop.rows("SELECT sku FROM raw_shop.orders__items ORDER BY sku")
+    assert skus == [("s1",), ("s2",), ("t1",), ("t2",)]
     assert shop.rows("SELECT n FROM raw_shop.events ORDER BY n") == [(1,), (2,), (3,), (4,)]
     adapter.swap(MIXED, shop.warehouse, STAGED)
     assert shop.count("raw_shop.orders") == 3
@@ -632,16 +662,18 @@ def from_day(day: int) -> dict[str, object]:
     return {"updated_at": {"$gte": UPDATED + timedelta(days=day)}}
 
 
-def test_dropping_a_mixed_leftover_reads_its_incremental_documents_again(shop):
-    result, finds = events_after_a_killed_mixed_run(shop, "events", "orders")
+@BATCHED_OR_LIGHT
+def test_dropping_a_mixed_leftover_reads_its_incremental_documents_again(shop, batched):
+    result, finds = events_after_a_killed_mixed_run(shop, batched, "events", "orders")
 
     assert result.notes == dropped_for_staging("orders, orders__items")
     assert finds == [from_day(2)]
     assert result.rows_loaded["events"] == 3
 
 
-def test_a_leftover_without_the_staged_collection_is_finished_as_before(shop):
-    result, finds = events_after_a_killed_mixed_run(shop, "events")
+@BATCHED_OR_LIGHT
+def test_a_leftover_without_the_staged_collection_is_finished_as_before(shop, batched):
+    result, finds = events_after_a_killed_mixed_run(shop, batched, "events")
 
     assert result.notes == ()
     assert finds == [from_day(3)]
@@ -679,3 +711,172 @@ def test_a_light_full_refresh_collection_still_finishes_a_leftover(shop):
 
     assert shop.light().notes == ()
     assert shop.count("raw_shop.orders") == 2
+
+
+# Light collections through a whole Step: staged, but read in one piece
+
+
+@pytest.fixture
+def staged_sets(monkeypatch) -> list[tuple[str, frozenset[str]]]:
+    """The batched collections of every preflight and the staged ones of every load and Swap."""
+    seen: list[tuple[str, frozenset[str]]] = []
+    for name in ("preflight", "sync", "swap"):
+        original = getattr(DltSync, name)
+
+        def recorded(self, *args, original=original, name=name):
+            seen.append((name, args[-1]))
+            return original(self, *args)
+
+        monkeypatch.setattr(DltSync, name, recorded)
+    return seen
+
+
+def light_run(shop: Shop, documents: list[dict[str, object]], table=KEYED_ORDERS, **options):
+    """The fake's own statistics, 100 bytes a document, keep the collection light."""
+    collection = shop.mongo.add("orders", documents)
+    planned = replace(shop.planned(step(table)), **options)
+    return run_step(planned, shop.adapter()), collection
+
+
+def rows_of(shop: Shop) -> tuple[list[tuple], list[tuple]]:
+    return (
+        shop.rows("SELECT n FROM raw_shop.orders ORDER BY n"),
+        shop.rows("SELECT sku, q FROM raw_shop.orders__items ORDER BY sku"),
+    )
+
+
+YESTERDAY = ([(1,), (2,)], [("s1", 1), ("s2", 1), ("t1", 2), ("t2", 2)])
+
+
+def test_a_good_light_collection_and_its_child_table_are_shown_by_one_swap(shop, staged_sets):
+    assert light_run(shop, orders(2))[0].status is StepStatus.PASSED
+    assert rows_of(shop) == YESTERDAY
+    staged_sets.clear()
+
+    report, collection = light_run(shop, orders(1, start=11))
+
+    assert report.status is StepStatus.PASSED, report.error
+    assert collection.batch_sizes == [None]
+    assert staged_sets == [("preflight", frozenset()), ("sync", STAGED), ("swap", STAGED)]
+    assert rows_of(shop) == ([(11,)], [("s11", 1), ("t11", 2)])
+    assert_no_staging_left(shop)
+
+
+@pytest.mark.parametrize(
+    ("documents", "table", "baseline", "failed"),
+    [
+        ([order(11), order(11)], {}, None, ("orders", CheckName.PRIMARY_KEY_UNIQUE)),
+        (
+            orders(3, start=11, items=[{"sku": "same", "q": 1}, {"sku": "same", "q": 2}]),
+            {},
+            None,
+            ("orders__items", CheckName.KEY_UNIQUE),
+        ),
+        (
+            orders(3, start=11),
+            {"checks": [{"type": "min_rows", "count": 100}]},
+            None,
+            ("orders", "min_rows"),
+        ),
+        (orders(3, start=11), {}, [5000] * 5, ("orders", CheckName.VOLUME_ANOMALY)),
+    ],
+    ids=["main-key", "child-key", "declared-check", "volume-check"],
+)
+def test_a_light_collection_failing_a_check_keeps_yesterdays_main_and_child_rows(
+    shop, staged_sets, documents, table, baseline, failed
+):
+    light_run(shop, orders(2))
+    staged_sets.clear()
+
+    report, collection = light_run(
+        shop,
+        documents,
+        {**KEYED_ORDERS, **table},
+        load_baseline=baseline and FakeLoadBaselineReader({"orders": baseline}),
+    )
+
+    assert report.status is StepStatus.CHECK_FAILED, report.error
+    assert failed in {(c.table, c.check) for c in report.checks if c.status is CheckStatus.FAIL}
+    assert collection.batch_sizes == [None]
+    assert staged_sets == [("preflight", frozenset()), ("sync", STAGED)]
+    assert rows_of(shop) == YESTERDAY
+    assert_no_staging_left(shop)
+
+
+def test_a_light_collection_whose_load_breaks_keeps_yesterdays_main_and_child_rows(
+    shop, monkeypatch
+):
+    light_run(shop, orders(2))
+    load = DltSync.sync
+
+    def break_after_loading(self, *args):
+        load(self, *args)
+        assert shop.count(f"{COPY}.orders") == 3
+        raise RuntimeError("connection reset")
+
+    monkeypatch.setattr(DltSync, "sync", break_after_loading)
+
+    report, _ = light_run(shop, orders(3, start=11))
+
+    assert report.status is StepStatus.FAILED
+    assert "connection reset" in (report.error or "")
+    assert rows_of(shop) == YESTERDAY
+    assert_no_staging_left(shop)
+
+
+def test_a_breaking_change_in_a_light_collection_keeps_yesterdays_main_and_child_rows(
+    shop, staged_sets
+):
+    light_run(shop, orders(2))
+    staged_sets.clear()
+
+    report, _ = light_run(shop, [{**order(11), "n": "eleven"}])
+
+    assert "Breaking Change in orders: n retyped" in (report.error or "")
+    assert staged_sets == [("preflight", frozenset())]
+    assert rows_of(shop) == YESTERDAY
+    assert_no_staging_left(shop)
+
+
+EMPTY_ALLOWED = {
+    **KEYED_ORDERS,
+    "skip_checks": {
+        # An empty collection shows no fields, so its missing _id needs a skip as well.
+        "checks": ["source_not_empty", "source_tables_exist"],
+        "reason": "may be empty",
+    },
+}
+ALL_FIELDS_DROPPED = tuple(
+    AcceptedChangeRecord(
+        f"empty-{table}", "shop", table, tuple(parse_change(f"{name} dropped") for name in fields)
+    )
+    for table, fields in {
+        "orders": ("_id", "n", "updated_at"),
+        "orders__items": ("_adops_parent_id", "q", "sku"),
+    }.items()
+)
+
+
+def test_a_light_collection_now_empty_keeps_yesterdays_main_and_child_rows(shop):
+    light_run(shop, orders(2))
+
+    report, _ = light_run(shop, [])
+
+    failed = {c.check for c in report.checks if c.status is CheckStatus.FAIL}
+    assert CheckName.SOURCE_NOT_EMPTY in failed
+    assert rows_of(shop) == YESTERDAY
+
+
+def test_an_accepted_empty_light_collection_empties_the_main_and_child_tables(shop, staged_sets):
+    light_run(shop, orders(2), EMPTY_ALLOWED, environment="stage")
+    halted, _ = light_run(shop, [], EMPTY_ALLOWED, environment="stage")
+    assert "Breaking Change in orders" in (halted.error or "")
+    assert rows_of(shop) == YESTERDAY
+    staged_sets.clear()
+
+    report, _ = light_run(shop, [], EMPTY_ALLOWED, environment="stage", records=ALL_FIELDS_DROPPED)
+
+    assert report.status is StepStatus.PASSED, report.error
+    assert staged_sets[-1] == ("swap", STAGED)
+    assert rows_of(shop) == ([], [])
+    assert_no_staging_left(shop)

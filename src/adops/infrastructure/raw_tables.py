@@ -11,8 +11,8 @@ from typing import Any, Self
 from dlt.common.arithmetics import DEFAULT_NUMERIC_PRECISION, DEFAULT_NUMERIC_SCALE
 from dlt.destinations.sql_client import SqlClientBase
 
-from adops.domain.document_shape import TABLE_SEPARATOR, is_child_table
-from adops.infrastructure.warehouse_connections import NAMING
+from adops.domain.document_shape import TABLE_SEPARATOR
+from adops.infrastructure.warehouse_connections import loaded_table_name
 
 PARENT_ID = "_dlt_parent_id"
 DECIMAL = "decimal"
@@ -103,14 +103,15 @@ def child_tables(client: SqlClientBase[Any], table: str) -> frozenset[str]:
     """
     present = _names(client, _TABLES, client.dataset_name)
     linked = _names(client, _LINKED_TABLES, client.dataset_name, PARENT_ID)
-    matching = {name for name in present if is_child_table(name, table)}
+    prefix = loaded_table_name(table) + TABLE_SEPARATOR
+    matching = {name for name in present if name.startswith(prefix)}
     other_mains = tuple(name + TABLE_SEPARATOR for name in matching - linked)
     return frozenset(name for name in matching & linked if not name.startswith(other_mains))
 
 
 def drop_loaded_table(client: SqlClientBase[Any], table: str) -> None:
     """Drop `table` and its Child tables; whatever is not there is left out."""
-    family = {NAMING.normalize_table_identifier(table), *child_tables(client, table)}
+    family = {loaded_table_name(table), *child_tables(client, table)}
     client.drop_tables(*sorted(family & _names(client, _TABLES, client.dataset_name)))
 
 

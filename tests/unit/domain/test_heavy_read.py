@@ -34,6 +34,7 @@ from adops.domain.heavy_read import (
     judge_heavy_read,
     needs_batched_read,
     needs_heavy_slot,
+    needs_light_staging_load,
     needs_staging_load,
 )
 from adops.domain.pii import EnvironmentKind
@@ -485,6 +486,27 @@ def test_every_staged_read_is_also_read_in_batches():
         for kind in ReadKind:
             verdict = heavy_read.HeavyVerdict(outcome, kind, facts(), LIMIT)
             assert not needs_staging_load(verdict) or needs_batched_read(verdict)
+
+
+@pytest.mark.parametrize("kind", list(ReadKind))
+@pytest.mark.parametrize("outcome", list(HeavyOutcome))
+def test_a_light_table_is_staged_only_as_a_full_refresh_or_after_a_warehouse_switch(outcome, kind):
+    verdict = heavy_read.HeavyVerdict(outcome, kind, facts(), LIMIT)
+
+    expected = outcome is HeavyOutcome.LIGHT and kind in {
+        ReadKind.FULL_REFRESH,
+        ReadKind.RELOAD_WAREHOUSE_SWITCH,
+    }
+    assert needs_light_staging_load(verdict) is expected
+
+
+@pytest.mark.parametrize("kind", list(ReadKind))
+def test_a_light_read_of_any_kind_takes_no_slot_batches_or_note(kind):
+    light = heavy_read.HeavyVerdict(HeavyOutcome.LIGHT, kind, facts(), LIMIT)
+
+    assert not needs_heavy_slot(light)
+    assert not needs_batched_read(light)
+    assert heavy_note("orders", light) is None
 
 
 def test_needs_staging_load_sits_in_the_domain_next_to_needs_heavy_slot():

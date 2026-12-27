@@ -25,6 +25,11 @@ DUCKDB_FILE_LOCKED = "Could not set lock on file"
 DEFAULT_LAYOUT = SchemaLayout.default()
 
 
+def loaded_table_name(table: str) -> str:
+    """The name dlt loads a main table under; a `__` in it is kept."""
+    return NAMING.normalize_tables_path(table)
+
+
 def _silence_dlt_logger() -> None:
     # dlt logs load failures with tracebacks and row values to its own stderr handler
     # (propagate=False). It reuses the first handler it finds, so a lone NullHandler keeps

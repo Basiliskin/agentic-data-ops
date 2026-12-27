@@ -187,7 +187,7 @@ class HeavyReadSlot(Protocol):
 
 
 class FreeSpace(Protocol):
-    """The free disk a heavy read into a DuckDB Warehouse can use."""
+    """The free disk a staged load into a DuckDB Warehouse can use."""
 
     def free_bytes(self, warehouse: ResolvedDuckDb, environment: str) -> int | None:
         """The smaller of the free bytes by the Warehouse file and by the Environment's dlt

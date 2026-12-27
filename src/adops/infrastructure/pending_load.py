@@ -129,7 +129,7 @@ def _finish_pending_load(
         # Replayed, its rows would be visible before the Checks and the Swap.
         pipeline.abort_packages()
         return (
-            f"Dropped an unfinished load for {', '.join(waiting)}: heavy tables load through a "
+            f"Dropped an unfinished load for {', '.join(waiting)}: staged tables load through a "
             "Staging Copy; the rows will be read again",
         )
     existing = _existing_tables(pipeline)

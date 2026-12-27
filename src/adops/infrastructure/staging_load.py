@@ -1,6 +1,6 @@
-"""The Staging Copy a heavy Full Refresh loads into, and the Swap that makes it visible.
+"""The Staging Copy a staged Full Refresh loads into, and the Swap that makes it visible.
 
-A heavy table loads into a schema only its Step uses, through a pipeline of its own, so
+A staged table loads into a schema only its Step uses, through a pipeline of its own, so
 yesterday's table stays whole until every Check has passed. The Swap then empties the visible
 table and copies the new rows in, in one transaction, which keeps the table itself, its grants
 and the views on it.
@@ -9,7 +9,7 @@ and the views on it.
 import base64
 import hashlib
 import shutil
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +19,7 @@ import dlt
 from dlt.common.destination import Destination
 from dlt.destinations.impl.postgres.sql_client import Psycopg2SqlClient
 from dlt.destinations.sql_client import SqlClientBase
+from psycopg2 import errors
 
 from adops.application.ports import WarehouseBusy, WarehouseUnreachable
 from adops.application.run_pipeline import SyncFailedError
@@ -29,9 +30,11 @@ from adops.infrastructure.raw_tables import drop_loaded_table
 # As long as the "_staging" name the Branch name budget reserves: heavy_ + _ + 5 = raw_ + _staging.
 TOKEN_LENGTH = 5
 REPLACE_STRATEGY = "truncate-and-insert"
+SWAP_ATTEMPTS = 5
+POSTGRES_SCHEMA_CATALOGUE = "pg_namespace"
 CLEAN_UP_FAILED = (
     "The new rows are visible, but the Staging Copy {schema} could not be dropped; "
-    "the Step's next heavy load drops it"
+    "the Step's next staged load drops it"
 )
 
 type Connect = Callable[[], AbstractContextManager[SqlClientBase[Any]]]
@@ -174,11 +177,44 @@ def remove_local(pipelines_dir: Path, name: str) -> None:
 def swap(client: SqlClientBase[Any], visible: str, staging: str, tables: Mapping[str, int]) -> None:
     """Make each table's Staging Copy the visible table, all tables in one transaction.
 
-    `tables` maps each table to the rows its load reported.
+    `tables` maps each table to the rows its load reported. On Postgres a Swap that clashes with
+    another transaction starts again from the beginning.
     """
+    for _ in range(SWAP_ATTEMPTS - 1):
+        try:
+            return _swap_once(client, visible, staging, tables)
+        except Exception as error:
+            if not _is_clash(error.__cause__):
+                raise
+    _swap_once(client, visible, staging, tables)
+
+
+def _is_clash(driver_error: BaseException | None) -> bool:
+    if isinstance(driver_error, errors.UniqueViolation):
+        # Two transactions creating one schema: IF NOT EXISTS cannot see the other's yet.
+        return driver_error.diag.table_name == POSTGRES_SCHEMA_CATALOGUE
+    return isinstance(driver_error, errors.DeadlockDetected)
+
+
+def _swap_once(
+    client: SqlClientBase[Any], visible: str, staging: str, tables: Mapping[str, int]
+) -> None:
     with client.begin_transaction():
+        if _is_postgres(client):
+            _lock_present(client, visible, tables)
         for table, rows in tables.items():
             _swap_table(client, visible, staging, table, rows)
+
+
+def _lock_present(client: SqlClientBase[Any], visible: str, tables: Collection[str]) -> None:
+    """The lock TRUNCATE needs, taken on all tables at once and in the same order by every Swap."""
+    present = [
+        _qualified(client, visible, table)
+        for table in sorted(tables)
+        if _columns(client, visible, table)
+    ]
+    if present:
+        client.execute_sql(f"LOCK TABLE {', '.join(present)} IN ACCESS EXCLUSIVE MODE")
 
 
 def clear(client: SqlClientBase[Any], schema: str) -> None:

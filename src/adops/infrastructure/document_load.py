@@ -19,7 +19,7 @@ from adops.infrastructure.pending_load import (
 )
 from adops.infrastructure.pii_sample import PiiSampleCounter
 from adops.infrastructure.raw_tables import child_tables, visible_types
-from adops.infrastructure.warehouse_connections import NAMING, warehouse_client
+from adops.infrastructure.warehouse_connections import loaded_table_name, warehouse_client
 from adops.infrastructure.warehouse_measurement import (
     _load_facts,
     _measure_warehouse,
@@ -43,7 +43,7 @@ def _types_held(
 ) -> dict[str, dict[str, str]]:
     """The visible column types of the collection's tables, named as the collection names them."""
     loaded = {name: name for name in fed.facts.tables}
-    loaded[table.name] = NAMING.normalize_table_identifier(table.name)
+    loaded[table.name] = loaded_table_name(table.name)
     with warehouse_client(pipeline) as client:
         visible = visible_types(client, set(loaded.values()))
     return {
@@ -76,7 +76,7 @@ def _load_documents(
         children = fed.child_load_facts(client, row_counts)
     facts = _load_facts(before, after, fed.documents_read)
     return (
-        row_counts.get(NAMING.normalize_table_identifier(table.name), 0),
+        row_counts.get(loaded_table_name(table.name), 0),
         facts,
         children,
         aborted,
@@ -110,7 +110,7 @@ def _load_staged_documents(
     child_rows.update({child: loaded.rows_written for child, loaded in children.items()})
     facts = _load_facts(before, after, fed.documents_read)
     return (
-        row_counts.get(NAMING.normalize_table_identifier(table.name), 0),
+        row_counts.get(loaded_table_name(table.name), 0),
         facts,
         children,
         (),

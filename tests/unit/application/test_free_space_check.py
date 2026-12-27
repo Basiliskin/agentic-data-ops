@@ -1,3 +1,6 @@
+from contextlib import nullcontext
+from dataclasses import replace
+
 import pytest
 from fakes import (
     DUCKDB_SETTINGS,
@@ -8,21 +11,25 @@ from fakes import (
     FakeFreeSpace,
     FakeSnapshotStore,
     FixedClock,
+    RecordingHeavyReadSlot,
     RecordingSync,
     facts_with_types,
     with_approval,
 )
 from run_lifecycle_fakes import FakeProjectSource, run_context
 
+from adops.application.heavy_reads import HeavySlotAccess
 from adops.application.ports import ResolvedConnection, ResolvedDuckDb, StepStatus
 from adops.application.run_lifecycle import run_and_record
 from adops.application.run_pipeline import (
     RETRYABLE_ERRORS,
+    HeavyReadSlotUnavailable,
     NotEnoughDiskSpaceError,
     PlannedStep,
     StepError,
     run_step,
 )
+from adops.domain.accepted_change_record import AcceptedChangeRecord, parse_change
 from adops.domain.heavy_read import HeavyFacts
 from adops.domain.loader import load_pipeline
 from adops.domain.schema_snapshot import TableShape
@@ -123,12 +130,28 @@ def test_only_the_staged_tables_are_counted():
     assert space_notes(outcome.notes) == []
 
 
-def test_every_staged_table_is_summed_and_named():
-    sync = RecordingSync(heavy={"orders": BIG, "order_items": BIG})
-    two_staged = PIPELINE.replace("        mode: incremental\n", "        mode: full_refresh\n")
+TWO_STAGED = PIPELINE.replace("        mode: incremental\n", "        mode: full_refresh\n")
+LIGHT_GB = HeavyFacts(rows=3, bytes=GB)
 
-    with pytest.raises(NotEnoughDiskSpaceError, match="orders, order_items: needs 12.0 GB"):
-        planned(1, FakeFreeSpace([12 * GB - 1]), pipeline=two_staged)(sync)
+
+@pytest.mark.parametrize(
+    ("orders", "order_items", "needed"),
+    [(BIG, BIG, 12 * GB), (LIGHT_GB, LIGHT_GB, 3 * GB), (LIGHT_GB, BIG, 7_500_000_000)],
+    ids=["heavy", "light", "light-and-heavy"],
+)
+def test_every_staged_table_is_summed_and_named(orders, order_items, needed):
+    facts = {"orders": orders, "order_items": order_items}
+    sync = RecordingSync(heavy=facts)
+
+    with pytest.raises(NotEnoughDiskSpaceError) as raised:
+        planned(1, FakeFreeSpace([needed - 1]), pipeline=TWO_STAGED)(sync)
+
+    assert raised.value.tables == ("orders", "order_items")
+    assert f"orders, order_items: needs {needed / GB:.1f} GB" in str(raised.value)
+    assert sync.events == [("heavy_facts", "orders"), ("heavy_facts", "order_items")]
+    enough = RecordingSync(heavy=facts)
+    planned(1, FakeFreeSpace([needed]), pipeline=TWO_STAGED)(enough)
+    assert ("swap", "orders") in enough.events
 
 
 # Skipped or unmeasured: a note, and the read goes ahead
@@ -159,15 +182,35 @@ def test_an_unknown_size_or_disk_warns_and_the_read_goes_ahead(facts, free):
     assert ("sync", "customers") in sync.events
 
 
-@pytest.mark.parametrize("warehouse", [DUCKDB, POSTGRES], ids=["duckdb", "postgres"])
-def test_a_light_step_gets_no_free_space_note_and_no_measurement(warehouse):
+def test_a_light_step_on_postgres_gets_no_free_space_note_and_no_measurement():
     free_space = FakeFreeSpace([0])
     sync = RecordingSync(heavy={"customers": SMALL})
 
-    outcome = planned(0, free_space, warehouse)(sync)
+    outcome = planned(0, free_space, POSTGRES)(sync)
 
     assert space_notes(outcome.notes) == []
     assert free_space.asked == []
+    assert ("swap", "customers") in sync.events
+
+
+def test_a_light_step_on_a_full_duckdb_disk_is_refused_before_any_read():
+    free_space = FakeFreeSpace([0])
+    sync = RecordingSync(heavy={"customers": SMALL})
+
+    with pytest.raises(NotEnoughDiskSpaceError, match="customers: needs 5 bytes"):
+        planned(0, free_space)(sync)
+
+    assert free_space.asked == [(DUCKDB, "stage")]
+    assert sync.events == [("heavy_facts", "customers")]
+
+
+def test_an_unknown_size_table_beside_a_light_one_keeps_the_postgres_note():
+    sync = RecordingSync(heavy={"orders": SMALL, "order_items": HeavyFacts()})
+
+    outcome = planned(1, FakeFreeSpace([0]), POSTGRES, pipeline=TWO_STAGED)(sync)
+
+    assert sync.staged[0] == ("sync", {"orders", "order_items"})
+    assert space_notes(outcome.notes) == [SKIPPED]
 
 
 def test_without_a_gauge_a_heavy_step_runs_as_before():
@@ -191,13 +234,20 @@ FEW_MATCHED = HeavyFacts(
 )
 
 
+OLD_DROPPED = AcceptedChangeRecord("r1", "shop", "customers", (parse_change("old dropped"),))
+
+
 def reloading(
-    free_space: FakeFreeSpace, sync: RecordingSync, backfill: str | None = "customers"
+    free_space: FakeFreeSpace,
+    sync: RecordingSync,
+    backfill: str | None = "customers",
+    saved_types: dict[str, str] = TEXT_CUSTOMERS,
+    slot: RecordingHeavyReadSlot | None = None,
 ) -> PlannedStep:
     store = FakeSnapshotStore(
         {("shop", "shop", name): TableShape(types) for name, types in TABLE_TYPES.items()}
     )
-    store.shapes[("shop", "shop", "customers")] = TableShape(TEXT_CUSTOMERS)
+    store.shapes[("shop", "shop", "customers")] = TableShape(saved_types)
     store.treatments[("shop", "shop", "customers")] = {}
     sync.source_facts["customers"] = facts_with_types(TEXT_CUSTOMERS)
     return planned(
@@ -206,10 +256,12 @@ def reloading(
         pipeline=HASH_EMAIL,
         store=store,
         heavy_backfill_table=backfill,
+        records=(OLD_DROPPED,),
+        heavy_slot=slot and HeavySlotAccess(slot, 7200, lambda line: None, nullcontext),
     )
 
 
-def test_a_table_heavy_only_as_a_pii_reload_is_checked_before_its_second_read():
+def test_a_table_heavy_only_as_a_pii_reload_is_checked_before_it_is_dropped():
     free_space = FakeFreeSpace([GB])
     sync = RecordingSync(heavy={"customers": FEW_MATCHED})
 
@@ -220,8 +272,96 @@ def test_a_table_heavy_only_as_a_pii_reload_is_checked_before_its_second_read():
     assert sync.events == [
         ("heavy_facts", "customers"),
         ("preflight", "customers"),
-        ("drop_tables_for_reload", "customers"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("free", "nullable"),
+    [(GB, []), (6 * GB, [("customers", "customers", ("old",))])],
+    ids=["short", "fits"],
+)
+def test_a_dropped_column_is_made_nullable_only_when_the_reload_fits(free, nullable):
+    sync = RecordingSync(heavy={"customers": FEW_MATCHED})
+    planned_step = reloading(
+        FakeFreeSpace([free]), sync, saved_types={**TEXT_CUSTOMERS, "old": "text"}
+    )
+
+    report = run_step(planned_step, sync)
+
+    assert report.status is (StepStatus.PASSED if nullable else StepStatus.FAILED)
+    assert sync.nullable == nullable
+
+
+WITH_OLD = {**TEXT_CUSTOMERS, "old": "text"}
+
+
+def test_a_reload_that_never_gets_the_slot_leaves_the_disk_unmeasured():
+    free_space = FakeFreeSpace([6 * GB])
+    sync = RecordingSync(heavy={"customers": FEW_MATCHED})
+    slot = RecordingHeavyReadSlot(gives_up=True, events=sync.events)
+
+    with pytest.raises(HeavyReadSlotUnavailable):
+        reloading(free_space, sync, saved_types=WITH_OLD, slot=slot)(sync)
+
+    assert slot.waits == [7200]
+    assert free_space.asked == []
+    assert sync.events == [("heavy_facts", "customers"), ("preflight", "customers")]
+    assert sync.nullable == []
+
+
+@pytest.mark.parametrize(
+    ("backfill", "facts", "free", "events"),
+    [
+        (
+            "customers",
+            FEW_MATCHED,
+            [GB],
+            [
+                ("heavy_facts", "customers"),
+                ("preflight", "customers"),
+                ("slot", "enter"),
+                ("slot", "exit"),
+            ],
+        ),
+        (
+            None,
+            BIG,
+            [6 * GB, GB],
+            [
+                ("heavy_facts", "customers"),
+                ("slot", "enter"),
+                ("preflight", "customers"),
+                ("slot", "exit"),
+            ],
+        ),
+    ],
+    ids=["slot-taken-for-the-reload", "slot-held-from-the-start"],
+)
+def test_a_short_disk_found_after_the_wait_drops_nothing_and_frees_the_slot(
+    backfill, facts, free, events
+):
+    free_space = FakeFreeSpace(free)
+    sync = RecordingSync(heavy={"customers": facts})
+    slot = RecordingHeavyReadSlot(events=sync.events)
+
+    with pytest.raises(NotEnoughDiskSpaceError):
+        reloading(free_space, sync, backfill, WITH_OLD, slot)(sync)
+
+    assert len(free_space.asked) == len(free)
+    assert sync.events == events
+    assert sync.nullable == [] and sync.reloaded == []
+
+
+def test_a_dropped_column_without_a_reload_is_relaxed_and_the_disk_measured_once():
+    free_space = FakeFreeSpace([6 * GB])
+    sync = RecordingSync(heavy={"customers": BIG})
+    step = reloading(free_space, sync, backfill=None, saved_types=WITH_OLD)
+
+    replace(step, step=step_of(0))(sync)
+
+    assert len(free_space.asked) == 1
+    assert sync.nullable == [("customers", "customers", ("old",))]
+    assert sync.reloaded == []
 
 
 def test_a_reload_that_fits_loads_through_the_staging_copy():
@@ -231,6 +371,7 @@ def test_a_reload_that_fits_loads_through_the_staging_copy():
     outcome = reloading(free_space, sync)(sync)
 
     assert len(free_space.asked) == 1
+    assert ("drop_tables_for_reload", "customers") in sync.events
     assert ("swap", "customers") in sync.events
     assert space_notes(outcome.notes) == []
 

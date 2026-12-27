@@ -5324,10 +5324,11 @@ def test_a_table_heavy_only_as_a_reload_takes_the_slot_before_it_is_read_again()
         ("heavy_facts", "orders"),
         ("heavy_facts", "order_items"),
         ("preflight", "orders"),
-        ("drop_tables_for_reload", "orders"),
         ("slot", "enter"),
+        ("drop_tables_for_reload", "orders"),
         ("preflight", "orders"),
         ("sync", "orders"),
+        ("swap", "orders"),
         ("slot", "exit"),
     ]
 
@@ -5462,6 +5463,39 @@ def test_an_approved_reload_relaxes_dropped_columns_and_then_drops_the_table():
         "sync",
     ]
     assert sync.nullable == [("orders", "orders", ("old",))]
+
+
+def test_a_reload_that_never_gets_the_slot_leaves_the_warehouse_as_it_was():
+    store = baseline_store()
+    saved = TableShape({**NOTED_ORDERS, "old": "text"})
+    store.shapes[("shop", "shop", "orders")] = saved
+    store.treatments[("shop", "shop", "orders")] = {}
+    sync = RecordingSync(
+        source_facts={"orders": facts_with_types(NOTED_ORDERS)}, heavy={"orders": FEW_CHANGED}
+    )
+    slot = RecordingHeavyReadSlot(gives_up=True, events=sync.events)
+    pipeline = with_approval(add_pii(PIPELINE, "orders", "{note: hash}"), "orders")
+
+    result = run_pii_with(
+        sync, pipeline, store, [OLD_DROPPED], "qa", QA_SETTINGS, heavy_slot=holding(slot)
+    )
+
+    orders = result.steps[1]
+    assert orders.status is StepStatus.FAILED and not orders.retryable
+    assert orders.error == (
+        "Step orders: gave up waiting for the Heavy Read Slot to read orders after 2 hours; "
+        "another heavy read held it the whole time"
+    )
+    assert slot.waits == [7200]
+    assert orders_events(sync) == [
+        ("heavy_facts", "orders"),
+        ("heavy_facts", "order_items"),
+        ("preflight", "orders"),
+    ]
+    assert calls_of(sync, "orders") == ["preflight"]
+    assert sync.nullable == [] and sync.reloaded == []
+    assert store.saves == [("shop", "shop", "customers")]
+    assert store.shapes[("shop", "shop", "orders")] == saved
 
 
 FAKER_TOKEN_SOURCE = (
