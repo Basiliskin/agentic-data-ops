@@ -24,6 +24,7 @@ from pymongo.errors import (
     OperationFailure,
     ServerSelectionTimeoutError,
 )
+from sql_recorder import recorded_sql
 
 from adops.application.pii_plan import PiiPlan
 from adops.application.ports import (
@@ -455,9 +456,8 @@ def test_incremental_facts_carry_before_and_after_counts_and_cursor(shop):
 def test_empty_source_table_reports_zero_rows_and_no_cursor(shop):
     empty = step({**INCREMENTAL_ORDERS, "name": "empty_orders"})
 
-    assert (
-        shop.adapter().preflight(empty, shop.source, shop.warehouse)["empty_orders"].row_count == 0
-    )
+    preflight = shop.adapter().preflight(empty, shop.source, shop.warehouse)
+    assert preflight["empty_orders"].has_rows is False
     result = shop.sync(empty)
 
     facts = result.load_facts["empty_orders"]
@@ -584,10 +584,8 @@ def test_a_table_never_loaded_reports_no_nulls_and_no_newest_value(shop):
         ],
     }
 
-    assert (
-        shop.adapter().preflight(step(empty), shop.source, shop.warehouse)["empty_orders"].row_count
-        == 0
-    )
+    preflight = shop.adapter().preflight(step(empty), shop.source, shop.warehouse)
+    assert preflight["empty_orders"].has_rows is False
     facts = shop.sync(step(empty)).load_facts["empty_orders"]
 
     assert facts.null_counts == {"updated_at": 0}
@@ -627,7 +625,7 @@ def test_preflight_reports_missing_tables_and_columns_without_loading(shop):
     assert not (shop.project / ".adops").exists()
 
 
-def test_preflight_counts_source_rows_in_every_mode_without_judging_them(shop):
+def test_preflight_asks_for_one_row_in_every_mode_and_never_counts_the_table(shop):
     allowlist = step(
         INCREMENTAL_ORDERS,
         FULL_REFRESH_CUSTOMERS,
@@ -635,14 +633,21 @@ def test_preflight_counts_source_rows_in_every_mode_without_judging_them(shop):
         {**FULL_REFRESH_CUSTOMERS, "name": "refunds"},
     )
 
-    facts = shop.adapter().preflight(allowlist, shop.source, shop.warehouse)
+    with recorded_sql(sa.Engine) as sent:
+        facts = shop.adapter().preflight(allowlist, shop.source, shop.warehouse)
 
-    assert {table: f.row_count for table, f in facts.items()} == {
-        "orders": 3,
-        "customers": 3,
-        "empty_orders": 0,
+    assert {table: f.has_rows for table, f in facts.items()} == {
+        "orders": True,
+        "customers": True,
+        "empty_orders": False,
         "refunds": None,
     }
+    assert not [sql for sql in sent if "count(" in sql.lower()]
+    reads = [" ".join(sql.split()) for sql in sent if re.search(r"FROM (?!\S*sqlite_)\w", sql)]
+    assert reads == [
+        f"SELECT 1 FROM {table} LIMIT ? OFFSET ?"
+        for table in ("orders", "customers", "empty_orders")
+    ]
 
 
 class NoSnapshots:

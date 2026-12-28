@@ -4,8 +4,9 @@ from decimal import Decimal
 import pytest
 from bson import Decimal128, ObjectId
 from mongo_fakes import CAPPED, TIME_SERIES, VIEW, FakeMongo
+from pymongo.errors import AutoReconnect
 
-from adops.application.ports import CollectionKindRefused, ResolvedMongo
+from adops.application.ports import CollectionKindRefused, ResolvedMongo, SourceUnreachable
 from adops.domain.document_shape import CollectionKind, DocumentSettings
 from adops.domain.pii import PiiTreatment
 from adops.domain.pipeline import SyncStep
@@ -56,7 +57,7 @@ def test_preflight_reports_the_main_table_and_keeps_the_documents_for_the_load()
     assert facts.table_exists is True
     assert facts.columns == {"_id", "price"}
     assert facts.column_types == {"_id": "text", "price": "numeric"}
-    assert facts.row_count == 1
+    assert facts.has_rows is True
     assert facts.document.kind is CollectionKind.NORMAL
     assert facts.document.child_tables == ("orders__items",)
     assert facts.documents_without_cursor is None
@@ -303,6 +304,8 @@ def test_decimal_values_are_loaded_as_decimals():
 
 
 AT = datetime(2026, 3, 1, tzinfo=UTC)
+CURSOR_HELD = {"_id", "updated_at"}
+LACKS_THE_CURSOR = {"$or": [{"updated_at": {"$exists": False}}, {"updated_at": None}]}
 
 
 def incremental(documents: list[dict], after: object = None, info: dict | None = None):
@@ -321,7 +324,7 @@ def test_a_quiet_incremental_batch_is_judged_on_the_whole_collection():
     facts, table, _ = incremental(documents, after=datetime(2026, 4, 1, tzinfo=UTC))
 
     assert facts.table_exists is True
-    assert facts.row_count == 3
+    assert facts.has_rows is True
     assert facts.documents_without_cursor == 0
     assert facts.columns == {"_id", "updated_at"}
     assert facts.column_types == {}
@@ -338,11 +341,67 @@ def test_an_incremental_batch_loads_only_documents_at_or_past_the_saved_cursor()
     facts, table, orders = incremental(documents, after="2026-03-02T00:00:00+00:00")
 
     assert [document.values["_id"] for document in table.documents] == [2]
-    assert facts.row_count == 2
+    assert facts.has_rows is True
     assert facts.columns == {"_id", "updated_at", "note"}
     assert facts.column_types == {"_id": "bigint", "updated_at": "timestamp", "note": "text"}
     assert facts.documents_without_cursor == 0
-    assert ("count_documents", {}) in orders.filters
+    assert [query for kind, query in orders.filters if kind == "count_documents"] == [
+        LACKS_THE_CURSOR
+    ]
+
+
+@pytest.mark.parametrize(
+    ("documents", "has_rows", "without_cursor", "columns"),
+    [
+        ([], False, 0, set()),
+        ([{"_id": 1, "updated_at": AT}, {"_id": 2, "updated_at": AT}], True, 0, CURSOR_HELD),
+        ([{"_id": 1, "updated_at": AT}, {"_id": 2}], True, 1, CURSOR_HELD),
+        ([{"_id": 1, "updated_at": AT}, {"_id": 2, "updated_at": None}], True, 1, CURSOR_HELD),
+        ([{"_id": 1}, {"_id": 2, "updated_at": None}], True, 2, set()),
+    ],
+)
+def test_a_quiet_incremental_batch_counts_only_documents_that_lack_the_cursor(
+    documents, has_rows, without_cursor, columns
+):
+    facts, table, orders = incremental(documents, after=datetime(2026, 4, 1, tzinfo=UTC))
+
+    assert table.documents_read == 0
+    assert facts.has_rows is has_rows
+    assert facts.documents_without_cursor == without_cursor
+    assert facts.columns == columns
+    assert [query for kind, query in orders.filters if kind == "count_documents"] == [
+        LACKS_THE_CURSOR
+    ]
+
+
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize(("documents", "has_rows"), [([], False), ([{"_id": 1}], True)])
+def test_a_full_refresh_learns_whether_there_are_rows_from_the_documents_it_reads(
+    documents, has_rows, batched
+):
+    mongo = FakeMongo()
+    orders = mongo.add("orders", documents)
+    step = orders_step()
+
+    facts = MongoFeed(mongo.factory).preflight(
+        step, step.tables[0], SOURCE, batched=batched, pii={}
+    )
+
+    assert facts.has_rows is has_rows
+    assert orders.filters == [("find", None)]
+
+
+def test_a_server_lost_while_looking_for_the_cursor_names_only_the_table():
+    mongo = FakeMongo()
+    orders = mongo.add("orders", [{"_id": 1, "updated_at": AT}])
+    orders.find_one_error = AutoReconnect("db.example:27017 password=S3NTINEL")
+    step = orders_step(mode="incremental", cursor="updated_at")
+
+    with pytest.raises(SourceUnreachable) as raised:
+        MongoFeed(mongo.factory).preflight(step, step.tables[0], SOURCE)
+
+    assert raised.value.table == "orders"
+    assert "S3NTINEL" not in str(raised.value) and "db.example" not in str(raised.value)
 
 
 def test_documents_with_a_missing_or_null_cursor_are_counted_over_the_whole_collection():
@@ -355,13 +414,10 @@ def test_documents_with_a_missing_or_null_cursor_are_counted_over_the_whole_coll
     facts, table, orders = incremental(documents, after=AT)
 
     assert facts.documents_without_cursor == 2
-    assert facts.row_count == 3
+    assert facts.has_rows is True
     assert facts.columns == {"_id", "updated_at"}
     assert table.documents_read == 1
-    assert (
-        "count_documents",
-        {"$or": [{"updated_at": {"$exists": False}}, {"updated_at": None}]},
-    ) in orders.filters
+    assert ("count_documents", LACKS_THE_CURSOR) in orders.filters
 
 
 def test_a_first_incremental_read_without_a_saved_cursor_reads_everything():
@@ -370,7 +426,7 @@ def test_a_first_incremental_read_without_a_saved_cursor_reads_everything():
     facts, table, orders = incremental(documents)
 
     assert table.documents_read == 2
-    assert facts.row_count == 2
+    assert facts.has_rows is True
     assert facts.documents_without_cursor == 1
     assert ("find", None) in orders.filters
 
@@ -379,14 +435,14 @@ def test_a_collection_where_no_document_holds_the_cursor_reports_it_missing():
     facts, _, _ = incremental([{"_id": 1}, {"_id": 2, "updated_at": None}], after=AT)
 
     assert facts.documents_without_cursor == 2
-    assert facts.row_count == 2
+    assert facts.has_rows is True
     assert facts.columns == frozenset()
 
 
 def test_an_empty_incremental_collection_reports_no_rows_and_no_columns():
     facts, _, _ = incremental([], after=AT)
 
-    assert (facts.table_exists, facts.row_count, facts.documents_without_cursor) == (True, 0, 0)
+    assert (facts.table_exists, facts.has_rows, facts.documents_without_cursor) == (True, False, 0)
     assert facts.columns == frozenset()
 
 

@@ -156,6 +156,11 @@ class MongoCollection:
         except OperationFailure:
             return None
 
+    def holds(self, field: str) -> bool:
+        """Whether any document holds a value in `field`; null does not count as one."""
+        with self._reachable():
+            return self._held_value(field) is not None
+
     def cursor_kind(self, field: str) -> CursorKind | None:
         """The kind of value one document holds in `field`; None when no document holds one."""
         with self._reachable():

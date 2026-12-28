@@ -392,6 +392,26 @@ def test_the_cursor_kind_is_judged_from_one_document_holding_the_field(held, kin
     assert cursor_kind_of(documents) == kind
 
 
+@pytest.mark.parametrize(
+    ("documents", "held"),
+    [
+        ([], False),
+        ([{"_id": 1}, {"_id": 2, "updated_at": None}], False),
+        ([{"_id": 1}, {"_id": 2, "updated_at": 0}], True),
+        ([{"_id": 1, "updated_at": False}], True),
+        ([{"_id": 1, "updated_at": ""}], True),
+    ],
+)
+def test_a_field_is_held_once_any_document_has_a_value_other_than_null(documents, held):
+    mongo = FakeMongo()
+    orders = mongo.add("orders", documents)
+
+    with open_collection(SOURCE, "orders", mongo.factory) as collection:
+        assert collection.holds("updated_at") is held
+
+    assert orders.filters == [("find_one", {"updated_at": {"$exists": True, "$ne": None}})]
+
+
 def test_no_cursor_kind_when_no_document_holds_the_field():
     assert cursor_kind_of([{"_id": 1}, {"_id": 2, "updated_at": None}]) is None
 

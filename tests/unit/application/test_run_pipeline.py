@@ -257,7 +257,7 @@ def test_table_missing_from_preflight_report_counts_as_not_in_source():
 
 def empty(table: str) -> SourceFacts:
     types = TABLE_TYPES[table]
-    return SourceFacts(True, frozenset(types), types, row_count=0)
+    return SourceFacts(True, frozenset(types), types, has_rows=False)
 
 
 def planned_orders_step(pipeline: str = PIPELINE) -> PlannedStep:
@@ -338,11 +338,11 @@ def test_skipping_source_not_empty_without_a_reason_is_rejected_before_any_step_
     assert sync.calls == []
 
 
-@pytest.mark.parametrize("row_count", [1, None])
-def test_a_non_empty_or_uncounted_source_table_passes_source_not_empty(row_count):
+@pytest.mark.parametrize("has_rows", [True, None])
+def test_a_non_empty_or_unmeasured_source_table_passes_source_not_empty(has_rows):
     types = TABLE_TYPES["orders"]
     sync = RecordingSync(
-        source_facts={"orders": SourceFacts(True, frozenset(types), types, row_count)}
+        source_facts={"orders": SourceFacts(True, frozenset(types), types, has_rows)}
     )
 
     result = run(sync)
@@ -4295,7 +4295,7 @@ def test_an_unreachable_mongo_source_keeps_the_retried_source_error():
 
 
 def test_an_empty_mongo_collection_is_still_an_empty_source_table():
-    empty = replace(document_facts(ORDER_DOC), row_count=0)
+    empty = replace(document_facts(ORDER_DOC), has_rows=False)
 
     with pytest.raises(EmptySourceTableError):
         mongo_step()(RecordingSync(source_facts={"orders": empty}))
@@ -4800,7 +4800,7 @@ def test_a_step_that_fails_a_check_still_shows_the_likely_pii_note():
 
 
 def test_a_step_failing_a_preflight_check_still_shows_the_likely_pii_note():
-    empty = SourceFacts(True, frozenset({"id", "email"}), {"id": "integer"}, row_count=0)
+    empty = SourceFacts(True, frozenset({"id", "email"}), {"id": "integer"}, has_rows=False)
     sync = RecordingSync(source_facts={"customers": empty})
 
     result = run(sync)

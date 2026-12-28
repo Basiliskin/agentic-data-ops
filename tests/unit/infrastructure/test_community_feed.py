@@ -78,7 +78,7 @@ def test_stream_facts_use_dlt_names_and_leave_rows_unmeasured():
         "tags": "json",
     }
     assert facts.columns == frozenset(facts.column_types)
-    assert facts.row_count is None
+    assert facts.has_rows is None
     assert facts.pii_supported is True
 
 
@@ -102,7 +102,7 @@ def test_preflight_installs_then_reads_facts_from_the_catalog(tmp_path):
         "paid": "bool",
         "day": "date",
     }
-    assert all(f.row_count is None and f.pii_supported is True for f in facts.values())
+    assert all(f.has_rows is None and f.pii_supported is True for f in facts.values())
 
 
 def test_preflight_on_an_installed_connector_installs_nothing(tmp_path):
@@ -119,7 +119,7 @@ def test_a_table_missing_from_the_catalog_fails_the_table_exists_check(tmp_path)
 
     assert facts["refunds"].table_exists is False
     assert facts["refunds"].pii_supported is False
-    assert facts["refunds"].row_count is None
+    assert facts["refunds"].has_rows is None
     checks = evaluate_preflight_checks(step("refunds").tables[0], facts["refunds"])
     [check] = [c for c in checks if c.status is CheckStatus.FAIL]
     assert check.message == "refunds: source_tables_exist failed — table not found in the Source"

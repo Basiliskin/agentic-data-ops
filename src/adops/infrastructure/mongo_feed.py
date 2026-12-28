@@ -141,16 +141,16 @@ class MongoFeed:
                 table_exists=True,
                 columns=frozenset(main.presence),
                 column_types=main.column_types,
-                row_count=main.rows,
+                has_rows=main.rows > 0,
                 document=facts,
             )
-        total, without_cursor = whole
-        held = {"_id", table.cursor} if total > without_cursor else set()
+        cursor_held, without_cursor = whole
+        held = {"_id", table.cursor} if cursor_held else set()
         return SourceFacts(
             table_exists=True,
             columns=frozenset(main.presence) | held,
             column_types=main.column_types,
-            row_count=total,
+            has_rows=cursor_held or without_cursor > 0,
             document=facts,
             documents_without_cursor=without_cursor,
         )
@@ -192,12 +192,12 @@ def _rewind_bound(collection: MongoCollection, table: SyncTable, start: datetime
         return None
 
 
-def _whole_collection(collection: MongoCollection, table: SyncTable) -> tuple[int, int] | None:
-    """(documents, documents whose cursor is missing or null), for an Incremental table."""
+def _whole_collection(collection: MongoCollection, table: SyncTable) -> tuple[bool, int] | None:
+    """(any document holds the cursor, how many lack it or hold null), for an Incremental table."""
     if table.mode is not SyncMode.INCREMENTAL:
         return None
     missing = {"$or": [{table.cursor: {"$exists": False}}, {table.cursor: None}]}
-    return collection.count_documents({}), collection.count_documents(missing)
+    return collection.holds(table.cursor), collection.count_documents(missing)
 
 
 @dataclass

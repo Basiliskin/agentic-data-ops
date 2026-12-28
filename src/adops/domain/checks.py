@@ -118,7 +118,8 @@ class SourceFacts:
     table_exists: bool
     columns: frozenset[str]
     column_types: Mapping[str, str] = field(default_factory=dict)
-    row_count: int | None = None
+    # None where nothing measured it, which is not the same as empty.
+    has_rows: bool | None = None
     document: DocumentFacts | None = None
     documents_without_cursor: int | None = None
     # False where pii: is refused, so no likely-PII note asks for a setting validate rejects.
@@ -264,7 +265,7 @@ def _missing_in_source(table: SyncTable, facts: SourceFacts) -> str | None:
 
 
 def _empty_in_source(table: SyncTable, facts: SourceFacts) -> str | None:
-    if facts.row_count == 0:
+    if facts.has_rows is False:
         return f"table {table.name} is empty in the Source"
     return None
 

@@ -209,8 +209,9 @@ def test_the_shape_pass_tallies_every_document_and_keeps_none():
     facts = feed.preflight(step(), step().tables[0], SOURCE, batched=True, pii={})
     fed = feed.take(step(), step().tables[0])
 
-    assert facts.row_count == 7
-    assert facts.document is not None and facts.document.child_tables == ("orders__items",)
+    assert facts.has_rows is True
+    assert facts.document is not None and facts.document.documents_read == 7
+    assert facts.document.child_tables == ("orders__items",)
     assert fed.documents == ()
     assert fed.reread == BatchedRead(SOURCE, "orders", None, mongo.factory, 2)
     assert collection.batch_sizes == [2] and collection.cursors[0].yielded == 7

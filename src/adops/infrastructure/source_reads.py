@@ -50,8 +50,14 @@ def _source_facts(engine: sa.Engine, sync_table: SyncTable) -> SourceFacts:
             column["name"]: normalize_column_type(column["type"].compile(dialect=engine.dialect))
             for column in columns
         },
-        row_count=_source_row_count(engine, table),
+        has_rows=_source_has_rows(engine, table),
     )
+
+
+def _source_has_rows(engine: sa.Engine, table: str) -> bool:
+    with engine.connect() as connection:
+        one_row = sa.select(sa.literal_column("1")).select_from(sa.table(table)).limit(1)
+        return connection.execute(one_row).first() is not None
 
 
 def _source_row_count(engine: sa.Engine, table: str) -> int:

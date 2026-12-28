@@ -202,7 +202,7 @@ def document_facts(*outlines: Outline, table: str = "orders") -> SourceFacts:
     facts = tally.facts(CollectionKind.NORMAL)
     main = facts.tables[table]
     return SourceFacts(
-        True, frozenset(main.presence), main.column_types, facts.documents_read, facts
+        True, frozenset(main.presence), main.column_types, facts.documents_read > 0, facts
     )
 
 

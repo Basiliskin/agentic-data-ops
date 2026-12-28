@@ -4,9 +4,11 @@ from typing import Any
 
 import pytest
 import sqlalchemy as sa
+from sql_recorder import recorded_sql
 
 from adops.domain.heavy_read import HeavyFacts
 from adops.domain.pipeline import SyncTable
+from adops.infrastructure.source_reads import _source_facts
 from adops.infrastructure.source_statistics import (
     MSSQL_SIZE,
     MYSQL_SIZE,
@@ -333,6 +335,25 @@ def postgres_source(postgres_warehouse):
     engine = source_engine("postgres", postgres_warehouse.connection)
     yield SimpleNamespace(engine=engine, execute=postgres_warehouse.execute)
     engine.dispose()
+
+
+@pytest.mark.parametrize("mode", ["full_refresh", "incremental"])
+@pytest.mark.parametrize(
+    ("table", "has_rows"), [("orders", True), ("no_orders", False), ("recent_orders", True)]
+)
+def test_real_postgres_preflight_reads_one_row_and_never_counts(
+    postgres_source, table, has_rows, mode
+):
+    postgres_source.execute("CREATE TABLE no_orders (id integer, updated_at timestamptz)")
+    sync_table = INCREMENTAL if mode == "incremental" else FULL_REFRESH
+
+    with recorded_sql(postgres_source.engine) as sent:
+        facts = _source_facts(postgres_source.engine, sync_table.model_copy(update={"name": table}))
+
+    assert facts.has_rows is has_rows
+    from_the_table = [" ".join(sql.split()) for sql in sent if f"FROM {table}" in sql]
+    assert len(from_the_table) == 1
+    assert from_the_table[0].startswith(f"SELECT 1 FROM {table} LIMIT ")
 
 
 def postgres_size(engine: sa.Engine, table: str) -> tuple[int | None, int | None]:
