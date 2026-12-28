@@ -581,7 +581,7 @@ def test_an_unknown_size_prints_as_unknown():
     [
         (None, "Source statistics could not be read"),
         (True, "Source statistics could not be read"),
-        (False, "they are not counted without an index on the cursor"),
+        (False, "they are not counted without a usable index on the cursor"),
     ],
 )
 def test_an_unknown_cursor_run_note_says_why_the_changed_rows_are_unknown(indexed, reason):
@@ -614,7 +614,7 @@ def test_a_reload_or_backfill_note_says_why_the_table_is_read_whole(kind, cause)
 
 def test_the_cursor_index_note_names_the_table_and_cursor():
     assert cursor_index_note("orders", "updated_at") == (
-        "orders: cursor updated_at has no index on the Source; every Incremental run "
+        "orders: cursor updated_at has no usable index on the Source; every Incremental run "
         "scans the whole table to find changed rows"
     )
 

@@ -5293,6 +5293,54 @@ def test_an_unapproved_backfill_is_noted_as_a_backfill_in_stage():
     )
 
 
+SMALL_WINDOW = replace(REWOUND, cursor_match_rows=5)
+UNUSABLE_INDEX = replace(REWOUND, cursor_indexed=False)
+NO_USABLE_INDEX_NOTE = (
+    "orders: cursor updated_at has no usable index on the Source; every Incremental run "
+    "scans the whole table to find changed rows"
+)
+
+
+@pytest.mark.parametrize("environment", ["dev", STAGE])
+def test_a_small_backfill_of_a_big_table_runs_while_its_window_can_be_counted(environment):
+    result = run_backfill(RecordingSync(heavy={"orders": SMALL_WINDOW}), environment)
+
+    assert result.succeeded
+    assert result.steps[1].notes == ()
+
+
+def test_a_small_backfill_of_a_big_table_without_a_usable_index_stops_in_dev():
+    orders = run_backfill(RecordingSync(heavy={"orders": UNUSABLE_INDEX}), "dev").steps[1]
+
+    assert orders.status is StepStatus.FAILED
+    assert "it has no Heavy Approval" in (orders.error or "")
+
+
+def test_a_small_backfill_of_a_big_table_without_a_usable_index_is_noted_in_stage():
+    result = run_backfill(RecordingSync(heavy={"orders": UNUSABLE_INDEX}), STAGE)
+
+    assert result.succeeded
+    assert any("has no heavy: approval" in note for note in result.steps[1].notes)
+
+
+@pytest.mark.parametrize("environment", ["dev", STAGE, "prod"])
+def test_an_incremental_run_without_a_usable_index_is_noted_and_takes_no_slot(environment):
+    sync = RecordingSync(heavy={"orders": UNUSABLE_INDEX})
+    slot = RecordingHeavyReadSlot(events=sync.events)
+
+    result = run_pii_with(
+        sync, PIPELINE, baseline_store(), environment=environment, heavy_slot=holding(slot)
+    )
+
+    assert result.succeeded
+    assert slot.count("enter") == 0
+    assert result.steps[1].notes == (
+        "orders: changed rows this run unknown; "
+        "they are not counted without a usable index on the cursor",
+        NO_USABLE_INDEX_NOTE,
+    )
+
+
 def holding(slot: RecordingHeavyReadSlot) -> HeavySlotAccess:
     return HeavySlotAccess(slot, 7200, lambda line: None, nullcontext)
 

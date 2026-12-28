@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -79,7 +80,7 @@ class FakeInspector:
     def __init__(
         self,
         primary_key: list[str] | None = None,
-        indexes: list[list[str | None]] | None = None,
+        indexes: list[list[str | None] | dict[str, Any]] | None = None,
         error: Exception | None = None,
     ) -> None:
         self.primary_key = primary_key or []
@@ -92,7 +93,9 @@ class FakeInspector:
         return {"constrained_columns": self.primary_key}
 
     def get_indexes(self, table_name: str) -> list[dict[str, Any]]:
-        return [{"column_names": columns} for columns in self.indexes]
+        return [
+            index if isinstance(index, dict) else {"column_names": index} for index in self.indexes
+        ]
 
 
 def permission_denied() -> sa.exc.DBAPIError:
@@ -211,6 +214,104 @@ def test_a_failed_statistics_query_is_an_unknown_size_never_an_error(dialect, er
 )
 def test_the_cursor_is_indexed_only_as_a_primary_key_or_leading_index_column(inspector, indexed):
     assert cursor_indexed(inspector, "orders", "updated_at") is indexed
+
+
+def mssql(**options: Any) -> dict[str, Any]:
+    return {"mssql_include": [], **options}
+
+
+def postgres(**options: Any) -> dict[str, Any]:
+    return {"postgresql_include": [], **options}
+
+
+USABLE = {
+    "postgres-btree": postgres(),
+    "postgres-include": postgres(postgresql_include=["amount"]),
+    "postgres-brin": postgres(postgresql_using="brin"),
+    "postgres-operator-class-of-a-later-column": postgres(
+        postgresql_ops={"note": "text_pattern_ops"}
+    ),
+    "postgres-not-null": postgres(postgresql_where="(updated_at IS NOT NULL)"),
+    "postgres-quoted-not-null": postgres(postgresql_where='("updated_at" IS NOT NULL)'),
+    "mysql-column-prefix-length": {"mysql_length": {"updated_at": 10}},
+    "mssql-nonclustered": mssql(mssql_clustered=False),
+    "mssql-clustered": mssql(mssql_clustered=True),
+    "mssql-not-null": mssql(mssql_clustered=False, mssql_where="([updated_at] IS NOT NULL)"),
+}
+UNUSABLE = {
+    "postgres-hash": postgres(postgresql_using="hash"),
+    "postgres-gist": postgres(postgresql_using="gist"),
+    "postgres-invalid": postgres(postgresql_invalid=True),
+    "postgres-operator-class": postgres(postgresql_ops={"updated_at": "text_pattern_ops"}),
+    "postgres-partial": postgres(postgresql_where="(amount = 1)"),
+    "postgres-other-column-not-null": postgres(postgresql_where="(amount IS NOT NULL)"),
+    "postgres-longer-name-not-null": postgres(postgresql_where="(updated_at_utc IS NOT NULL)"),
+    "postgres-name-inside-another": postgres(postgresql_where="(last_updated_at IS NOT NULL)"),
+    "postgres-null": postgres(postgresql_where="(updated_at IS NULL)"),
+    "postgres-not-null-and": postgres(
+        postgresql_where="((updated_at IS NOT NULL) AND (amount = 1))"
+    ),
+    "postgres-not-null-or": postgres(postgresql_where="((updated_at IS NOT NULL) OR (amount = 1))"),
+    "mysql-fulltext": {"mysql_prefix": "FULLTEXT"},
+    "mysql-spatial": {"mysql_prefix": "SPATIAL"},
+    "mariadb-fulltext": {"mariadb_prefix": "FULLTEXT"},
+    "mariadb-spatial": {"mariadb_prefix": "SPATIAL"},
+    "mssql-hash-xml-or-spatial": mssql(),
+    "mssql-columnstore": mssql(mssql_clustered=False, mssql_columnstore=True),
+    "mssql-filtered": mssql(mssql_clustered=False, mssql_where="([amount]=(1))"),
+    "mssql-other-column-not-null": mssql(
+        mssql_clustered=False, mssql_where="([amount] IS NOT NULL)"
+    ),
+    "mssql-longer-name-not-null": mssql(
+        mssql_clustered=False, mssql_where="([updated_at_utc] IS NOT NULL)"
+    ),
+    "mssql-not-null-and": mssql(
+        mssql_clustered=False, mssql_where="([updated_at] IS NOT NULL AND [amount]=(1))"
+    ),
+}
+
+
+def led_by_the_cursor(options: dict[str, Any]) -> dict[str, Any]:
+    return {"column_names": ["updated_at", "note"], "dialect_options": options}
+
+
+@pytest.mark.parametrize("options", USABLE.values(), ids=USABLE.keys())
+def test_an_index_that_can_serve_a_range_filter_counts(options):
+    inspector = FakeInspector(indexes=[led_by_the_cursor(options)])
+
+    assert cursor_indexed(inspector, "orders", "updated_at") is True
+
+
+@pytest.mark.parametrize("options", UNUSABLE.values(), ids=UNUSABLE.keys())
+def test_an_index_that_cannot_serve_a_range_filter_counts_as_none(options):
+    unusable = led_by_the_cursor(options)
+
+    assert cursor_indexed(FakeInspector(indexes=[unusable]), "orders", "updated_at") is False
+    beside_a_usable_one = FakeInspector(indexes=[unusable, ["updated_at"]])
+    assert cursor_indexed(beside_a_usable_one, "orders", "updated_at") is True
+    beside_the_primary_key = FakeInspector(primary_key=["updated_at"], indexes=[unusable])
+    assert cursor_indexed(beside_the_primary_key, "orders", "updated_at") is True
+
+
+@pytest.mark.parametrize(
+    ("cursor", "options"),
+    [
+        ('Up "At"', postgres(postgresql_where='("Up ""At""" IS NOT NULL)')),
+        ("Up [At]", mssql(mssql_clustered=False, mssql_where="([Up [At]]] IS NOT NULL)")),
+        ("up.at", postgres(postgresql_where='("up.at" IS NOT NULL)')),
+    ],
+)
+def test_a_not_null_condition_is_matched_with_the_engines_own_quoting(cursor, options):
+    index = {"column_names": [cursor], "dialect_options": options}
+
+    assert cursor_indexed(FakeInspector(indexes=[index]), "orders", cursor) is True
+
+
+def test_a_cursor_name_is_not_read_as_a_pattern():
+    options = postgres(postgresql_where='("up_at" IS NOT NULL)')
+    index = {"column_names": ["up.at"], "dialect_options": options}
+
+    assert cursor_indexed(FakeInspector(indexes=[index]), "orders", "up.at") is False
 
 
 def test_an_unindexed_cursor_is_never_counted():
@@ -396,6 +497,70 @@ def test_real_postgres_counts_cursor_matches_through_the_index(postgres_source):
     assert facts.cursor_indexed is True
     assert facts.saved_cursor is True
     assert facts.cursor_match_rows == 17
+
+
+AS_TEXT = "ALTER TABLE orders ALTER COLUMN updated_at TYPE text"
+AS_INVALID = "UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'cursor_idx'::regclass"
+BOUND = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(hours=984)
+CHANGED_ROWS = "SELECT count(*) FROM orders WHERE updated_at >= '2026-02-11 00:00+00'"
+
+
+def replace_cursor_index(postgres_source, *statements: str) -> None:
+    postgres_source.execute(
+        "DROP VIEW recent_orders", "DROP INDEX orders_updated_at_idx", *statements
+    )
+
+
+def plan_without_seqscan(postgres_source) -> str:
+    with postgres_source.engine.connect() as connection:
+        connection.exec_driver_sql("SET LOCAL enable_seqscan = off")
+        lines = connection.exec_driver_sql(f"EXPLAIN {CHANGED_ROWS}").scalars()
+        return "\n".join(lines)
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        "(updated_at DESC)",
+        "(updated_at, id)",
+        "(updated_at) INCLUDE (id)",
+        "(updated_at) WHERE updated_at IS NOT NULL",
+        "USING brin (updated_at)",
+    ],
+)
+def test_real_postgres_serves_the_cursor_filter_from_an_accepted_index(postgres_source, index):
+    replace_cursor_index(postgres_source, f"CREATE INDEX cursor_idx ON orders {index}")
+
+    facts = measure_table(postgres_source.engine, INCREMENTAL, BOUND)
+
+    assert (facts.cursor_indexed, facts.cursor_match_rows) == (True, 17)
+    plan = plan_without_seqscan(postgres_source)
+    assert "cursor_idx" in plan
+    assert "Index Cond: (updated_at >= " in plan
+
+
+@pytest.mark.parametrize(
+    "statements",
+    [
+        (),
+        ("CREATE INDEX cursor_idx ON orders USING hash (updated_at)",),
+        ("CREATE INDEX cursor_idx ON orders (updated_at) WHERE id > 5",),
+        ("CREATE INDEX cursor_idx ON orders (updated_at)", AS_INVALID),
+        (AS_TEXT, "CREATE INDEX cursor_idx ON orders (updated_at text_pattern_ops)"),
+    ],
+    ids=["no-index", "hash", "partial", "invalid", "text-pattern-ops"],
+)
+def test_real_postgres_treats_an_unusable_cursor_index_like_no_index(postgres_source, statements):
+    replace_cursor_index(postgres_source, *statements)
+
+    with recorded_sql(postgres_source.engine) as sent:
+        facts = measure_table(postgres_source.engine, INCREMENTAL, BOUND)
+
+    assert replace(facts, rows=None, bytes=None) == HeavyFacts(
+        cursor_indexed=False, saved_cursor=True
+    )
+    assert not [sql for sql in sent if "FROM orders" in sql]
+    assert "Index Cond" not in plan_without_seqscan(postgres_source)
 
 
 def test_real_postgres_view_is_unmeasured_without_failing(postgres_source):

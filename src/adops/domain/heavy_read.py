@@ -400,7 +400,7 @@ def _outcome_note(table: str, verdict: HeavyVerdict) -> str | None:
     if outcome is HeavyOutcome.SIZE_UNKNOWN:
         if _is_cursor_run(verdict):
             reason = (
-                "they are not counted without an index on the cursor"
+                "they are not counted without a usable index on the cursor"
                 if facts.cursor_indexed is False
                 else "Source statistics could not be read"
             )
@@ -414,6 +414,6 @@ def _outcome_note(table: str, verdict: HeavyVerdict) -> str | None:
 
 def cursor_index_note(table: str, cursor: str) -> str:
     return (
-        f"{table}: cursor {cursor} has no index on the Source; every Incremental run "
-        "scans the whole table to find changed rows"
+        f"{table}: cursor {cursor} has no usable index on the Source; every Incremental "
+        "run scans the whole table to find changed rows"
     )

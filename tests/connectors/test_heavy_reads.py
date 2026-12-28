@@ -40,11 +40,12 @@ STALE = (
     "renew the approval"
 )
 NO_CURSOR_INDEX = (
-    "orders: cursor updated_at has no index on the Source; every Incremental run "
+    "orders: cursor updated_at has no usable index on the Source; every Incremental run "
     "scans the whole table to find changed rows"
 )
 CHANGED_ROWS_UNCOUNTED = (
-    "orders: changed rows this run unknown; they are not counted without an index on the cursor"
+    "orders: changed rows this run unknown; "
+    "they are not counted without a usable index on the cursor"
 )
 UNPLANNED_BIG = (
     "orders: 4 rows changed this run (limit 2 rows); read as an unplanned big Incremental"
