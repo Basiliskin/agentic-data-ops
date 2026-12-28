@@ -140,13 +140,13 @@ class MongoCollection:
             return None, None
 
     def cursor_indexed(self, field: str) -> bool | None:
-        """Whether an index leads with `field`, the only kind a cursor query can use."""
+        """Whether an index led by `field` can serve a cursor query; None when refused."""
         try:
             with self._reachable():
                 indexes = self._database[self._table].index_information()
         except OperationFailure:
             return None
-        return any(index["key"][0][0] == field for index in indexes.values())
+        return any(_serves_a_range(index, field) for index in indexes.values())
 
     def cursor_match_count(self, after: CursorBound) -> int | None:
         """Documents a read from `after` reads, counted with the same query that read sends."""
@@ -199,6 +199,18 @@ def open_collection(
         yield MongoCollection(client[source.database], table)
     finally:
         client.close()
+
+
+def _serves_a_range(index: Mapping[str, Any], field: str) -> bool:
+    keys = index["key"]
+    condition = index.get("partialFilterExpression")
+    return (
+        keys[0][0] == field
+        # Hashed, text and geo keys have a name in place of a direction, which may be 1 or 1.0.
+        and all(isinstance(direction, int | float) for _, direction in keys)
+        and not index.get("hidden")
+        and (condition is None or condition == {field: {"$exists": True}})
+    )
 
 
 def value_kind(value: Any) -> CursorKind:
