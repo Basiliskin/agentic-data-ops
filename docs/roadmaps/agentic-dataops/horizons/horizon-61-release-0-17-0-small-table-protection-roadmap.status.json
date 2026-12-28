@@ -1,0 +1,143 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-61-release-0-17-0-small-table-protection-roadmap.json",
+  "roadmapTask": "Release the horizon 60 work (small Full Refresh tables keep yesterday's rows, merged to main as ef061c8) to PyPI as the next adops version after 0.16.0. Before the release, fix the README upgrade note: warn that LIKE '%heavy_%' can also list real schemas such as raw_heavy_x next to DROP SCHEMA ... CASCADE, and say that a table whose size can't be measured skips the disk check; also add the heavy pii-reload case to the GLOSSARY Volume Anomaly Check entry. Replace \"the release after 0.16.0\" wording with the real version.",
+  "createdAt": "2026-12-27T14:31:35Z",
+  "updatedAt": "2026-12-28T06:31:32Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "bump-version-and-0-17-upgrade-notes",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-27T14:31:35Z",
+      "baseRef": "bf39512fafa1d00c984effb3d2f93621c067e2a2",
+      "baseDirty": true,
+      "notes": "Dirty at start: docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/state.md, tests/.DS_Store, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/archive/discoveries-through-horizon-56.md, docs/roadmaps/agentic-dataops/horizons/horizon-61-release-0-17-0-small-table-protection-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-61-release-0-17-0-small-table-protection-roadmap.md. Schema query run on DuckDB 1.5.6 and Postgres 17.12 before and after the edit: both list exactly the 5 expected names (heavy_shop_ab2cd, br_fix_heavy_reads__heavy_shop_ab2cd, heavy_heavy_x_ab2cd, heavy_my_store, heavy_users_daily). One local, unpushed commit of the 11 planned files: version 0.17.0, 0.17.0 named in current docs, safer leftover-schema query and drop rules, whole-Step disk-check limit, reload case in GLOSSARY, ADR-0021 and promotion.md, dated 0.17 site re-checks. Commit 7a7782d. Full serial unit run before the commit: 6371 passed, 1 skipped, 100% coverage in 966 s. The verification pass ran the suite in shards; 4 files and 7 tests first failed on a conftest import caused by sharding and passed when rerun.",
+      "completedAt": "2026-12-27T15:04:31Z",
+      "gradeResult": {
+        "phaseId": "bump-version-and-0-17-upgrade-notes",
+        "dimensionScores": [
+          {
+            "dimensionId": "leftover-query-lists-only-staging-names",
+            "score": 9,
+            "pass": true,
+            "evidence": "The SELECT copied from README lists exactly the 5 expected names on DuckDB and Postgres, with no raw_ schema. ADR-0018 has the same regex plus the raw_ and Source-name warning. README item 3 keeps 'While no run is in progress', puts the check rule directly before the DROP and the raw_/Branch rule and both false matches directly after it. The LIKE grep finds nothing. Not a 10: ADR-0018 does not say that the query also lists false matches such as heavy_my_store."
+          },
+          {
+            "dimensionId": "upgrade-claims-match-the-code",
+            "score": 9,
+            "pass": true,
+            "evidence": "README item 1 matches total_bytes/judge_free_space/unknown_note in free_space.py and _check_free_space in run_pipeline.py: one None size or unknown free disk skips the whole Step, and the note lists staged_in_order. The note text is exact and the table is not called light. GLOSSARY, ADR-0021 and promotion.md all say the reloaded table is not judged itself and the halt comes from another table or Check, which matches _volume_check. GLOSSARY names no key retype."
+          },
+          {
+            "dimensionId": "release-wording-names-0-17-0",
+            "score": 9,
+            "pass": true,
+            "evidence": "The multi-line search prints clean. README:22 says Status: 0.17.x. The 'Up to 0.16.0' halves, the 0.15.0 section, the '0.16.0 and earlier kept a second copy' sentence and the 0.16.0 heading are unchanged, and upgrade-a-server.md:94 still matches that heading. The word-diff of ADR-0004 and ADR-0019 shows only the version phrase. Not a 10: uneven line wraps are left in llms-summary.md, promotion.md and upgrade-a-server.md."
+          },
+          {
+            "dimensionId": "release-commit-is-one-version-line-plus-wording",
+            "score": 10,
+            "pass": true,
+            "evidence": "7a7782d holds exactly the 11 planned files and one src line (0.16.0 to 0.17.0). Installed metadata, adops.__version__ and _site softwareVersion all say 0.17.0. It is the only commit in origin/main..main and there is no v0.17.0 tag locally or on origin. Beyond a 9: a wheel built from the commit is named adops-0.17.0 and holds every tracked template, the lockfile check passes, and the dirty files stayed out."
+          },
+          {
+            "dimensionId": "site-recheck-lines-agree",
+            "score": 9,
+            "pass": true,
+            "evidence": "Both site files have one entry dated 2026-12-27 for 0.17 after the 0.16 one: scores kept, a failed Full Refresh of a small SQL or MongoDB table now keeps yesterday's rows too, still one VM and no failover. The 0.16 entries are unchanged, no score, competitor cell or price date changed, and site/llms.txt is not tracked."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "No test protects the README query. Losing ^ or $ in a later edit would list real raw_ schemas on Postgres beside a DROP ... CASCADE, while DuckDB still looks right; only this phase's manual check covers it.",
+        "answers": {
+          "rightProblem": "Yes. The old LIKE '%heavy_%' query matched raw_heavy_* schemas beside a DROP; the anchored query lists none of them on either engine. The version and wording are fixed before an upload that cannot be replaced.",
+          "simplest": "Yes. One src line and wording edits (55 insertions, 30 deletions, 11 files); no new file, script or abstraction. A cleanup command would be safer than hand-run SQL but is more than this release needs.",
+          "reliable": "Nothing accumulates, so no size check applies. The query is read-only and the DROP is a separate block after the check rule. The regex fits the names built in staging_load.py:136-144 and branch_environment.py.",
+          "fitsRepo": "Yes. One release commit straight on main, like the 0.16.0 release commit 85ea42f named in the plan; dated site re-check lines follow the existing series at site/index.html:125-128."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "git diff bf39512 7a7782d (all 11 files)",
+          "src/adops/domain/free_space.py",
+          "src/adops/application/run_pipeline.py: _check_free_space, _volume_check",
+          "src/adops/application/heavy_reads.py:186-213",
+          "src/adops/infrastructure/staging_load.py:136-144",
+          "README.md:513-640",
+          "README query run on DuckDB and Postgres",
+          "docs/roadmaps/LESSONS.md does not exist"
+        ]
+      },
+      "gateRun": "ruff: pass, identifier-guard: pass, site-build: pass, stale-wording-search: pass, readme-query-check: pass, lockfile-and-wheel: pass, unit-coverage: pass; connector and e2e jobs: deferred to CI in phase 2"
+    },
+    {
+      "phaseId": "publish-adops-0-17-0",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-27T17:48:35Z",
+      "baseRef": "7a7782d9f0a5b664322f4ee4276d8d86acd8cc04",
+      "baseDirty": true,
+      "notes": "Dirty at start: docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/state.md, tests/.DS_Store, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/archive/discoveries-through-horizon-56.md, docs/roadmaps/agentic-dataops/horizons/horizon-61-release-0-17-0-small-table-protection-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-61-release-0-17-0-small-table-protection-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-61-release-0-17-0-small-table-protection-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-61-release-0-17-0-small-table-protection-roadmap.status.last_good.json. Local gates rerun on 7a7782d: 6371 passed, 1 skipped, 100% coverage, quick gates clean. First user yes, then main pushed (fast-forward) 2026-12-27. ci 52157938989 green first run, 8 of 8 jobs, e2e 16m14s (DuckDB) and 16m07s (Postgres), unit 22m09s; pages 52157939019 green. Second, separate user yes after green CI, then tag v0.17.0 on 7a7782d9f0a5b664322f4ee4276d8d86acd8cc04 pushed alone 2026-12-28; release 52239614627 green. Clean Python 3.13.2 venv outside the repo: adops 0.17.0 from PyPI, validate exit 0, no .adops folder; this proves install and validate only, not the small-table behaviour (unit, connector and e2e jobs prove that).",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-28T06:31:32Z",
+      "gradeResult": {
+        "phaseId": "publish-adops-0-17-0",
+        "dimensionScores": [
+          {
+            "dimensionId": "tag-v0-17-0-on-fully-green-commit",
+            "score": 10,
+            "pass": true,
+            "evidence": "v0.17.0 locally and on origin is 7a7782d9f0a5b664322f4ee4276d8d86acd8cc04, and __version__ there is 0.17.0. ci 52157938989 has all 8 named jobs green on that SHA; pages 52157939019 is green; release 52239614627 has 'Tag matches package version' and 'Publish' green. The .github and scripts diff v0.16.0..v0.17.0 is empty. Above a 9: every run passed on attempt 1 with no rerun, and the adops package installed from the PyPI wheel is identical to src/adops at the tag (diff -rq)."
+          },
+          {
+            "dimensionId": "two-separate-approvals",
+            "score": 10,
+            "pass": true,
+            "evidence": "Transcript: the push question (17:54Z) said the site will say 0.17.0 while PyPI still has 0.16.0; user 'yes' 19:12:50Z; git push origin main 19:12:54Z. The tag question (19:35:44Z) said it uploads straight away with no further approval and can't be replaced; user 'yes' 06:28:05Z; git push origin v0.17.0 06:28:10Z. release started 06:28:14Z, after ci ended 19:35:16Z and pages 19:13:40Z. Separate commands, no --force or --follow-tags, no fix commit. Above a 9: the second question quoted the CI result as a table of all 8 jobs with times."
+          },
+          {
+            "dimensionId": "clean-install-from-pypi",
+            "score": 10,
+            "pass": true,
+            "evidence": "I repeated it in my own new venv outside the repo: Python 3.13.2, uv pip install --no-cache adops==0.17.0 exit 0, that venv's adops --version prints 0.17.0, and the module loads from its site-packages. validate exits 0 on the source-faker 7.2.4 purchases Project (incremental, id, updated_at). The report limits the proof to install and validate. Above a 9: ls -A shows no .adops folder, and removing the cursor in a copy makes validate exit 1, so the Incremental settings really are checked."
+          },
+          {
+            "dimensionId": "live-pages-show-corrected-notes",
+            "score": 10,
+            "pass": true,
+            "evidence": "Fetched after publishing, all with curl -sf exit 0: home has softwareVersion 0.17.0 and 'Re-checked on 2026-12-27 for 0.17'; llms.txt has 're-checked 2026-12-27 for 0.17'; the ADR-0018 page has 0 '%heavy_%' and 1 '{5}' hit. PyPI JSON says 0.17.0, with 'Status: 0.17.x' in the description. Above a 9: the ADR check matched the new query text itself, so it is not a 404 false pass, and all pages were checked again after the package was published."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The public site said 0.17.0 for about 11h15m before PyPI had it (pages done 2026-12-27T19:13:40Z, publish done 2026-12-28T06:28:31Z), because pages.yml deploys on push and the tag waited overnight for the yes. It will recur each release.",
+        "answers": {
+          "rightProblem": "Yes. The goal was to get the horizon 60 work to users: PyPI's latest is now 0.17.0, not yanked, and its installed package is identical to src/adops at the tag.",
+          "simplest": "Yes. One release commit (11 files), one push, one tag, using the existing workflows. No source, workflow or script was added in this phase; nothing could be removed.",
+          "reliable": "Nothing accumulates. release.yml checks the tag against the version before publishing; all runs passed on attempt 1. A bad release can only be yanked and replaced by 0.17.1, which the user was told before the yes.",
+          "fitsRepo": "Yes. It reuses the repo's release path: a v* tag starts .github/workflows/release.yml (uv build, then uv publish by Trusted Publishing), and the release commit goes straight on main as for 0.16.0."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "gh run view 52157938989, 52157939019, 52239614627 (jobs, SHA, attempts, times)",
+          "gh run view 52157938989 --log (test totals and coverage)",
+          "git rev-list -n1 v0.17.0; git ls-remote origin; git diff v0.16.0 v0.17.0 -- .github scripts",
+          "diff -rq of src/adops at v0.17.0 against the package installed from PyPI",
+          "session transcript df95f5a5-de09-4b31-a2fe-bb2d6fb74d93.jsonl from 2026-12-27T17:48Z",
+          "curl of the home page, llms.txt, ADR-0018 page and PyPI JSON",
+          "docs/roadmaps/LESSONS.md does not exist, so no lessons applied"
+        ]
+      },
+      "gateRun": "ci unit (ruff, identifier guard, unit suite, coverage): pass, ci e2e DuckDB: pass, ci e2e Postgres: pass, ci connector-mysql mysql 8.4: pass, ci connector-mysql mariadb 11.4: pass, ci connector-mssql: pass, ci connector-mongo: pass, ci connector-community: pass, pages: pass, release: pass, ruff local: pass, identifier guard local: pass, lockfile local: pass, package version local: pass"
+    }
+  ]
+}

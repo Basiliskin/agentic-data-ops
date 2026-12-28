@@ -119,7 +119,7 @@
 - 2026-12-10 | horizon 43 | Mongo cursor_indexed counts a hashed/text index led by the cursor, which cannot serve $gte, so the match count could full-scan; should only ascending/descending keys count?
 - 2026-12-10 | horizon 44 | Did the h44 spike measure real DuckDB main-file growth after the Staging Copy schema is dropped (with/without CHECKPOINT), big enough to justify a separate Staging File? — resolved
 - 2026-12-10 | horizon 44 | How large is the gap between Source-statistics size and peak DuckDB disk use measured in h44; does the Free-Space multiplier give false refusals or let a disk fill?
-- 2026-12-10 | horizon 44 | What would routing light replace tables through the Staging Copy + Swap cost in time and disk, and would it change Step Fingerprints, Run Log output or test expectations? — resolved by decision 2026-12-26: 0.95x-1.46x, no fingerprint change expected (horizon 60)
+- 2026-12-10 | horizon 44 | What would routing light replace tables through the Staging Copy + Swap cost in time and disk, and change in Fingerprints, Run Log or tests? — resolved 2026-12-26: 0.95x-1.46x, no fingerprint change (h60)
 - 2026-12-10 | horizon 44 | Can the DuckDB Warehouse flock be released while a heavy table loads, given dlt state restore and readers (dbt, WarehouseBusy checks, Assistant) that expect the whole-run lock?
 - 2026-12-10 | horizon 44 | Can the SQL preflight exact COUNT(*) be replaced by a statistics estimate now that the Staging Copy row count is measured before the Swap, without weakening source_rows?
 - 2026-12-10 | horizon 44 | With drop-first kept, a failed heavy pii reload leaves the table missing until the next run; is that acceptable, or should pii reloads also use the Swap? — resolved 2026-12-25 — see horizon-44 roadmap.md
@@ -137,7 +137,7 @@
 - 2026-12-18 | horizon 50 | Did horizon 50 put the per-record pii and sampling work in community_feed.py as planned, or did dlt_sync.py (1,167 lines before h50) grow? The answer decides whether MAP #54 (split — see horizon-50 roadmap.md
 - 2026-12-18 | horizon 51 | site/llms-summary.md:21 contradicts :57: says pii: refused on Community tables; site-only fix, no release needed — resolved
 - 2026-12-21 | horizon 53 | Community Incremental docs say 'after 0.13.0'; the release horizon must say from 0.14.0 in ADR-0024, ADR-0018 and GLOSSARY — resolved 2026-12-24: h55 recheck found GLOSSARY, ADR-0024 — see horizon-53 roadmap.md
-- 2026-12-25 | horizon 57 | Should a light Full Refresh table staged for Keep Yesterday's Table also take the Heavy Read Slot, Batches and the Free-Space Check, which today all follow from STAGED_OUTCOMES? — resolved by decision 2026-12-26: only the Free-Space Check (horizon 60)
+- 2026-12-25 | horizon 57 | Should a staged light Full Refresh table also take the Heavy Read Slot, Batches and the Free-Space Check? — resolved 2026-12-26: only the Free-Space Check (h60)
 - 2026-12-25 | horizon 57 | A light read of zero rows makes no Staging Copy table: under Keep Yesterday's Table, keep yesterday's table, empty it, or fail the Step? — resolved 2026-12-25: same as heavy — see horizon-57 roadmap.md
 - 2026-12-25 | horizon 57 | Can Community tables be staged at all? _sync_community stages nothing and _load_stream has no staged variant. — resolved 2026-12-25: not for now, SQL and MongoDB only, user choice
 - 2026-12-25 | horizon 57 | Would staging light tables change Step Fingerprints, Run Log text, Step notes, LoadFacts or test expectations? — resolved by decision 2026-12-26: no fingerprint change expected; tests in horizon 60

@@ -129,3 +129,5 @@
 - 2026-12-26 | horizon 60 | planned | 5 phases | full path, gate passed (0 blockers, 2 majors fixed) | light Full Refresh tables via Staging Copy + Swap (MAP #56), 2x gate passed at 0.95x-1.46x; PR only, no release
 - 2026-12-26 | horizon 60 | replanned | revise-phases, 1 phase added (6 in all) — a heavy reload dropped its table before waiting for the Heavy Read Slot
 - 2026-12-27 | horizon 60 | completed | 6 phases | small Full Refresh tables keep yesterday's rows; PR #19 merged to main ef061c8, all 8 CI jobs green first run (52080965043); no release
+- 2026-12-27 | horizon 61 | planned | 2 phases | lite path, gate passed (0 blockers, 1 major fixed) | release 0.17.0 (h60): corrected upgrade notes, then push, CI, tag and PyPI; ask before the push and before the tag
+- 2026-12-28 | horizon 61 | completed | 2 phases | 0.17.0 released (h60): tag v0.17.0 on 7a7782d, ci 52157938989, pages 52157939019, release 52239614627 green first run

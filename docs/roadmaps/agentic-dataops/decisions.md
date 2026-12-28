@@ -407,3 +407,6 @@
 - 2026-12-26 | horizon 60 | On Postgres a Swap is retried a bounded number of times after a deadlock; the Sync port keeps its signature — user accepted both review changes
 - 2026-12-26 | horizon 60 | accept-schema on one MongoDB table replaying a neighbour table's leftover stays an old, documented gap — confirmed by user
 - 2026-12-26 | horizon 60 | A heavy reload takes the Heavy Read Slot, then checks free disk, then changes the Warehouse — because the wait can last 2 hours and must not cost the table
+- 2026-12-27 | horizon 61 | Release h60 as adops 0.17.0 (minor bump: small tables keep yesterday's rows) straight on main; ask before the push and again before the tag — confirmed by user
+- 2026-12-27 | horizon 61 | README and ADR-0018 list leftover staging schemas with an anchored regex query instead of LIKE '%heavy_%', with a warning beside the DROP — confirmed by user
+- 2026-12-28 | horizon 61 | adops 0.17.0 is final on PyPI (tag v0.17.0 on 7a7782d); fix a fault in it with 0.17.1, never by moving the tag — because PyPI versions can't be replaced
