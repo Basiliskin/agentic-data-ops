@@ -24,7 +24,7 @@ A backfill feels this rule too. With no usable index its window cannot be counte
 
 **Known limits of the index rule.** adops judges what the database libraries report and sends no extra catalog query.
 
-- An index can look usable when it is not, and then the count may scan the whole table: a MySQL invisible index, a MySQL index whose first part is an expression, a MySQL MEMORY-table hash index or VECTOR index, a disabled SQL Server index, a SQL Server hash primary key, and a MongoDB index with its own collation when the cursor is text (dates, numbers and ObjectIds are not affected).
+- An index can look usable when it is not, and then the count may scan the whole table: a MySQL invisible index, a MySQL index whose first part is an expression, a MySQL MEMORY-table hash index or VECTOR index, a disabled SQL Server index, a SQL Server hash primary key, and a Postgres or MongoDB index with its own collation when the cursor is text (dates, numbers and ObjectIds are not affected).
 - A BRIN index counts, but when the cursor does not follow the order rows are stored in, it can still read most of the table.
 - An index can give a warning it does not deserve: a MongoDB index led by the cursor with a hashed key after it, and a Postgres index with a special operator class that would work, such as BRIN `minmax_multi`. On a partitioned SQL Server table the partitioning column may be reported first, with the same result; this was not tested.
 
