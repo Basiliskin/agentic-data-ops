@@ -1,5 +1,7 @@
 """What MySQL, MariaDB and SQL Server seed and describe the same way; each runs its own SQL."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from typing import Any
 
@@ -35,6 +37,30 @@ def execute(connection: ResolvedConnection, statements: list[str]) -> None:
                 session.exec_driver_sql(statement)
     finally:
         engine.dispose()
+
+
+@contextmanager
+def recorded_sql() -> Iterator[list[str]]:
+    """Every statement any engine sends inside the block, on one line each."""
+    sent: list[str] = []
+
+    def record(_connection: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        sent.append(" ".join(statement.split()))
+
+    sa.event.listen(sa.Engine, "before_cursor_execute", record)
+    try:
+        yield sent
+    finally:
+        sa.event.remove(sa.Engine, "before_cursor_execute", record)
+
+
+@contextmanager
+def recorded_changed_row_counts(connection: ResolvedConnection) -> Iterator[list[str]]:
+    """The counts of orders at or past a cursor sent inside the block, filled in as it ends."""
+    counts: list[str] = []
+    with recorded_sql() as sent:
+        yield counts
+    counts += [sql for sql in sent if "count(" in sql.lower() and "FROM orders WHERE" in sql]
 
 
 def delete_row(connection: ResolvedConnection, table: str, id_: int) -> None:

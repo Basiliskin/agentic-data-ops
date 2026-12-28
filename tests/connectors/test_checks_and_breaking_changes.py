@@ -1,9 +1,11 @@
 import pytest
 from conftest import SQL_DIALECTS
+from dialects.sql import recorded_sql
 
 from adops.application.ports import StepStatus
 from adops.application.run_pipeline import EmptySourceTableError
 from adops.domain.checks import CheckName, CheckStatus
+from adops.domain.pipeline import SyncStep
 
 CUSTOMERS = {"name": "customers", "mode": "full_refresh", "primary_key": "id"}
 ORDERS = {"name": "orders", "mode": "incremental", "primary_key": "id", "cursor": "updated_at"}
@@ -71,6 +73,26 @@ def test_a_breaking_change_halts_its_step_and_later_steps_do_not_run(
     assert orders.rows_loaded == {}
     assert customers.status is StepStatus.SKIPPED
     assert project.warehouse_count("orders") == 3
+
+
+@sql_only
+def test_preflight_asks_for_one_row_of_each_table_and_never_counts(source, project):
+    refunds = {**CUSTOMERS, "name": "refunds"}
+    tables = [CUSTOMERS, ORDERS, refunds]
+    step = SyncStep.model_validate({"name": "sync_shop", "source": "shop", "tables": tables})
+    source.dialect.truncate(source.connection, "customers")
+
+    with recorded_sql() as sent:
+        facts = project.sync().preflight(step, source.connection, project.warehouse)
+
+    assert {table: found.has_rows for table, found in facts.items()} == {
+        "customers": False,
+        "orders": True,
+        "refunds": None,
+    }
+    from_tables = [sql for sql in sent if "FROM customers" in sql or "FROM orders" in sql]
+    assert len(from_tables) == 2
+    assert not [sql for sql in sent if "count(" in sql.lower().replace(" ", "")]
 
 
 @sql_only
