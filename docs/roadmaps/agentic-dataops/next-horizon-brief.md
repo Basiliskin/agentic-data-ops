@@ -1,6 +1,6 @@
-# Next-horizon brief — after horizon 60 (light tables keep Yesterday's Table)
+# Next-horizon brief — after horizon 62 (count Source rows only when needed)
 
-Written 2026-12-26 by horizon 60's PLAN run; it replaces the brief that horizon 60 used. Nothing was cut from horizon 60. A scope hint, not a phase list.
+Written 2026-12-28 by horizon 62's PLAN run. Nothing was cut from horizon 62. A scope hint, not a phase list.
 
-- A short release horizon (0.17.0) can follow horizon 60: its docs go live on merge and name "the release after 0.16.0".
-- Known gap left open: `accept-schema` on one MongoDB table can replay a neighbour table's leftover rows.
+- A short release horizon can follow horizon 62. It replaces the "not published yet" wording in README.md ("Upgrading from 0.17.0") and docs/playbooks/upgrade-a-server.md, and "the release after 0.17.0" in ADR-0018 and GLOSSARY.md.
+- The upgrade note must keep the backfill change: a small backfill on a big unapproved table can newly stop outside stage and prod.

@@ -1,0 +1,164 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.json",
+  "roadmapTask": "MAP #62 — Measure Source tables without needless full scans: SQL preflight asks whether one row exists instead of counting the whole table, MongoDB Incremental preflight drops its unfiltered count, and on MongoDB and SQL Sources only an index that can serve the changed-rows query counts as a cursor index. Ends in a tested pull request, no release.",
+  "createdAt": "2026-12-28T12:34:53Z",
+  "updatedAt": "2026-12-28T13:23:33Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "sql-emptiness-probe",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-28T12:34:53Z",
+      "baseRef": "4c6a9a682b96d44280081ff8fbd2e471bb7e4397",
+      "baseDirty": true,
+      "notes": "Dirty at start: docs/roadmaps/agentic-dataops/MAP.md, docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/next-horizon-brief.md, docs/roadmaps/agentic-dataops/state.md, tests/.DS_Store, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.md | Changed: docs/adr/0017-mongodb-verified-source-flattened-through-dlt.md, src/adops/domain/checks.py, src/adops/infrastructure/community_feed.py, src/adops/infrastructure/mongo_feed.py, src/adops/infrastructure/mongo_source.py, src/adops/infrastructure/source_reads.py, tests/unit/application/fakes.py, tests/unit/application/test_run_pipeline.py, tests/unit/application/test_sampled_pii_notes.py, tests/unit/domain/test_checks.py, tests/unit/infrastructure/test_community_feed.py, tests/unit/infrastructure/test_dlt_sync.py, tests/unit/infrastructure/test_mongo_batches.py, tests/unit/infrastructure/test_mongo_feed.py, tests/unit/infrastructure/test_mongo_source.py, tests/unit/infrastructure/test_source_statistics.py, tests/unit/infrastructure/sql_recorder.py | SourceFacts.row_count became has_rows (bool or None). SQL preflight sends SELECT 1 ... LIMIT 1 instead of COUNT; MongoDB Incremental asks for one document holding the cursor and keeps only the filtered count. sql_recorder.py is a shared test helper that records sent SQL. | Not run here: connector and Docker e2e jobs (phase 3 and PR CI).",
+      "unplannedFiles": [
+        "tests/unit/infrastructure/sql_recorder.py"
+      ],
+      "completedAt": "2026-12-28T12:47:49Z",
+      "gradeResult": {
+        "phaseId": "sql-emptiness-probe",
+        "dimensionScores": [
+          {
+            "dimensionId": "no-full-count-before-sql-sync",
+            "score": 10,
+            "pass": true,
+            "evidence": "Beyond a 9: the sent SQL, not only the value, is asserted for both modes on SQLite (test_dlt_sync.py, exact list of three one-row selects, no count() ) and on real Postgres for a filled table, an empty table and the recent_orders view. In a scratch copy, both replacing the probe with a count and adding a count beside it made these tests fail. The listener wraps only preflight and is removed in a finally (sql_recorder.py). source_reads.py builds the query with sa.select(...).limit(1); I compiled it to TOP for SQL Server and LIMIT for MySQL."
+          },
+          {
+            "dimensionId": "empty-verdict-unchanged",
+            "score": 10,
+            "pass": true,
+            "evidence": "Beyond a 9: every builder passes a real bool or None, including fakes.py document_facts (documents_read > 0) and the positional uses in test_run_pipeline.py and test_checks.py. checks.py uses 'has_rows is False'; False/True/None are tested for both modes, and changing the rule to 'not has_rows' in a scratch copy failed 3 tests, including the missing-table one. The expected message string has no diff. No SourceFacts.row_count remains in src, and the stream_facts docstring is fixed."
+          },
+          {
+            "dimensionId": "exact-load-count-kept",
+            "score": 10,
+            "pass": true,
+            "evidence": "Beyond a 9: there is no diff at all in the body of _source_row_count or in sql_table_load.py, whose lines 83 and 130 still call it. test_full_refresh_source_row_count_is_measured_on_the_source (test_dlt_sync.py:204) is unedited, still expects 3, and passes."
+          },
+          {
+            "dimensionId": "mongo-same-facts-one-count",
+            "score": 9,
+            "pass": true,
+            "evidence": "test_mongo_feed.py covers no documents, all hold, some missing, some null and all lacking, each with an empty batch, asserting has_rows, documents_without_cursor, columns, and that the only count sent is the filtered one. Full Refresh, whole and batched, sends only its find. Values 0, False and '' count as held (test_mongo_source.py). Scratch mutations (has_rows from held only, columns from has_rows, truthiness) all failed tests. Not a 10: the five-shape test asserts the counts sent but not the one-document query, which is asserted only on MongoCollection.holds."
+          },
+          {
+            "dimensionId": "mongo-probe-hides-connection-details",
+            "score": 10,
+            "pass": true,
+            "evidence": "Beyond a 9: the error test runs through MongoFeed.preflight itself. It sets find_one_error to AutoReconnect with a host and a secret, and asserts SourceUnreachable for table orders with neither in the message. mongo_feed.py calls the public MongoCollection.holds, which runs _held_value inside _reachable() as cursor_kind does."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "MongoDB preflight can still read a whole collection: the filtered count stays (mongo_feed.py _whole_collection), and holds() must scan everything when no document has the cursor and it has no index. Gain there is one count, not a cheap preflight.",
+        "answers": {
+          "rightProblem": "Yes. _empty_in_source (checks.py) was the only reader of the preflight count and needs yes/no, so a one-row select removes the cost at its cause. The exact count that row_count_matches needs stays at load.",
+          "simplest": "Yes. One 4-line function (source_reads.py _source_has_rows), one 3-line method (MongoCollection.holds), one renamed field. The unplanned sql_recorder.py is a 20-line helper used by two test files. Nothing to remove.",
+          "reliable": "Read-only and safe to repeat; nothing accumulates, so no size check. Mongo errors surface as SourceUnreachable. SQL probe errors propagate as the old count's did. SQL Server and MySQL were compiled here, not run.",
+          "fitsRepo": "Yes. holds() copies the cursor_kind pattern beside it in mongo_source.py (_reachable around _held_value), and the SQL probe mirrors _source_row_count in source_reads.py."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "git diff 4c6a9a6 for src, docs/adr/0017 and tests",
+          "src/adops/infrastructure/source_reads.py, mongo_feed.py:100-205, mongo_source.py:100-185",
+          "tests/unit/infrastructure/sql_recorder.py (read in full)",
+          "grep row_count and SourceFacts( over src and tests",
+          "six mutations on a scratch copy of the tree, each caught by the phase's tests",
+          "docs/roadmaps/LESSONS.md does not exist"
+        ]
+      },
+      "gateRun": "unit-coverage: pass; ruff: pass; identifier-guard: pass; build-site: pass; wheel: pass"
+    },
+    {
+      "phaseId": "usable-cursor-index",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-28T13:12:45Z",
+      "baseRef": "f6ba14b0f470c54ed0b68350f2545c83ee43de41",
+      "baseDirty": true,
+      "notes": "Dirty at start: docs/roadmaps/agentic-dataops/MAP.md, docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/next-horizon-brief.md, docs/roadmaps/agentic-dataops/state.md, tests/.DS_Store, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.status.last_good.json | Changed: GLOSSARY.md, docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md, src/adops/domain/heavy_read.py, src/adops/infrastructure/mongo_source.py, src/adops/infrastructure/source_statistics.py, tests/connectors/test_heavy_reads.py, tests/e2e/test_demo_sync.py, tests/unit/application/test_heavy_reads.py, tests/unit/application/test_run_pipeline.py, tests/unit/domain/test_heavy_read.py, tests/unit/infrastructure/test_mongo_source.py, tests/unit/infrastructure/test_source_statistics.py | Two commits, SQL then MongoDB with docs. An index led by the cursor counts only when its reflected kind and state can serve cursor >= bound; not-null partial indexes proved by real plans on Postgres 17, SQL Server 2022 and MongoDB 8. | After the grade: ADR-0018 also names the Postgres index collation limit (docs only; guard and site rerun). Not run here: connector and Docker e2e jobs (phase 3 and PR CI).",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-28T13:23:33Z",
+      "gradeResult": {
+        "phaseId": "usable-cursor-index",
+        "dimensionScores": [
+          {
+            "dimensionId": "sql-index-kinds-judged",
+            "score": 8,
+            "pass": true,
+            "evidence": "Named accept and reject cases exist for each engine in test_source_statistics.py, and the option shapes match the SQLAlchemy 2.1.9 reflection code I read. Real Postgres covers DESC, compound, INCLUDE, BRIN, hash, partial, invalid and text_pattern_ops. In a scratch copy, 8 of 8 SQL mutations were caught, including testing mssql_clustered for truth, indexing dialect_options directly, and rejecting any postgresql_ops. Not 9: the unique index named in passCriteria has no case of its own, and plain MySQL/MariaDB indexes are covered only by the generic no-options case and a prefix-length case."
+          },
+          {
+            "dimensionId": "mongo-index-kinds-judged",
+            "score": 9,
+            "pass": true,
+            "evidence": "Cases cover 1.0, Int64(1), -1.0 on a later key, compound, sparse, hidden false and _id as usable. Hashed, _fts/_ftsx text, 2dsphere, hidden and five partial shapes are rejected, each also checked beside a usable index. The existing refused case still gives None. All 4 MongoDB mutations were caught. Not 10: shapes are fakes only; a real MongoDB case is left to phase 3."
+          },
+          {
+            "dimensionId": "not-null-partial-exception",
+            "score": 9,
+            "pass": true,
+            "evidence": "The whole reflected condition is compared for equality, with engine quoting (source_statistics.py _holds_every_cursor_value). Near-misses cover another column, a longer name, AND, OR (Postgres), IS NULL, a pattern character in the name, and MongoDB $exists plus $gt or a second field. A real Postgres EXPLAIN with enable_seqscan off finds cursor_idx and an Index Cond. Not 10: SQL Server has no OR or name-contained near-miss."
+          },
+          {
+            "dimensionId": "unusable-equals-no-index",
+            "score": 10,
+            "pass": true,
+            "evidence": "What lifts this above 9: one real-Postgres test runs no index, hash, partial, invalid and text_pattern_ops through the same assertion of equal HeavyFacts, asserts no statement containing 'FROM orders' was sent, and checks the plan has no Index Cond. Run tests show the big-table backfill failing in dev and noted in stage, with a countable small window as control. The cursor run takes no slot in dev, stage or prod. The diff touches neither the Sync port nor the HeavyFacts fields."
+          },
+          {
+            "dimensionId": "note-wording-and-stale-markers",
+            "score": 9,
+            "pass": true,
+            "evidence": "Both notes in heavy_read.py have the exact required wording, and a search of src and tests finds neither old phrase. The test_demo_sync.py marker is updated, and the demo seed's plain orders_updated_at_idx is a kind the rule accepts. Not 10: the changed connector and e2e assertions were not executed in this pass."
+          },
+          {
+            "dimensionId": "rule-and-limits-documented",
+            "score": 8,
+            "pass": true,
+            "evidence": "ADR-0018 lists accepted and rejected kinds per engine, the not-null exception, the BRIN cost, the backfill effect, every limit the contract names, and the release after 0.17.0. Both GLOSSARY entries say 'usable index', and build_site passed. Not 9: a Postgres index with its own collation on a text cursor also looks usable while the filter cannot seek in it, and the ADR names this limit only for MongoDB."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "Unlisted gap: a Postgres text cursor index with COLLATE \"C\" in an en_US database is reflected as a plain index, so it is accepted, but EXPLAIN shows Filter, not Index Cond: the count reads everything. ADR-0018 omits it.",
+        "answers": {
+          "rightProblem": "Yes. It fixes the cause: cursor_indexed trusted any leading index, so the count could scan the table. Real Postgres tests show no count is sent for hash, partial, invalid and text_pattern_ops indexes.",
+          "simplest": "Yes. Three small private helpers in source_statistics.py and one in mongo_source.py; no new port, layer or catalog query. Nothing needs to go. Only noise: two formatting-only hunks in application/test_heavy_reads.py.",
+          "reliable": "Read-only and repeatable; nothing accumulates, so no size check. Unreadable facts still give None via _attempt and OperationFailure. A wrongly accepted index costs a scan, as before; a wrongly rejected one gives a note or stops a backfill.",
+          "fitsRepo": "Yes. Rules stay inside the existing cursor_indexed functions (source_statistics.py:126, mongo_source.py:142), and tests extend FakeInspector, FakeMongo and the postgres_source fixture."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "git diff f6ba14b HEAD (12 files, +366/-31)",
+          "src/adops/infrastructure/source_statistics.py:126 and its helpers",
+          "src/adops/infrastructure/mongo_source.py:142 and _serves_a_range",
+          "SQLAlchemy 2.1.9 dialects: postgresql/base.py:5470-5545, mysql/base.py:3515-3560, mssql/base.py:4648-4687 (grep)",
+          "Scratch-copy mutations: 12 of 12 caught by the two infrastructure test files, real-Postgres tests excluded",
+          "Collation probe on adops-test-pg: a temp table, rolled back; plan was a full bitmap index scan with Filter, and get_indexes reported no collation",
+          "docs/roadmaps/LESSONS.md: no content found"
+        ]
+      },
+      "gateRun": "unit-coverage: pass; ruff: pass; identifier-guard: pass; build-site: pass; wheel: pass"
+    },
+    {
+      "phaseId": "real-database-proof-and-pull-request",
+      "status": "not-started",
+      "attempts": 0,
+      "compensationInvoked": false
+    }
+  ]
+}

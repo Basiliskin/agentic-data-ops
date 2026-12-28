@@ -1,33 +1,23 @@
 # MAP — agentic-dataops
 
-**Goal (vision.md):** ship v1 of `adops`, an open-source CLI/library that scaffolds YAML Pipelines (dlt Sync for Verified Sources, exact-pinned Airbyte connectors for Docker-free Community Sources, dbt Transform, Reverse Sync) compiled to Dagster and operated by the user's own Assistant — **v1 recorded as reached at horizon 48**; later horizons extend and harden what already works.
-**Generated:** 2026-12-19 · **Ordering:** unblocks-the-most-first, ties toward retiring an open question, then the earliest visible capability · **User goal text:** none.
+**Goal (vision.md):** ship v1 of `adops`, an open-source CLI/library that turns YAML Pipelines (Sync, dbt Transform, Reverse Sync) into runs operated by the user's own Assistant — **v1 recorded as reached at horizon 48**; later horizons extend and harden what already works.
+**Generated:** 2026-12-28 · **Ordering:** unblocks-the-most-first, ties toward retiring an open question, then the earliest visible capability · **User goal text:** none.
 This is a regenerated view, not a plan. Only "Where the project stands" and "Done" are fact; every candidate is a guess until PLAN turns it into a horizon.
 
 ## Where the project stands
 
-All 51 horizons are complete and on main; nothing is in flight, and nothing on main is unreleased (adops 0.13.0 is on PyPI, with pii: on Community tables). v1 is reached. What remains is post-v1 hardening: Community Sources are still Full Refresh only, Warehouse Switch reloads are not judged as Heavy Reads although a binding decision says they must be, and a failed load can still leave a light table empty. `next-horizon-brief.md` briefed the 0.13.0 release, which is now done, so no next horizon is briefed.
+All 61 horizons are complete and on main. Nothing is in flight, and nothing on main is unreleased: adops 0.17.0 is on PyPI. v1 is reached, so what remains is open-ended hardening, and project memory supports only three more themes. No next horizon is briefed: the work in `next-horizon-brief.md` shipped as horizon 61.
 
 ## The ordered path
 
 | # | What | Delivers | Unblocks | Status / Confidence |
 |---|---|---|---|---|
-| 1–51 | Horizons 1–51 | See **Done** | — | done — fact |
-| 52 | Guide or refuse a Community primary-key retype that cannot convert | When a Community Source changes a primary key's type and the old values cannot convert, accept-schema refuses or explains it plainly instead of the run ending in a bare "load failed". | open blockers h48 and h50 on the retype; the gate in front of Community Incremental; h50 deferral of the retype fix | candidate — likely |
-| 53 | Incremental Syncs and backfill for Community tables | A Community stream (including a YAML-manifest HTTP API) syncs only new rows, merges by primary key and can be rewound with adops backfill, instead of always reading the whole stream. | h48/h50/h51 deferrals of Community Incremental; open h50 questions on the state model, pii reloads of Incremental tables and connector-community CI time | candidate — possible (blocked by: the retype item above; your choice of state model — Airbyte STATE, an adops cursor, or both — and whether these tables stay unjudged for heavy reads; a spike on a real stream with STATE first) |
-| 54 | Treat Warehouse Switch reloads as Heavy Reads and make the docs match the code | A Warehouse Switch that rereads big tables whole gets heavy: approval, stop/alert and the Staging Copy like other big reloads, and GLOSSARY, ADR-0018 and the older ADRs that still mention PyAirbyte stop describing behaviour adops does not have. | binding h43 decision (Switch reloads need heavy: approval — today the reload kind is defined but never produced); h44 GLOSSARY conflict; h50/h51 deferrals of the stale ADR rewrite | candidate — possible |
-| 55 | Split the dlt Sync load path along its real seams | The load module every Source kind passes through is broken into smaller pieces, so the next load-path change touches one small piece instead of a 1,177-line file. | lowers the cost of #53, #54 and #56, which change the same load path; the h50 question on whether to split first | candidate — speculative |
-| 56 | Keep Yesterday's Table for light Full Refresh loads | A light Full Refresh table whose Checks fail keeps yesterday's rows instead of being emptied or half-replaced, as heavy tables already do. | two open h44 blockers; h50 deferral of Staging Copy for pii reloads | candidate — speculative (blocked by: binding h44 and h50 "pii reloads keep drop-first" decisions — only the light-table half can be planned without you superseding them) |
-| 57 | Count only ascending or descending Mongo indexes as a cursor index | A hashed or text index led by the cursor no longer hides the missing-index note and the full-scan match count. | open blocker h43 on Mongo cursor_indexed | candidate — speculative |
-| 58 | Branch slice for heavy Sync Steps | A pull request that changes a heavy Sync Step reads a bounded slice in its Branch Environment, with whole-table Checks marked skipped, instead of a full heavy read or a stop. | h43, h44, h46, h47 deferrals of the Branch slice | candidate — speculative (blocked by: open h43 question on how the slice fits ADR-0013 Checks, Defer and the ADR-0022 keep-column Branch re-sync) |
+| 1–61 | Horizons 1–61 | See **Done** | — | done — fact |
+| 62 | Measure Source tables without needless full scans | A big SQL table is no longer counted row by row more often than its Checks need. On MongoDB, only an index that can serve the cursor query counts as a cursor index. | open questions h43 (Mongo index kinds), h43 and h44 (exact row count); deferrals in h43–h46, h55, h57 | candidate — likely (the SQL half needs a design choice that keeps the row Checks exact; the MongoDB half is ready) |
+| 63 | Safe clean-up of leftover Staging Copies | A person can find and remove staging schemas left by renamed or removed Steps without judging names by hand, and a test covers any query the docs show next to a `DROP`. | deferrals in h60 and h61; the untested README query found in the 0.17.0 release | candidate — possible (blocked by: a design for proving a schema is adops' own leftover; your choice of a command or automatic clean-up) |
+| 64 | Branch slice for heavy Sync Steps | A pull request that changes a heavy Sync Step reads a bounded part of the table, with whole-table Checks marked as skipped. | open question h43; deferrals in h43–h47 | candidate — speculative (blocked by: how a slice fits ADR-0013 Checks, Defer and the Branch re-sync rule) |
 
-**Why this order:** The Community primary-key retype fix comes first: it is small, retires two open blockers (h48, h50), and the last map named it as the gate in front of Community Incremental. Community Incremental is next — the largest visible gap left in Community Sources, settling three open h50 questions — but it waits on your choice of state model and on a spike with a real stream. Warehouse Switch heavy judging is third: a binding h43 decision already requires it and GLOSSARY tells users it exists, so it needs no new decision and could even go first if you want a quick consistency fix. The dlt Sync split cuts the cost of three themes but gates none; the brief said to move it forward only if h50 grew the file, and h50 added just 10 lines (1,167 → 1,177). Keep Yesterday's Table retires two h44 blockers, but its pii-reload half goes against binding decisions. Mongo cursor-index accuracy and the Branch slice each touch one item, and the Branch slice is also blocked by an open design question. Releases are not listed: nothing on main is unreleased, and a release is its own short horizon after a feature horizon.
-
-**Conflict to note:** the pii-reload half of "Keep Yesterday's Table" contradicts the binding h44 and h50 decisions "pii reloads keep drop-first"; that half needs you to supersede them.
-
-**New since the last map:** Community pii (#50) shipped in h50 and was released as 0.13.0 by h51. The Community primary-key retype is now its own first candidate instead of only a blocker under Community Incremental. The stale-ADR rewrite (PyAirbyte mentions, deferred by h49–h51) folds into the Warehouse Switch / docs theme.
-
-**Dropped since the last map:** Personal-data protection for Community tables (done, h50 + h51).
+**Why this order:** the first theme answers the most open questions, and part of it is small and ready. Both gaps were checked in the code on 2026-12-28: `cursor_indexed` accepts an index of any kind, and a Full Refresh of a SQL table runs an exact count both before the read and during the load. The clean-up is second because it closes two deferrals but needs a design. The Branch slice is last: it is the largest and least settled, and no user has asked for it. None depends on another, so they can be reordered freely.
 
 ## Done
 
@@ -82,20 +72,27 @@ All 51 horizons are complete and on main; nothing is in flight, and nothing on m
 - **h49** (2026-12-14) — 3 phases, 0 amendments, 0 overrides; adops 0.12.0 on PyPI from tag v0.12.0 on ce486aa (ci 49287659412, pages 49287659419, release 49291561986 green)
 - **h50** (2026-12-18) — 4 phases, 0 amendments, 0 overrides; pii: drop/hash/keep/redact on Community tables, merged to main as 7d24aae (PR #12), CI green
 - **h51** (2026-12-18) — 2 phases, 0 amendments, 0 overrides; adops 0.13.0 on PyPI from tag v0.13.0 on 7c2e0c1 (ci 50339064232, pages 50339064211, release 50342566986); llms.txt wording fix pushed as 5d0d1b1
+- **h52** (2026-12-19) — 3 phases, 0 amendments, 0 overrides; Community key retype reloads drop-first; connector-proved; since merged, released in 0.14.0
+- **h53** (2026-12-21) — 6/6 phases (Community Incremental + backfill via Connector Bookmark), 1 amendment; since merged, released in 0.14.0
+- **h54** (2026-12-22) — 2 phases; 0.14.0 on PyPI, tag v0.14.0 on 261cee8, ci 50874275509 + pages 50874275217 + release 50973631402 green first run
+- **h55** (2026-12-24) — 3 phases, 1 amendment | branch h55-warehouse-switch-heavy-reads (198f1b2 code + 2322c51 docs), PR #16 merged to main 79b67e2 (CI green); no release
+- **h56** (2026-12-25) — 2 phases; 0.15.0 on PyPI, tag v0.15.0 on 9204857, ci 51735186347 + pages 51735186585 + release 51737490440 green first run
+- **h57** (2026-12-25) — 5 phases | dlt_sync.py split 1,202 -> 486 lines into 6 modules; PR #17 merged to main cf0f3d2, CI green, no release
+- **h58** (2026-12-26) — 5 phases | 2 amendments, 1 Rethink redone | Staging Copy faults fixed and proved on real Sources; PR #18 merged to main 2c72fc9, CI green, no release
+- **h59** (2026-12-26) — 2 phases | 0.16.0 released (h57 + h58): tag v0.16.0 on 85ea42f, ci 51975990798, pages 51975990854, release 51978556217 green first run
+- **h60** (2026-12-27) — 6 phases | small Full Refresh tables keep yesterday's rows; PR #19 merged to main ef061c8, all 8 CI jobs green first run (52080965043); no release
+- **h61** (2026-12-28) — 2 phases | 0.17.0 released (h60): tag v0.17.0 on 7a7782d, ci 52157938989, pages 52157939019, release 52239614627 green first run
 
 ## Open questions blocking the path
 
-- *A Community primary-key retype whose values cannot convert still fails with "load failed"; does it get worse once rows merge by primary key?* (h48, h50) → gates **#52** and through it **#53**
-- *Community Incremental: Airbyte STATE vs adops cursor; what a pii reload means for an Incremental table; connector-community CI time vs its 15-minute limit* (h50, 3 questions) → gates **#53**
-- *Should the dlt Sync split come before Community Incremental?* (h50) → **#55**; answered "not required" by h50's +10 lines, still a cost choice for you
-- *Cost of routing light replace tables through Staging Copy + Swap; failed heavy pii reload leaves the table missing* (h44, 2 questions) → gates **#56**
-- *Should Mongo cursor_indexed count only ascending/descending keys?* (h43) → gates **#57**
-- *How the 100,000-row slice fits ADR-0013 Checks, Defer and the keep-column Branch re-sync* (h43) → gates **#58**
-- *Free-Space multiplier accuracy, DuckDB lock during heavy loads, COUNT(*) vs statistics estimate* (h44), *wall-clock asserts* (h45), *float vs decimal hash joins and nested-field pii:* (h50) → no candidate; known limits until a user or CI run hits them
-- The h37 Mongo questions and several h43 questions in blockers.md were answered by later horizons (h38, h44) but are not marked resolved — housekeeping for the next PLAN run, not a horizon.
+- *Should Mongo `cursor_indexed` count only ascending/descending keys?* (h43) → gates **#62**
+- *Can the exact SQL row count before a Sync be replaced without weakening `source_rows`?* (h43, h44) → gates **#62**
+- *How do 100,000 sampled rows fit the Built-in Checks, Defer and the Branch re-sync rule?* (h43) → gates **#64**
+- *Accuracy of the disk-space multiplier* (h44), *wall-clock test asserts* (h45), *float and decimal hashes that do not join* (h50) → no candidate; known limits until someone meets them.
+- Twelve other open lines in `blockers.md` look answered by later horizons but are not marked resolved: three from h37, seven from h43, the DuckDB lock line from h44, and the file-split line from h50. This was judged from the recorded decisions, not re-tested. It is housekeeping for the next PLAN run.
 
 ## Beyond current visibility
 
-- v1 was recorded as reached at horizon 48 and all twelve success items hold. What remains is open-ended hardening with no defined end. Past these seven themes memory holds no evidenced direction; new Warehouses, Reverse Sync to SaaS, CDC and the Analytics Agent are deferred by binding ADRs or have no user demand, so a longer tail needs a fresh user goal or real user feedback.
-- Not candidates (deferred by binding ADRs or no demand): heavy-read approval for Community tables (no Source statistics), heavy-read throttling, salt rotation, Oracle and non-Postgres Reverse Sync targets, Docker-based Airbyte connectors (ADR-0004/0012), the Analytics Agent (ADR-0010, v1.1).
+- Past these three themes the direction is unclear. No user feedback or demand is recorded, so a longer list would be padding. The most useful input is a new goal, or feedback from someone running adops on real data.
+- Needs you to change a recorded decision first: publishing the site only after PyPI has the new version (h31 chose deploy on every push to main), and stopping `accept-schema` on one MongoDB table from replaying a neighbour's leftover rows (h60 kept it as a documented gap).
 - This tail is re-derived on every MAP run and gets sharper as horizons land.
