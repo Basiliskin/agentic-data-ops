@@ -519,8 +519,8 @@ From that release adops reads less of your Source before each Sync. Nothing relo
 
 - **Big SQL tables are no longer counted before a Sync.** adops asks for one row to learn whether a
   table is empty. A Full Refresh still counts the table once while it loads, because a Check
-  compares that number with the loaded rows. On MongoDB an Incremental run now counts only the
-  documents that lack the cursor.
+  compares that number with the loaded rows. On MongoDB an Incremental run no longer counts every
+  document; it still counts the ones that lack the cursor.
 - **A cursor index counts only when it can find the changed rows.** Up to 0.17.0 any index led by the
   cursor was trusted, and some led to a count of the whole table. A hash, full-text or hidden index,
   and most partial ones, now count as no index, and each Incremental run of that table has this note:

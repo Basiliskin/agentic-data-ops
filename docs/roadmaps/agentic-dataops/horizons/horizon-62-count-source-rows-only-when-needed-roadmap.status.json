@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.json",
   "roadmapTask": "MAP #62 — Measure Source tables without needless full scans: SQL preflight asks whether one row exists instead of counting the whole table, MongoDB Incremental preflight drops its unfiltered count, and on MongoDB and SQL Sources only an index that can serve the changed-rows query counts as a cursor index. Ends in a tested pull request, no release.",
   "createdAt": "2026-12-28T12:34:53Z",
-  "updatedAt": "2026-12-28T13:36:31Z",
+  "updatedAt": "2026-12-28T16:57:44Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -156,13 +156,79 @@
     },
     {
       "phaseId": "real-database-proof-and-pull-request",
-      "status": "in-progress",
+      "status": "done",
       "attempts": 1,
       "compensationInvoked": false,
       "startedAt": "2026-12-28T13:36:31Z",
       "baseRef": "e5582d8e5dff6ff57448b2a58efcccd49a4e8a30",
       "baseDirty": true,
-      "notes": "Dirty at start: docs/roadmaps/agentic-dataops/MAP.md, docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/next-horizon-brief.md, docs/roadmaps/agentic-dataops/state.md, tests/.DS_Store, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.status.last_good.json"
+      "notes": "Dirty at start: docs/roadmaps/agentic-dataops/MAP.md, docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/next-horizon-brief.md, docs/roadmaps/agentic-dataops/state.md, tests/.DS_Store, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.status.last_good.json | Changed: README.md, docs/playbooks/upgrade-a-server.md, tests/connectors/dialects/mongodb.py, tests/connectors/dialects/mssql.py, tests/connectors/dialects/mysql.py, tests/connectors/dialects/sql.py, tests/connectors/test_checks_and_breaking_changes.py, tests/connectors/test_heavy_reads.py | Real-database tests, README and playbook upgrade notes, PR #20 (pushed after the user's yes). Connector suite 56 passed on each of MySQL 8.4, MariaDB 11.4, SQL Server 2022, MongoDB 8; no rule differed. Containers started here were removed. | Compensation if needed: close PR #20 and delete the pushed branch. After the grade: one README clause about MongoDB counts corrected; CI runs again on that commit.",
+      "unplannedFiles": [
+        "tests/connectors/dialects/sql.py"
+      ],
+      "completedAt": "2026-12-28T16:57:44Z",
+      "gradeResult": {
+        "phaseId": "real-database-proof-and-pull-request",
+        "dimensionScores": [
+          {
+            "dimensionId": "real-engines-preflight-proof",
+            "score": 10,
+            "pass": true,
+            "evidence": "test_preflight_asks_for_one_row_of_each_table_and_never_counts runs for [mysql] and [mssql], and in the MariaDB job. Beyond a 9, one case covers filled (True), truncated (False) and missing (None) tables, requires exactly 2 statements over the tables, and rejects 'count(' in any case or spacing. The recorder wraps preflight only. The existing empty-table test is unedited. All four engine runs passed in CI, 56 each."
+          },
+          {
+            "dimensionId": "real-unusable-index-behaviour",
+            "score": 9,
+            "pass": true,
+            "evidence": "Real hashed and partial (MongoDB) and filtered (SQL Server) indexes give both notes and zero changed-rows counts; a usable index beside them gives exactly 1 count and no note. Rows inserted after the index load (6 rows). The dev backfill loads first with an approval, uses a two-row window, is refused with the exact text, then passes with a plain index. FULLTEXT gives False, then True with an ordinary index. Ids carry the engine name (checked with --collect-only). Not 10: the MySQL usable control is a prefix index, note(10), not a full-column one."
+          },
+          {
+            "dimensionId": "not-null-index-plan-proof",
+            "score": 9,
+            "pass": true,
+            "evidence": "SQL Server: the test runs adops' own cursor_match_rows with its bound parameter over about 500 extra rows, then asserts the cached plan's index set is exactly {ix_not_null}. MongoDB: explain of {updated_at: {$gte: datetime}} names cursor_exists, and returns None with only unusable indexes. Both assert cursor_indexed is True. Not 10: MongoDB explains a find, while adops' count sends the same filter through count_documents (an aggregate); the difference is not noted in the test."
+          },
+          {
+            "dimensionId": "upgrade-text-tells-the-truth",
+            "score": 8,
+            "pass": true,
+            "evidence": "README.md:513 sits above the 0.16.0 section, opens with 'This is not published yet', and has all three changes and both ways out, including that a person must agree. It names every Environment except stage and prod, Branches included. The playbook anchor matches the heading, the Heavy Reads bullet is fixed, and no version changed. Not 9: 'On MongoDB an Incremental run now counts only the documents that lack the cursor' is too strong, because with a usable index and a saved cursor it also counts the changed rows (mongo_feed.py:175)."
+          },
+          {
+            "dimensionId": "pull-request-reviewable-and-green",
+            "score": 9,
+            "pass": true,
+            "evidence": "PR #20 is OPEN, unmerged, at d93f9b7, with all 8 jobs passed on that commit. The description opens with the newly stopped backfill. main...HEAD has no .DS_Store or .tmp file, and no tag points at HEAD (v0.17.0 is still 7a7782d). docker ps shows h37-mssql and the MongoDB containers on 27017 and 37017 up for weeks and no leftover test database. Not 10: the user's yes before the push, and which containers were removed, are taken from the orchestrator's report; I could not see either."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "README.md 'Upgrading from 0.17.0' says a MongoDB Incremental run counts 'only the documents that lack the cursor'. With a usable index it also counts changed rows (mongo_feed.py:175). One clause fixes it; it misinforms but breaks nothing.",
+        "answers": {
+          "rightProblem": "Yes. Fake index facts cannot show real engine behaviour; these cases create real indexes, record the queries sent and read real plans (test_heavy_reads.py). No engine differed, so no src file changed in this phase.",
+          "simplest": "Mostly. No src layer was added; helpers sit in the dialect modules. One could go: recorded_sql in tests/connectors/dialects/sql.py nearly copies tests/unit/infrastructure/sql_recorder.py. Small, test-only.",
+          "reliable": "Nothing accumulates: each test uses a throwaway database and the SQL listener is removed in finally. The MongoDB profiler is not reset if the block raises, but it is per database and that database is dropped.",
+          "fitsRepo": "Yes. It uses the source/source_kind fixtures, per-engine dialect modules and the run/refused/seeded helpers. sql.py was unplanned, but it is the existing shared home for MySQL and SQL Server helpers."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "git diff e5582d8 HEAD -- . ':!docs/roadmaps' (8 files, 302 insertions, 7 deletions)",
+          "tests/connectors/conftest.py source fixture: fresh database per test, dropped in finally",
+          "src/adops/infrastructure/source_statistics.py cursor_indexed and cursor_match_rows",
+          "src/adops/infrastructure/mongo_feed.py:175 and :195, mongo_source.py:155 and :172",
+          "tests/unit/infrastructure/sql_recorder.py compared with tests/connectors/dialects/sql.py recorded_sql",
+          "docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md index rule and known limits",
+          "README.md:470, :513 and :548; docs/playbooks/upgrade-a-server.md",
+          "CI run 52338144342 logs for all 8 jobs",
+          "docs/roadmaps/LESSONS.md does not exist",
+          "git status --short is the same at start and end"
+        ]
+      },
+      "gateRun": "github-checks: pass; unit-coverage (CI log): pass; connector-suites (CI logs): pass; e2e (CI logs): pass; ruff: pass; identifier-guard: pass; site-build: pass; wheel: pass"
     }
   ]
 }

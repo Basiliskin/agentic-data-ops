@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.json",
   "roadmapTask": "MAP #62 — Measure Source tables without needless full scans: SQL preflight asks whether one row exists instead of counting the whole table, MongoDB Incremental preflight drops its unfiltered count, and on MongoDB and SQL Sources only an index that can serve the changed-rows query counts as a cursor index. Ends in a tested pull request, no release.",
   "createdAt": "2026-12-28T12:34:53Z",
-  "updatedAt": "2026-12-28T13:23:33Z",
+  "updatedAt": "2026-12-28T16:35:21Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -156,9 +156,16 @@
     },
     {
       "phaseId": "real-database-proof-and-pull-request",
-      "status": "not-started",
-      "attempts": 0,
-      "compensationInvoked": false
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-28T13:36:31Z",
+      "baseRef": "e5582d8e5dff6ff57448b2a58efcccd49a4e8a30",
+      "baseDirty": true,
+      "notes": "Dirty at start: docs/roadmaps/agentic-dataops/MAP.md, docs/roadmaps/agentic-dataops/blockers.md, docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/next-horizon-brief.md, docs/roadmaps/agentic-dataops/state.md, tests/.DS_Store, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-62-count-source-rows-only-when-needed-roadmap.status.last_good.json | Changed: README.md, docs/playbooks/upgrade-a-server.md, tests/connectors/dialects/mongodb.py, tests/connectors/dialects/mssql.py, tests/connectors/dialects/mysql.py, tests/connectors/dialects/sql.py, tests/connectors/test_checks_and_breaking_changes.py, tests/connectors/test_heavy_reads.py | Real-database tests, README and playbook upgrade notes, PR #20 (pushed after the user's yes). Connector suite 56 passed on each of MySQL 8.4, MariaDB 11.4, SQL Server 2022, MongoDB 8; no rule differed. Containers started here were removed.",
+      "unplannedFiles": [
+        "tests/connectors/dialects/sql.py"
+      ]
     }
   ]
 }
