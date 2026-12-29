@@ -77,7 +77,7 @@ UNKNOWN_PRODUCTS = (
 )
 LIKELY_PII = "Columns that look like personal data have no pii: setting: customers.email"
 UNINDEXED_ORDERS = (
-    "orders: cursor updated_at has no index on the Source; every Incremental run "
+    "orders: cursor updated_at has no usable index on the Source; every Incremental run "
     "scans the whole table to find changed rows"
 )
 SWITCHED = HeavyFacts(warehouse_switched=True)
@@ -242,9 +242,7 @@ def test_reload_causes_keep_step_order_and_the_first_cause():
 def test_a_key_retype_is_its_own_cause_and_never_drops_a_table_twice():
     orders = steps()[1]
 
-    assert reload_causes(orders, (), (), (), ("orders",)) == {
-        "orders": ReadKind.RELOAD_KEY_RETYPE
-    }
+    assert reload_causes(orders, (), (), (), ("orders",)) == {"orders": ReadKind.RELOAD_KEY_RETYPE}
     causes = reload_causes(orders, (), ("orders",), (), ("orders", "order_items"))
     assert list(causes.items()) == [
         ("orders", ReadKind.RELOAD_PII_TIGHTENING),
@@ -308,9 +306,7 @@ def test_a_switched_table_names_the_warehouse_change_until_an_explicit_cause_rep
     heavy.rejudge_reloads({"customers": ReadKind.RELOAD_KEY_RETYPE})
 
     assert [read.verdict.kind for read in heavy.unapproved] == [ReadKind.RELOAD_KEY_RETYPE]
-    assert heavy.notes == (
-        BIG_CUSTOMERS + " (reloaded whole because its primary key was retyped)",
-    )
+    assert heavy.notes == (BIG_CUSTOMERS + " (reloaded whole because its primary key was retyped)",)
 
 
 def test_a_switched_incremental_table_keeps_its_cursor_index_note():

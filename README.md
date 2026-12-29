@@ -510,6 +510,41 @@ before each such read, on every run until the table is approved. The exact rules
 
 ## Upgrade a Project to a new adops release
 
+### Upgrading from 0.17.0: fewer whole-table counts
+
+**This is not published yet.** It comes with the release after 0.17.0, and `uv tool install adops`
+still gives you 0.17.0.
+
+From that release adops reads less of your Source before each Sync. Nothing reloads on upgrade.
+
+- **Big SQL tables are no longer counted before a Sync.** adops asks for one row to learn whether a
+  table is empty. A Full Refresh still counts the table once while it loads, because a Check
+  compares that number with the loaded rows. On MongoDB an Incremental run no longer counts every
+  document; it still counts the ones that lack the cursor.
+- **A cursor index counts only when it can find the changed rows.** Up to 0.17.0 any index led by the
+  cursor was trusted, and some led to a count of the whole table. A hash, full-text or hidden index,
+  and most partial ones, now count as no index, and each Incremental run of that table has this note:
+
+  ```text
+  orders: cursor updated_at has no usable index on the Source; every Incremental run scans the whole table to find changed rows
+  ```
+
+- **A small backfill can newly stop.** Without a usable index adops can't tell how many rows a
+  backfill will read, so it judges the whole table. If the table is over `heavy_limit` and has no
+  valid `heavy:` approval, `adops backfill` now stops with a Heavy Read refusal in every Environment
+  except stage and prod, Branch Environments included.
+
+Two things clear the way for such a backfill:
+
+1. **Add a usable index on the Source**, such as `CREATE INDEX ON orders (updated_at)` on Postgres.
+   This also removes the note and makes every Incremental run faster. adops never changes your
+   Source, so this is yours to do.
+2. **Approve the read.** Once a person agrees that the whole table may be read, put the `heavy:` line
+   from the message on the table, as in [Approve a Heavy Read](#approve-a-heavy-read). The note stays.
+
+Which indexes count on each Source, and the cases adops can't detect, are in
+[ADR-0018](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md).
+
 ### Upgrading from 0.16.0: small tables keep yesterday's rows
 
 From 0.17.0 every Full Refresh table of a SQL or MongoDB Source loads into a hidden Staging
@@ -805,7 +840,7 @@ update the Server with [Upgrade a Server](https://github.com/Basiliskin/agentic-
   needs a `heavy:` approval in Git. From 0.11.0, an unapproved or stale read is a Heavy Read Stop
   everywhere except stage and prod, where the read goes on and the Server sends a Heavy Read Alert
   before it (up to 0.10.0 both only added a Step note). An unmeasured size, an unplanned big
-  Incremental run and a cursor without an index stay Step notes everywhere. The Heavy Read Slot
+  Incremental run and a cursor without a usable index stay Step notes everywhere. The Heavy Read Slot
   allows one Heavy Read per Server at a time. MongoDB loads heavy collections in Batches of 10,000
   documents from one cursor.
 - **Yesterday's Table**: a Full Refresh of a SQL or MongoDB table loads into a Staging Copy

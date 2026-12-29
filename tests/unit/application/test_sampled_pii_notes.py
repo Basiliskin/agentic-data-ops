@@ -171,7 +171,7 @@ def test_a_volume_anomaly_still_shows_the_sampled_note():
 
 
 def test_a_preflight_check_failure_happens_before_sampling_so_it_has_no_sampled_note():
-    empty = SourceFacts(True, frozenset({"id", "email"}), {"id": "integer"}, row_count=0)
+    empty = SourceFacts(True, frozenset({"id", "email"}), {"id": "integer"}, has_rows=False)
     sync = RecordingSync(source_facts={"customers": empty}, sampled_pii=TWO_TABLES)
 
     with pytest.raises(CheckFailedError) as raised:

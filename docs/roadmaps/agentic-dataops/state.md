@@ -131,3 +131,5 @@
 - 2026-12-27 | horizon 60 | completed | 6 phases | small Full Refresh tables keep yesterday's rows; PR #19 merged to main ef061c8, all 8 CI jobs green first run (52080965043); no release
 - 2026-12-27 | horizon 61 | planned | 2 phases | lite path, gate passed (0 blockers, 1 major fixed) | release 0.17.0 (h60): corrected upgrade notes, then push, CI, tag and PyPI; ask before the push and before the tag
 - 2026-12-28 | horizon 61 | completed | 2 phases | 0.17.0 released (h60): tag v0.17.0 on 7a7782d, ci 52157938989, pages 52157939019, release 52239614627 green first run
+- 2026-12-28 | horizon 62 | planned | 3 phases | lite path, gate passed (0 blockers, 0 majors, 2 minors fixed) | one-row check before a SQL Sync, only usable cursor indexes count (MAP #62); PR only, no release
+- 2026-12-28 | horizon 62 | completed | 3 phases | one-row check before a SQL Sync, only usable cursor indexes count; PR #20 open, all 8 CI jobs green on d93f9b7 first run (52338144342); not merged, no release

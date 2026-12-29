@@ -80,10 +80,19 @@
 - [landed] 2026-12-27 | horizon 60 | empty MongoDB collection | it also fails source_tables_exist and halts with every field dropped, so skipping source_not_empty alone never empties it — see horizon-60 roadmap.md
 - [landed] 2026-12-27 | horizon 60 | Old dlt copies on Postgres | After the upgrade raw_<source>_staging keeps each light table's last copy; nothing refreshes it [src/adops/infrastructure/staging_load.py] → upgrade notes say TRUNCATE it
 - [landed] 2026-12-27 | horizon 60 | _dlt_loads | A new Warehouse whose tables are all staged gets no _dlt_loads in raw_<source> at all [src/adops/infrastructure/staging_load.py] → upgrade notes point to _adops_load_history
-- 2026-12-27 | horizon 61 | LIKE '%heavy_%' also lists raw_heavy_x and every schema of a Branch whose name has 'heavy' plus one more character; `_` is a LIKE wildcard
-- 2026-12-27 | horizon 61 | A table reloaded after a pii change is never judged by volume_anomaly (SKIPPED, run_pipeline.py:698-706); a heavy one is missing only when something else in its Step halts
-- 2026-12-27 | horizon 61 | One staged table of unknown size skips the Free-Space Check for its whole Step (free_space.py total_bytes returns None)
-- 2026-12-27 | horizon 61 | A table of unknown byte size is SIZE_UNKNOWN, not light: a Full Refresh of it takes the Heavy Read Slot (heavy_read.py:256-289)
-- 2026-12-27 | horizon 61 | No test or script checks README wording or the README anchor linked from upgrade-a-server.md:94; check_links skips absolute URLs
-- 2026-12-27 | horizon 61 | scripts/memory.py compact can cut a '— resolved' marker or its answer off a long blockers.md line; check git diff after it runs
-- 2026-12-27 | horizon 61 | Unit suite takes 16 min serially; shards need --ignore, not file arguments (conftest import breaks), and test_warehouse_lock, test_run_liveness and test_parallel_runs_postgres must each run alone
+- [landed] 2026-12-27 | horizon 61 | LIKE '%heavy_%' also lists raw_heavy_x and every schema of a Branch whose name has 'heavy' plus one more character; `_` is a LIKE wildcard
+- [landed] 2026-12-27 | horizon 61 | A table reloaded after a pii change is never judged by volume_anomaly (SKIPPED, run_pipeline.py:698-706); a heavy one is missing only when something else in its Step halts
+- [landed] 2026-12-27 | horizon 61 | One staged table of unknown size skips the Free-Space Check for its whole Step (free_space.py total_bytes returns None)
+- [landed] 2026-12-27 | horizon 61 | A table of unknown byte size is SIZE_UNKNOWN, not light: a Full Refresh of it takes the Heavy Read Slot (heavy_read.py:256-289)
+- [landed] 2026-12-27 | horizon 61 | No test or script checks README wording or the README anchor linked from upgrade-a-server.md:94; check_links skips absolute URLs
+- [landed] 2026-12-27 | horizon 61 | scripts/memory.py compact can cut a '— resolved' marker or its answer off a long blockers.md line; check git diff after it runs
+- [landed] 2026-12-27 | horizon 61 | Unit suite takes 16 min serially; shards need --ignore, not file arguments (conftest import breaks), and test_warehouse_lock, test_run_liveness and test_parallel_runs_postgres must each run alone
+- 2026-12-28 | horizon 62 | SourceFacts.row_count | read only by the emptiness rule [src/adops/domain/checks.py] → one yes/no/unmeasured field is enough
+- 2026-12-28 | horizon 62 | MongoDB preflight | counts the whole collection twice per Incremental run; only the missing-cursor count feeds a Check [src/adops/infrastructure/mongo_feed.py] → drop the other
+- 2026-12-28 | horizon 62 | SQL Server reflection | an ordinary index has mssql_clustered False; hash, XML and spatial ones lack the key [src/adops/infrastructure/source_statistics.py] → test presence, not value
+- 2026-12-28 | horizon 62 | MySQL reflection | INVISIBLE, MEMORY hash and a leading expression are not shown [src/adops/infrastructure/source_statistics.py] → recorded limits
+- 2026-12-28 | horizon 62 | needs: connector databases | h37-mssql refuses its documented password; ports 27017 and 37017 are other projects' MongoDB [tests/connectors/conftest.py] → start fresh containers in phase 3
+- 2026-12-28 | horizon 62 | flaky test | test_real_postgres_rows_are_unknown_before_analyze failed 1 of 7 scratch runs; autovacuum likely, unconfirmed [tests/unit/infrastructure/test_source_statistics.py] → disable autovacuum on that table
+- 2026-12-28 | horizon 62 | real plans | MongoDB 8 and SQL Server 2022 serve cursor >= bound from a not-null/exists partial index [src/adops/infrastructure/mongo_source.py] → the exception holds; phase 3 keeps it as a test
+- 2026-12-28 | horizon 62 | pymongo explain | a date range plan holds a max date Python cannot read [tests/connectors/dialects/mongodb.py] → pass codec_options with datetime_conversion DATETIME_AUTO to command()
+- 2026-12-28 | horizon 62 | Postgres reflection | an index with its own COLLATE on a text cursor looks plain but cannot serve the filter [src/adops/infrastructure/source_statistics.py] → recorded limit in ADR-0018

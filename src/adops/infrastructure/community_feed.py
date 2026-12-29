@@ -81,7 +81,7 @@ def _properties(stream: Mapping[str, Any]) -> Mapping[str, Mapping[str, Any]]:
 
 
 def stream_facts(stream: Mapping[str, Any]) -> SourceFacts:
-    """Names as dlt loads them; nothing counts rows, so row_count stays unmeasured."""
+    """Names as dlt loads them; nothing looks for rows, so has_rows stays unmeasured."""
     types = {
         NAMING.normalize_identifier(name): column_type(schema)
         for name, schema in _properties(stream).items()

@@ -236,24 +236,24 @@ def test_source_tables_exist_can_be_skipped():
 
 
 def test_preflight_yields_source_tables_exist_then_source_not_empty():
-    results = evaluate_preflight_checks(FULL, SourceFacts(True, frozenset({"id"}), row_count=3))
+    results = evaluate_preflight_checks(FULL, SourceFacts(True, frozenset({"id"}), has_rows=True))
 
     assert [r.check for r in results] == ["source_tables_exist", "source_not_empty"]
 
 
 @pytest.mark.parametrize("table", [FULL, INCREMENTAL])
 @pytest.mark.parametrize(
-    ("row_count", "status"),
-    [(0, CheckStatus.FAIL), (1, CheckStatus.PASS), (None, CheckStatus.PASS)],
+    ("has_rows", "status"),
+    [(False, CheckStatus.FAIL), (True, CheckStatus.PASS), (None, CheckStatus.PASS)],
 )
-def test_source_not_empty_fails_only_on_a_measured_empty_table(table, row_count, status):
-    facts = SourceFacts(True, frozenset({"id", "updated_at"}), row_count=row_count)
+def test_source_not_empty_fails_only_on_a_measured_empty_table(table, has_rows, status):
+    facts = SourceFacts(True, frozenset({"id", "updated_at"}), has_rows=has_rows)
 
     assert statuses(evaluate_preflight_checks(table, facts))["source_not_empty"] is status
 
 
 def test_an_empty_source_table_fails_with_a_fixed_message():
-    facts = SourceFacts(True, frozenset({"id"}), row_count=0)
+    facts = SourceFacts(True, frozenset({"id"}), has_rows=False)
 
     _, result = evaluate_preflight_checks(FULL, facts)
 
@@ -277,7 +277,7 @@ def test_source_not_empty_can_be_skipped_with_its_reason():
     )
 
     _, result = evaluate_preflight_checks(
-        table, SourceFacts(True, frozenset({"id", "updated_at"}), row_count=0)
+        table, SourceFacts(True, frozenset({"id", "updated_at"}), has_rows=False)
     )
 
     assert (result.status, result.message) == (
@@ -302,14 +302,14 @@ def test_without_skip_checks_nothing_is_skipped(table):
 
 
 MONGO_ORDERS = SyncTable(name="orders", mode="incremental", primary_key="_id", cursor="updated_at")
-MONGO_FACTS = SourceFacts(True, frozenset({"_id", "updated_at"}), row_count=3)
+MONGO_FACTS = SourceFacts(True, frozenset({"_id", "updated_at"}), has_rows=True)
 
 
 def cursor_field_result(table, documents_without_cursor):
     facts = SourceFacts(
         True,
         frozenset({"_id", "updated_at"}),
-        row_count=3,
+        has_rows=True,
         documents_without_cursor=documents_without_cursor,
     )
     return {r.check: r for r in evaluate_preflight_checks(table, facts)}.get("cursor_field_present")
@@ -842,7 +842,7 @@ def test_sql_tables_keep_their_checks_and_never_get_the_child_table_check():
 
 
 def test_source_facts_without_document_facts_are_unchanged():
-    facts = SourceFacts(True, frozenset({"id"}), {"id": "integer"}, 3)
+    facts = SourceFacts(True, frozenset({"id"}), {"id": "integer"}, True)
 
     assert facts.document is None
     assert [r.status for r in evaluate_preflight_checks(FULL, facts)] == [

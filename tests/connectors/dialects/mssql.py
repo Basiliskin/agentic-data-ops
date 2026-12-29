@@ -1,5 +1,8 @@
 """Seeding for SQL Server; mysql.py has the same operations for MySQL and MariaDB."""
 
+import re
+
+import sqlalchemy as sa
 from dialects.sql import (
     INTEGER_TYPE,
     ORDERS,
@@ -10,6 +13,7 @@ from dialects.sql import (
     drop_column,
     execute,
     insert_orders,
+    recorded_changed_row_counts,
     source_block,
     source_secrets,
     truncate,
@@ -19,6 +23,7 @@ from dialects.sql import add_text_column as _add_text_column
 from dialects.sql import admin_connection as _admin_connection
 
 from adops.application.ports import ResolvedConnection
+from adops.infrastructure.warehouse_connections import source_engine
 
 __all__ = [
     "INTEGER_TYPE",
@@ -29,6 +34,7 @@ __all__ = [
     "delete_row",
     "drop_column",
     "insert_orders",
+    "recorded_changed_row_counts",
     "source_block",
     "source_secrets",
     "truncate",
@@ -104,6 +110,39 @@ def add_text_column(connection: ResolvedConnection, table: str, column: str) -> 
 def refresh_statistics(connection: ResolvedConnection, table: str) -> None:
     """Size checks read statistics, which the server otherwise refreshes when it chooses."""
     execute(connection, [f"UPDATE STATISTICS {table}"])
+
+
+def create_unusable_cursor_index(connection: ResolvedConnection, kind: str) -> None:
+    conditions = {"filtered": "amount > 0"}
+    execute(connection, [f"CREATE INDEX ix_{kind} ON orders (updated_at) WHERE {conditions[kind]}"])
+
+
+def create_not_null_cursor_index(connection: ResolvedConnection, name: str) -> None:
+    execute(
+        connection,
+        [
+            "ALTER TABLE orders ALTER COLUMN updated_at DATETIME2(0) NULL",
+            f"CREATE INDEX {name} ON orders (updated_at) WHERE updated_at IS NOT NULL",
+        ],
+    )
+
+
+def indexes_of_changed_row_counts(connection: ResolvedConnection) -> set[str]:
+    """Indexes the server's cached plans used to count orders at or past a cursor."""
+    plans = sa.text(
+        "SELECT CAST(p.query_plan AS NVARCHAR(MAX)) FROM sys.dm_exec_cached_plans c"
+        " CROSS APPLY sys.dm_exec_sql_text(c.plan_handle) t"
+        " CROSS APPLY sys.dm_exec_query_plan(c.plan_handle) p"
+        " WHERE t.text LIKE '%count(%orders%updated_at%' AND t.text NOT LIKE '%dm_exec%'"
+        " AND p.dbid = DB_ID()"
+    )
+    engine = source_engine(connection.kind, connection)
+    try:
+        with engine.connect() as session:
+            found = [plan for plan in session.execute(plans).scalars() if plan]
+    finally:
+        engine.dispose()
+    return {name for plan in found for name in re.findall(r' Index="\[([^"]+)\]"', plan)}
 
 
 def retype_column(connection: ResolvedConnection, table: str, column: str) -> None:

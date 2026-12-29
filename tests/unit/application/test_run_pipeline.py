@@ -257,7 +257,7 @@ def test_table_missing_from_preflight_report_counts_as_not_in_source():
 
 def empty(table: str) -> SourceFacts:
     types = TABLE_TYPES[table]
-    return SourceFacts(True, frozenset(types), types, row_count=0)
+    return SourceFacts(True, frozenset(types), types, has_rows=False)
 
 
 def planned_orders_step(pipeline: str = PIPELINE) -> PlannedStep:
@@ -338,11 +338,11 @@ def test_skipping_source_not_empty_without_a_reason_is_rejected_before_any_step_
     assert sync.calls == []
 
 
-@pytest.mark.parametrize("row_count", [1, None])
-def test_a_non_empty_or_uncounted_source_table_passes_source_not_empty(row_count):
+@pytest.mark.parametrize("has_rows", [True, None])
+def test_a_non_empty_or_unmeasured_source_table_passes_source_not_empty(has_rows):
     types = TABLE_TYPES["orders"]
     sync = RecordingSync(
-        source_facts={"orders": SourceFacts(True, frozenset(types), types, row_count)}
+        source_facts={"orders": SourceFacts(True, frozenset(types), types, has_rows)}
     )
 
     result = run(sync)
@@ -4295,7 +4295,7 @@ def test_an_unreachable_mongo_source_keeps_the_retried_source_error():
 
 
 def test_an_empty_mongo_collection_is_still_an_empty_source_table():
-    empty = replace(document_facts(ORDER_DOC), row_count=0)
+    empty = replace(document_facts(ORDER_DOC), has_rows=False)
 
     with pytest.raises(EmptySourceTableError):
         mongo_step()(RecordingSync(source_facts={"orders": empty}))
@@ -4800,7 +4800,7 @@ def test_a_step_that_fails_a_check_still_shows_the_likely_pii_note():
 
 
 def test_a_step_failing_a_preflight_check_still_shows_the_likely_pii_note():
-    empty = SourceFacts(True, frozenset({"id", "email"}), {"id": "integer"}, row_count=0)
+    empty = SourceFacts(True, frozenset({"id", "email"}), {"id": "integer"}, has_rows=False)
     sync = RecordingSync(source_facts={"customers": empty})
 
     result = run(sync)
@@ -5290,6 +5290,54 @@ def test_an_unapproved_backfill_is_noted_as_a_backfill_in_stage():
         "orders: heavy read of 2,000,000 rows, 1 bytes (limit 1,000,000 rows or 1.0 GB) has no "
         "heavy: approval; add heavy: {reason: ..., approved_at_size: ...} to the table "
         "(a backfill reads it again from the backfill start)",
+    )
+
+
+SMALL_WINDOW = replace(REWOUND, cursor_match_rows=5)
+UNUSABLE_INDEX = replace(REWOUND, cursor_indexed=False)
+NO_USABLE_INDEX_NOTE = (
+    "orders: cursor updated_at has no usable index on the Source; every Incremental run "
+    "scans the whole table to find changed rows"
+)
+
+
+@pytest.mark.parametrize("environment", ["dev", STAGE])
+def test_a_small_backfill_of_a_big_table_runs_while_its_window_can_be_counted(environment):
+    result = run_backfill(RecordingSync(heavy={"orders": SMALL_WINDOW}), environment)
+
+    assert result.succeeded
+    assert result.steps[1].notes == ()
+
+
+def test_a_small_backfill_of_a_big_table_without_a_usable_index_stops_in_dev():
+    orders = run_backfill(RecordingSync(heavy={"orders": UNUSABLE_INDEX}), "dev").steps[1]
+
+    assert orders.status is StepStatus.FAILED
+    assert "it has no Heavy Approval" in (orders.error or "")
+
+
+def test_a_small_backfill_of_a_big_table_without_a_usable_index_is_noted_in_stage():
+    result = run_backfill(RecordingSync(heavy={"orders": UNUSABLE_INDEX}), STAGE)
+
+    assert result.succeeded
+    assert any("has no heavy: approval" in note for note in result.steps[1].notes)
+
+
+@pytest.mark.parametrize("environment", ["dev", STAGE, "prod"])
+def test_an_incremental_run_without_a_usable_index_is_noted_and_takes_no_slot(environment):
+    sync = RecordingSync(heavy={"orders": UNUSABLE_INDEX})
+    slot = RecordingHeavyReadSlot(events=sync.events)
+
+    result = run_pii_with(
+        sync, PIPELINE, baseline_store(), environment=environment, heavy_slot=holding(slot)
+    )
+
+    assert result.succeeded
+    assert slot.count("enter") == 0
+    assert result.steps[1].notes == (
+        "orders: changed rows this run unknown; "
+        "they are not counted without a usable index on the cursor",
+        NO_USABLE_INDEX_NOTE,
     )
 
 

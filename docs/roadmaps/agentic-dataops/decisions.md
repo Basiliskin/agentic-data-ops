@@ -410,3 +410,8 @@
 - 2026-12-27 | horizon 61 | Release h60 as adops 0.17.0 (minor bump: small tables keep yesterday's rows) straight on main; ask before the push and again before the tag — confirmed by user
 - 2026-12-27 | horizon 61 | README and ADR-0018 list leftover staging schemas with an anchored regex query instead of LIKE '%heavy_%', with a warning beside the DROP — confirmed by user
 - 2026-12-28 | horizon 61 | adops 0.17.0 is final on PyPI (tag v0.17.0 on 7a7782d); fix a fault in it with 0.17.1, never by moving the tag — because PyPI versions can't be replaced
+- 2026-12-28 | horizon 62 | SQL preflight asks for one row, never COUNT(*); the exact count at a Full Refresh load stays, because row_count_matches needs an independent number — confirmed by user
+- 2026-12-28 | horizon 62 | MongoDB Incremental preflight drops its unfiltered count; the count of documents lacking the cursor stays, because cursor_field_present reports it — confirmed by user
+- 2026-12-28 | horizon 62 | An index that cannot serve cursor >= bound counts as no index on MongoDB and SQL, so a small backfill on a big unapproved table can newly stop outside stage and prod — user choice
+- 2026-12-28 | horizon 62 | A partial index counts as usable only if its sole condition is that the cursor is not null (or exists), proved by real query plans; BRIN counts as usable — confirmed by user
+- 2026-12-28 | horizon 62 | Index states the libraries cannot show (MySQL invisible, SQL Server disabled and similar) are limits in ADR-0018, with no catalog query — confirmed by user

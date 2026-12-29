@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pendulum
 import pytest
-from bson import Binary, Decimal128, Int64, ObjectId, Regex
+from bson import SON, Binary, Decimal128, Int64, ObjectId, Regex
 from mongo_fakes import CAPPED, NORMAL, TIME_SERIES, VIEW, FakeMongo, matches
 from pymongo.errors import (
     AutoReconnect,
@@ -392,6 +392,26 @@ def test_the_cursor_kind_is_judged_from_one_document_holding_the_field(held, kin
     assert cursor_kind_of(documents) == kind
 
 
+@pytest.mark.parametrize(
+    ("documents", "held"),
+    [
+        ([], False),
+        ([{"_id": 1}, {"_id": 2, "updated_at": None}], False),
+        ([{"_id": 1}, {"_id": 2, "updated_at": 0}], True),
+        ([{"_id": 1, "updated_at": False}], True),
+        ([{"_id": 1, "updated_at": ""}], True),
+    ],
+)
+def test_a_field_is_held_once_any_document_has_a_value_other_than_null(documents, held):
+    mongo = FakeMongo()
+    orders = mongo.add("orders", documents)
+
+    with open_collection(SOURCE, "orders", mongo.factory) as collection:
+        assert collection.holds("updated_at") is held
+
+    assert orders.filters == [("find_one", {"updated_at": {"$exists": True, "$ne": None}})]
+
+
 def test_no_cursor_kind_when_no_document_holds_the_field():
     assert cursor_kind_of([{"_id": 1}, {"_id": 2, "updated_at": None}]) is None
 
@@ -521,6 +541,65 @@ def test_the_cursor_is_indexed_only_when_an_index_leads_with_it(key, indexed):
     mongo.add("orders", DATED).indexes["by_cursor"] = {"key": key}
 
     assert measured(mongo, lambda c: c.cursor_indexed("updated_at")) is indexed
+
+
+BY_CURSOR = [("updated_at", 1)]
+CURSOR_EXISTS = {"updated_at": {"$exists": True}}
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        {"key": [("updated_at", 1.0)]},
+        {"key": [("updated_at", Int64(1))]},
+        {"key": [("updated_at", 1), ("customer_id", -1.0)]},
+        {"key": BY_CURSOR, "sparse": True},
+        {"key": BY_CURSOR, "hidden": False},
+        {"key": BY_CURSOR, "partialFilterExpression": SON(updated_at=SON({"$exists": True}))},
+    ],
+    ids=["float", "int64", "compound", "sparse", "shown-again", "partial-on-cursor-exists"],
+)
+def test_an_ordered_visible_whole_index_led_by_the_cursor_counts(index):
+    mongo = FakeMongo()
+    mongo.add("orders", DATED).indexes["by_cursor"] = index
+
+    assert measured(mongo, lambda c: c.cursor_indexed("updated_at")) is True
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        {"key": [("updated_at", "hashed")]},
+        {"key": [("updated_at", 1), ("_fts", "text"), ("_ftsx", 1)], "weights": {"note": 1}},
+        {"key": [("updated_at", 1), ("place", "2dsphere")], "2dsphereIndexVersion": 3},
+        {"key": BY_CURSOR, "hidden": True},
+        {"key": BY_CURSOR, "partialFilterExpression": {"status": 1}},
+        {"key": BY_CURSOR, "partialFilterExpression": {"status": {"$exists": True}}},
+        {"key": BY_CURSOR, "partialFilterExpression": {"updated_at": {"$gt": AT}}},
+        {"key": BY_CURSOR, "partialFilterExpression": {"updated_at": {"$exists": True, "$gt": AT}}},
+        {"key": BY_CURSOR, "partialFilterExpression": {**CURSOR_EXISTS, "status": 1}},
+    ],
+    ids=[
+        "hashed",
+        "text",
+        "2dsphere",
+        "hidden",
+        "partial-on-a-value",
+        "partial-on-another-field-exists",
+        "partial-on-cursor-range",
+        "partial-on-cursor-exists-and-range",
+        "partial-on-cursor-exists-and-another-field",
+    ],
+)
+def test_an_index_that_cannot_serve_a_cursor_query_counts_as_none(index):
+    mongo = FakeMongo()
+    orders = mongo.add("orders", DATED)
+    orders.indexes["by_cursor"] = index
+
+    assert measured(mongo, lambda c: c.cursor_indexed("updated_at")) is False
+
+    orders.indexes["usable"] = {"key": BY_CURSOR}
+    assert measured(mongo, lambda c: c.cursor_indexed("updated_at")) is True
 
 
 def test_the_id_index_makes_an_id_cursor_indexed_and_no_other_field():

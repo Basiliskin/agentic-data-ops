@@ -92,6 +92,13 @@ rebuild.
   `heavy_<source>_<token>` schema to drop by hand, and on Postgres the old copies of small tables in
   `raw_<source>_staging` can be emptied by hand. The details, with the SQL, are in the README's
   [Upgrading from 0.16.0](https://github.com/Basiliskin/agentic-data-ops#upgrading-from-0160-small-tables-keep-yesterdays-rows).
+- For 0.17.0 to the release after it, which is not published yet, there is nothing to edit before
+  this rebuild and no reload on upgrade. A small `adops backfill` of a table over `heavy_limit` can
+  newly stop in every Environment except stage and prod, when the table has no valid `heavy:`
+  approval and its only cursor index cannot find the changed rows, such as a hash or most partial
+  indexes. Add a usable index on the Source, or a `heavy:` approval that a person agreed to. The
+  details are in the README's
+  [Upgrading from 0.17.0](https://github.com/Basiliskin/agentic-data-ops#upgrading-from-0170-fewer-whole-table-counts).
 
 ## Rebuild the Server at the merged commit
 

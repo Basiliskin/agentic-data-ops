@@ -6,10 +6,11 @@ or stale Heavy Read fails the Step, and what was loaded before stays as it was.
 
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+import sqlalchemy as sa
 from conftest import (
     BRANCH,
     BRANCH_RAW_SCHEMA,
@@ -19,6 +20,7 @@ from conftest import (
     ProjectOnDisk,
     SourceDatabase,
 )
+from dialects.sql import execute
 
 from adops.application.accept_schema import NOTHING_ACCEPTED
 from adops.application.environment_warehouse import SyncRewind
@@ -26,6 +28,9 @@ from adops.application.ports import RunResult, StepReport, StepStatus
 from adops.application.run_pipeline import HeavyReadStopError
 from adops.infrastructure import staging_load
 from adops.infrastructure.dlt_state_folder import MOVED_INFIX
+from adops.infrastructure.mongo_source import open_collection
+from adops.infrastructure.source_statistics import cursor_indexed, cursor_match_rows
+from adops.infrastructure.warehouse_connections import source_engine
 
 LIMIT = {"rows": 2}
 STAGE = "stage"
@@ -40,11 +45,12 @@ STALE = (
     "renew the approval"
 )
 NO_CURSOR_INDEX = (
-    "orders: cursor updated_at has no index on the Source; every Incremental run "
+    "orders: cursor updated_at has no usable index on the Source; every Incremental run "
     "scans the whole table to find changed rows"
 )
 CHANGED_ROWS_UNCOUNTED = (
-    "orders: changed rows this run unknown; they are not counted without an index on the cursor"
+    "orders: changed rows this run unknown; "
+    "they are not counted without a usable index on the cursor"
 )
 UNPLANNED_BIG = (
     "orders: 4 rows changed this run (limit 2 rows); read as an unplanned big Incremental"
@@ -114,15 +120,17 @@ def run(project: ProjectOnDisk, step: dict[str, Any], **options: Any) -> StepRep
     return report
 
 
-def passes(project: ProjectOnDisk, step: dict[str, Any], target: Target) -> StepReport:
-    [report] = project.run(step, heavy_limit=LIMIT, **target.options).steps
+def passes(
+    project: ProjectOnDisk, step: dict[str, Any], target: Target, **options: Any
+) -> StepReport:
+    [report] = project.run(step, heavy_limit=LIMIT, **target.options, **options).steps
     assert report.status is StepStatus.PASSED, report.error
     return report
 
 
-def refused(project: ProjectOnDisk, step: dict[str, Any], target: Target) -> str:
+def refused(project: ProjectOnDisk, step: dict[str, Any], target: Target, **options: Any) -> str:
     """The failed Step's error, with the engine-specific byte size masked."""
-    [report] = project.run(step, heavy_limit=LIMIT, **target.options).steps
+    [report] = project.run(step, heavy_limit=LIMIT, **target.options, **options).steps
     assert report.status is StepStatus.FAILED
     assert report.error is not None
     return MEASURED_BYTES.sub("<bytes>", report.error, count=1)
@@ -201,6 +209,111 @@ def test_an_indexed_cursor_run_over_the_limit_is_an_unplanned_big_incremental(
     assert heavy_notes(first) == []
     assert loaded_orders(heavy_project) == 6
     assert heavy_notes(second) == [UNPLANNED_BIG]
+
+
+UNUSABLE = pytest.mark.parametrize(
+    ("source_kind", "unusable"),
+    [("mongodb", "hashed"), ("mongodb", "partial"), ("mssql", "filtered")],
+    indirect=["source_kind"],
+)
+
+
+@UNUSABLE
+def test_an_unusable_cursor_index_warns_like_no_index_and_nothing_is_counted(
+    source, heavy_project, unusable
+):
+    source.dialect.create_unusable_cursor_index(source.connection, unusable)
+    step = orders(source, "incremental", heavy=APPROVED)
+
+    first = run(heavy_project, step)
+    seeded(source, rows=LATER_ORDERS)
+    with source.dialect.recorded_changed_row_counts(source.connection) as uncounted:
+        second = run(heavy_project, step)
+    seeded(source, indexed=True)
+    with source.dialect.recorded_changed_row_counts(source.connection) as counted:
+        beside_a_usable_one = run(heavy_project, step)
+
+    assert heavy_notes(first) == [NO_CURSOR_INDEX]
+    assert loaded_orders(heavy_project) == 6
+    assert heavy_notes(second) == [CHANGED_ROWS_UNCOUNTED, NO_CURSOR_INDEX]
+    assert uncounted == []
+    assert heavy_notes(beside_a_usable_one) == []
+    assert len(counted) == 1
+
+
+@UNUSABLE
+def test_a_small_backfill_is_refused_in_dev_until_the_cursor_index_is_usable(
+    source, heavy_project, unusable
+):
+    source.dialect.create_unusable_cursor_index(source.connection, unusable)
+    passes(heavy_project, orders(source, "incremental", heavy=APPROVED), DEV)
+    two_rows = SyncRewind("orders", at(2))
+    unapproved = orders(source, "incremental")
+
+    error = refused(heavy_project, unapproved, DEV, rewind=two_rows)
+    seeded(source, indexed=True)
+    report = passes(heavy_project, unapproved, DEV, rewind=two_rows)
+
+    assert error == REFUSED.format(rows=3) + BACKFILL + ADD_APPROVAL
+    assert report.rows_loaded == {"orders": 2}
+
+
+@pytest.mark.parametrize("source_kind", ["mysql"], indirect=True)
+def test_a_fulltext_index_is_not_a_cursor_index_and_an_ordinary_one_is(source, heavy_project):
+    source.dialect.add_text_column(source.connection, "orders", "note")
+
+    def indexed() -> bool:
+        engine = source_engine(source.kind, source.connection)
+        try:
+            return cursor_indexed(sa.inspect(engine), "orders", "note")
+        finally:
+            engine.dispose()
+
+    execute(source.connection, ["CREATE FULLTEXT INDEX ix_words ON orders (note)"])
+    with_fulltext_only = indexed()
+    execute(source.connection, ["CREATE INDEX ix_note ON orders (note(10))"])
+
+    assert with_fulltext_only is False
+    assert indexed() is True
+
+
+@pytest.mark.parametrize("source_kind", ["mssql"], indirect=True)
+def test_a_not_null_filtered_index_serves_the_changed_rows_count(source, heavy_project):
+    start = datetime(2026, 2, 1)
+    later = [(n, f"{start + timedelta(minutes=n)}", n) for n in range(10, 510)]
+    source.dialect.insert_orders(source.connection, *later)
+    source.dialect.create_not_null_cursor_index(source.connection, "ix_not_null")
+    engine = source_engine(source.kind, source.connection)
+    try:
+        with engine.connect() as connection:
+            indexed = cursor_indexed(sa.inspect(connection), "orders", "updated_at")
+            counted = cursor_match_rows(
+                connection, "orders", "updated_at", start + timedelta(minutes=500)
+            )
+    finally:
+        engine.dispose()
+
+    assert indexed is True
+    assert counted == 10
+    assert source.dialect.indexes_of_changed_row_counts(source.connection) == {"ix_not_null"}
+
+
+@pytest.mark.parametrize("source_kind", ["mongodb"], indirect=True)
+def test_a_partial_index_on_an_existing_cursor_serves_the_changed_rows_filter(
+    source, heavy_project
+):
+    for unusable in source.dialect.UNUSABLE_CURSOR_INDEXES:
+        source.dialect.create_unusable_cursor_index(source.connection, unusable)
+    beside_unusable_ones = source.dialect.index_of_changed_rows(source.connection, at(2))
+    source.dialect.drop_indexes(source.connection, "orders")
+    source.dialect.create_not_null_cursor_index(source.connection, "cursor_exists")
+
+    with open_collection(source.connection, "orders") as collection:
+        indexed = collection.cursor_indexed("updated_at")
+
+    assert beside_unusable_ones is None
+    assert indexed is True
+    assert source.dialect.index_of_changed_rows(source.connection, at(2)) == "cursor_exists"
 
 
 def test_a_backfill_window_over_the_limit_is_judged_as_a_first_run(source, heavy_project):

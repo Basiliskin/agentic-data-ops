@@ -125,7 +125,7 @@ HEAVY_NOTE_MARKERS = (
     "heavy read of",
     "heavy: approval",
     "Source statistics could not be read",
-    "has no index on the Source",
+    "has no usable index on the Source",
     "unplanned big Incremental",
 )
 

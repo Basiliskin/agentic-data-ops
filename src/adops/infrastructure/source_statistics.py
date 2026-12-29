@@ -1,11 +1,12 @@
 """Size and cursor-index facts about a SQL Source table, read from its own statistics.
 
-Nothing here reads table rows, except the cursor-match count, which runs only when the cursor
-leads an index. A failed statistics query (no permission, a view, a missing table) gives None
-for what it would have measured and never an error, so an unmeasured table is only a warning.
+Nothing here reads table rows, except the cursor-match count, which runs only when an index led
+by the cursor can serve a range filter. A failed statistics query (no permission, a view, a
+missing table) gives None for what it would have measured and never an error, so an unmeasured
+table is only a warning.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
 
 import sqlalchemy as sa
@@ -16,6 +17,7 @@ from adops.domain.pipeline import SyncTable
 
 MSSQL_PAGE_BYTES = 8192
 MSSQL_TABLE_ROWS_INDEX_IDS = (0, 1)
+POSTGRES_RANGE_METHODS = ("btree", "brin")
 
 type Size = tuple[int | None, int | None]
 
@@ -122,10 +124,46 @@ SIZE_QUERIES: dict[str, Callable[[sa.Connection, str], Size]] = {
 
 
 def cursor_indexed(inspector: Inspector, table: str, cursor: str) -> bool:
-    """Only an index the cursor leads lets a cursor filter skip the rest of the table."""
-    leading = [_leading(inspector.get_pk_constraint(table)["constrained_columns"])]
-    leading += [_leading(index["column_names"]) for index in inspector.get_indexes(table)]
-    return cursor in leading
+    """Whether an index the cursor leads lets `cursor >= bound` skip the rest of the table."""
+    if _leading(inspector.get_pk_constraint(table)["constrained_columns"]) == cursor:
+        return True
+    return any(
+        _leading(index["column_names"]) == cursor
+        and _serves_a_range(index.get("dialect_options") or {}, cursor)
+        for index in inspector.get_indexes(table)
+    )
+
+
+def _serves_a_range(options: Mapping[str, Any], cursor: str) -> bool:
+    """Judged from the options SQLAlchemy reflects; an engine's own keys appear only on it."""
+    return (
+        options.get("postgresql_using", "btree") in POSTGRES_RANGE_METHODS
+        and not options.get("postgresql_invalid")
+        # Only operator classes other than the type's default are listed.
+        and cursor not in options.get("postgresql_ops", {})
+        and not (options.get("mysql_prefix") or options.get("mariadb_prefix"))
+        and _is_ordered_on_mssql(options)
+        and _holds_every_cursor_value(options, cursor)
+    )
+
+
+def _is_ordered_on_mssql(options: Mapping[str, Any]) -> bool:
+    # An ordinary index has mssql_clustered True or False; hash, XML and spatial ones lack the key.
+    reflected_by_mssql = any(key.startswith("mssql_") for key in options)
+    return not reflected_by_mssql or (
+        "mssql_clustered" in options and not options.get("mssql_columnstore")
+    )
+
+
+def _holds_every_cursor_value(options: Mapping[str, Any], cursor: str) -> bool:
+    """A partial index does only when its whole condition is that the cursor is not null."""
+    postgres_quoted = cursor.replace('"', '""')
+    mssql_quoted = cursor.replace("]", "]]")
+    return options.get("postgresql_where") in (
+        None,
+        f"({cursor} IS NOT NULL)",
+        f'("{postgres_quoted}" IS NOT NULL)',
+    ) and options.get("mssql_where") in (None, f"([{mssql_quoted}] IS NOT NULL)")
 
 
 def cursor_match_rows(connection: sa.Connection, table: str, cursor: str, bound: Any) -> int:

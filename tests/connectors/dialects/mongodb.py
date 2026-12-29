@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
-from bson import ObjectId
+from bson import CodecOptions, DatetimeConversion, ObjectId
 from pymongo import MongoClient
 from pymongo.database import Database
 
@@ -100,6 +100,58 @@ def refresh_statistics(connection: ResolvedMongo, table: str) -> None:
 def create_cursor_index(connection: ResolvedMongo, table: str, field: str) -> None:
     with database(connection) as found:
         found[table].create_index(field)
+
+
+UNUSABLE_CURSOR_INDEXES: dict[str, tuple[Any, dict[str, Any]]] = {
+    "hashed": ([("updated_at", "hashed")], {}),
+    "partial": ("updated_at", {"partialFilterExpression": {"amount": {"$gt": 0}}}),
+}
+
+
+def create_unusable_cursor_index(connection: ResolvedMongo, kind: str) -> None:
+    keys, options = UNUSABLE_CURSOR_INDEXES[kind]
+    with database(connection) as found:
+        found.orders.create_index(keys, name=kind, **options)
+
+
+def create_not_null_cursor_index(connection: ResolvedMongo, name: str) -> None:
+    exists = {"updated_at": {"$exists": True}}
+    with database(connection) as found:
+        found.orders.create_index("updated_at", name=name, partialFilterExpression=exists)
+
+
+def drop_indexes(connection: ResolvedMongo, table: str) -> None:
+    with database(connection) as found:
+        found[table].drop_indexes()
+
+
+def index_of_changed_rows(connection: ResolvedMongo, start: datetime) -> str | None:
+    """The index the server's plan reads orders at or past `start` from; None when it scans."""
+    find = {"find": "orders", "filter": {"updated_at": {"$gte": start}}}
+    # The plan bounds the range with a date Python's datetime cannot hold.
+    any_date = CodecOptions(datetime_conversion=DatetimeConversion.DATETIME_AUTO)
+    with database(connection) as found:
+        explained = found.command("explain", find, codec_options=any_date)
+    stage = explained["queryPlanner"]["winningPlan"]
+    while "inputStage" in stage:
+        stage = stage["inputStage"]
+    return stage.get("indexName")
+
+
+@contextmanager
+def recorded_changed_row_counts(connection: ResolvedMongo) -> Iterator[list[Any]]:
+    """The counts of orders at or past a cursor sent inside the block, filled in as it ends."""
+    counts: list[Any] = []
+    with database(connection) as found:
+        found.command("profile", 2)
+        yield counts
+        found.command("profile", 0)
+        sent = found["system.profile"].find({"command.aggregate": "orders"})
+        counts += [
+            entry["command"]["pipeline"]
+            for entry in sent
+            if "$gte" in str(entry["command"]["pipeline"])
+        ]
 
 
 def add_text_column(connection: ResolvedMongo, table: str, field: str) -> None:

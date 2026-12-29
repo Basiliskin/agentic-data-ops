@@ -402,7 +402,7 @@ The webhook message the stage and prod Server sends before a Step starts an unap
 _Avoid_: heavy warning, size alert, Stale Alert (that is about a table not being loaded)
 
 **Unplanned Big Incremental Run**:
-An Incremental run whose cursor filter matches more rows than the Heavy Limit, counted only when the cursor leads an index on the Source. It needs no approval, holds the Heavy Read Slot and gives a note naming the changed-row count.
+An Incremental run whose cursor filter matches more rows than the Heavy Limit, counted only when the cursor leads a usable index on the Source: one that can serve the filter "cursor at or after the saved value" (from the release after 0.17.0; before, any index led by the cursor). It needs no approval, holds the Heavy Read Slot and gives a note naming the changed-row count.
 _Avoid_: big delta, catch-up run
 
 **Heavy Read Slot**:
@@ -410,7 +410,7 @@ The lock that lets one Heavy Read run per Server at a time, taken once per Sync 
 _Avoid_: heavy lock, heavy queue
 
 **Cursor Index Warning**:
-The note an Incremental table gets when its cursor column or field leads no index on the Source, so every run scans the whole table to find changed rows. Such a table's changed rows are never counted.
+The note an Incremental table gets when its cursor column or field leads no usable index on the Source, so every run scans the whole table to find changed rows. Such a table's changed rows are never counted. From the release after 0.17.0 an index that cannot serve the cursor filter, such as a hash or most partial ones, counts as no index.
 _Avoid_: missing index check
 
 **Staging Copy**:
