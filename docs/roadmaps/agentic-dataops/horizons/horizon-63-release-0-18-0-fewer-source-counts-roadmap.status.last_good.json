@@ -1,0 +1,250 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-63-release-0-18-0-fewer-source-counts-roadmap.json",
+  "roadmapTask": "Release adops 0.18.0, which ships horizon 62 (a one-row check before a SQL Sync instead of a whole-table count, and only usable cursor indexes count; PR #20, merged to main as f8b8e25, CI and pages green). Same shape as the 0.17.0 release in horizon 61: bump the version, turn the README section \"Upgrading from 0.17.0\" and the playbook line from \"not published yet\" into final release notes, correct the horizon 62 line in state.md that still says \"not merged\", then push, wait for CI, tag v0.18.0 and publish to PyPI. Ask the user before the push and again before the tag.",
+  "createdAt": "2026-12-30T07:18:08Z",
+  "updatedAt": "2026-12-30T12:44:06Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "bump-version-and-0-18-upgrade-notes",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-30T07:18:08Z",
+      "baseRef": "f8b8e25376fe442e6ca6ddc8e62c7dbbebf73c42",
+      "baseDirty": true,
+      "notes": "Dirty at start: docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/next-horizon-brief.md, docs/roadmaps/agentic-dataops/state.md, tests/.DS_Store, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/horizons/horizon-63-release-0-18-0-fewer-source-counts-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-63-release-0-18-0-fewer-source-counts-roadmap.md | Changed (local commit 712bcb4, not pushed): GLOSSARY.md, README.md, docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md, docs/playbooks/upgrade-a-server.md, site/index.html, site/llms-summary.md, src/adops/__init__.py | Sets version 0.18.0 and makes the upgrade notes final. | After the grade, at the user's yes: one README sentence added (changed rows are still counted before an Incremental run with a usable index); the commit was amended to f2704a8, quick gates rerun, sentence not re-graded.",
+      "completedAt": "2026-12-30T07:53:24Z",
+      "gateRun": [
+        {
+          "name": "g8-lockfile",
+          "command": "uv sync --locked",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g1-unit (also covers g2 purity and g12 test_package)",
+          "command": "ADOPS_TEST_POSTGRES_DSN=postgresql://postgres:adops@localhost:55432/postgres uv run pytest tests/unit --cov --cov-report=term-missing",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g7-ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g4-identifier-guard (all tracked files; the g3 --staged form was not rerun because nothing is staged)",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g10-site-build",
+          "command": "uv run python scripts/build_site.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "g9-wheel (all 54 template files named in ci.yml are present)",
+          "command": "uv build --wheel --out-dir <scratch>/dist",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "stale-wording-search",
+          "command": "the multi-line python3 search from the phase's changes; printed 'clean'",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "bump-version-and-0-18-upgrade-notes",
+        "dimensionScores": [
+          {
+            "dimensionId": "readme-count-claims-match-the-code",
+            "score": 9,
+            "pass": true,
+            "evidence": "All 5 criteria are met. The opening limits the change to a SQL Sync and a MongoDB Incremental run. One-row check: source_reads.py _source_has_rows uses limit(1). The single Full Refresh count is in sql_table_load.py (_load_table and _load_staged, one path per load). MongoDB: mongo_feed.py _whole_collection dropped count_documents({}) and keeps the count of documents missing the cursor. 'Nothing reloads on upgrade.' is kept. Not a 10, and a close call against the rule's 8 anchor: the count of changed rows that still runs before an Incremental read with a usable index (source_statistics.py cursor_match_rows) is only implied, never stated. No passCriteria bullet asks for it."
+          },
+          {
+            "dimensionId": "readme-index-and-backfill-claims-match-the-code",
+            "score": 9,
+            "pass": true,
+            "evidence": "All 7 criteria are met. 'Hidden' is tied to MongoDB, the only place a hidden flag is read (mongo_source.py _serves_a_range). The quoted note equals cursor_index_note. The backfill text matches judge_heavy_read: with no cursor_match_rows it falls back to table size, which 0.17.0 already did for a table with no cursor-led index. 'Such as those above' leaves room for invalid, text_pattern_ops, spatial and columnstore indexes. The CONCURRENTLY advice covers writes, transactions and a failed build. The approval option, 'The note stays' and the ADR-0018 link are kept. Not a 10: the backfill bullet spreads its conditions over five sentences."
+          },
+          {
+            "dimensionId": "version-wording-names-0-18-0",
+            "score": 9,
+            "pass": true,
+            "evidence": "The search prints 'clean' and exits 0. The status line is 0.18.x and 'still gives you 0.17.0' is gone. The linked heading occurs once, and the playbook still links to its anchor. The word diff shows only the planned replacement, twice in GLOSSARY and once in ADR-0018. 'Up to 0.17.0 any index...' and 'small tables have it from 0.17.0' remain. No line under older upgrade headings changed. Not a 10: the playbook bullet was left with uneven line wrapping (cosmetic)."
+          },
+          {
+            "dimensionId": "release-commit-is-seven-files",
+            "score": 10,
+            "pass": true,
+            "evidence": "712bcb4 holds exactly the 7 planned files with one src line replaced; uv.lock and pyproject.toml have no diff. Beyond the criteria, every reader of the version agrees: installed metadata is 0.18.0, _site softwareVersion is 0.18.0, and a freshly built wheel is named adops-0.18.0-py3-none-any.whl. origin/main, read live with ls-remote, is still f8b8e25; no v0.18.0 tag exists locally or on origin."
+          },
+          {
+            "dimensionId": "site-0-18-recheck-is-honest",
+            "score": 9,
+            "pass": true,
+            "evidence": "Both files have one new entry dated 2026-12-30 (the commit date), placed after the 0.17 entry, with the same reason and the same limit (one VM, no failover). The claim is limited to a SQL Sync 'before it starts', which matches the code. No score, competitor cell, older entry or price date changed. site/llms.txt is not tracked, and the built _site/llms.txt carries the entry."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "README never says outright that adops still counts the changed rows before an Incremental run with a usable index (source_statistics.py cursor_match_rows). A user who sees that COUNT may think 0.18.0 failed. One sentence would fix it.",
+        "answers": {
+          "rightProblem": "Yes. PyPI versions are permanent, so the phase fixes the version and corrects three over-broad README claims (hidden indexes, who is newly stopped, plain CREATE INDEX) before the tag.",
+          "simplest": "Yes. 7 files, one src line, no new file or abstraction. Nothing in the diff could go without leaving a stale or false statement.",
+          "reliable": "Nothing is stored or accumulates, so no size check applies. The unit suite gave 6459 passed, 1 skipped, 100% coverage. Connector and Docker e2e gates have not run on this commit; CI must pass before the tag.",
+          "fitsRepo": "Yes. It follows the 0.17.0 release commit 7a7782d: version line, README upgrade section, playbook bullet, ADR and GLOSSARY wording, and dated site re-checks."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "git diff f8b8e25 712bcb4 (whole diff read)",
+          "git diff v0.17.0 f8b8e25 -- src (whole diff read, to check what is new in this release)",
+          "src/adops/infrastructure/source_statistics.py: cursor_indexed, _serves_a_range, cursor_match_rows",
+          "src/adops/infrastructure/source_reads.py: _source_has_rows, _source_row_count",
+          "src/adops/infrastructure/sql_table_load.py: _load_table, _load_staged",
+          "src/adops/infrastructure/mongo_source.py and mongo_feed.py: _serves_a_range, _whole_collection, heavy_facts",
+          "src/adops/domain/heavy_read.py: judge_heavy_read, cursor_index_note",
+          "docs/adr/0018 (first and second round sections), README.md upgrade section, docs/playbooks/upgrade-a-server.md",
+          "docs/roadmaps/LESSONS.md does not exist"
+        ]
+      }
+    },
+    {
+      "phaseId": "publish-adops-0-18-0",
+      "status": "done",
+      "attempts": 1,
+      "compensationInvoked": false,
+      "startedAt": "2026-12-30T10:22:24Z",
+      "baseRef": "f2704a8777067dd3af19d8f585e4d6301e909cdd",
+      "baseDirty": true,
+      "notes": "Dirty at start: docs/roadmaps/agentic-dataops/decisions.md, docs/roadmaps/agentic-dataops/discoveries.md, docs/roadmaps/agentic-dataops/next-horizon-brief.md, docs/roadmaps/agentic-dataops/state.md, tests/.DS_Store, .DS_Store, docs/.DS_Store, docs/roadmaps/agentic-dataops/horizons/horizon-63-release-0-18-0-fewer-source-counts-roadmap.json, docs/roadmaps/agentic-dataops/horizons/horizon-63-release-0-18-0-fewer-source-counts-roadmap.md, docs/roadmaps/agentic-dataops/horizons/horizon-63-release-0-18-0-fewer-source-counts-roadmap.status.json, docs/roadmaps/agentic-dataops/horizons/horizon-63-release-0-18-0-fewer-source-counts-roadmap.status.last_good.json | First yes given 2026-12-30 (add the sentence, then push main). | Second yes given 2026-12-30 after green CI. main f8b8e25..f2704a8 pushed; ci 52729997873 (8 jobs, e2e DuckDB 15m44s, Postgres 15m56s) and pages 52729997773 green first run; tag v0.18.0 on f2704a8, release 52751090416 green first run. Clean Python 3.13.2 install and validate (source-faker 7.2.4, purchases incremental) in scratchpad/release018: proves install and validate only; unit, connector and e2e jobs prove the behaviour. Changed (uncommitted): state.md h62 line corrected, decisions.md closure line, plus the planning run's memory lines. Closing commit follows the grade and its push needs its own yes.",
+      "completedAt": "2026-12-30T12:43:53Z",
+      "gateRun": [
+        {
+          "name": "unit+coverage",
+          "command": "/bin/bash <scratchpad>/unit_parallel.sh (6459 passed, 1 skipped, 100% combined coverage; no shard failed)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff",
+          "command": ".venv/bin/ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "command": ".venv/bin/python scripts/identifier_guard.py (tracked files only)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "site-build",
+          "command": ".venv/bin/python scripts/build_site.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "lock",
+          "command": "uv lock --check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "package-version",
+          "command": ".venv/bin/python -m pytest tests/unit/test_package.py --no-cov",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "wheel",
+          "command": "uv build --wheel --out-dir <scratchpad>",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ci.yml on f2704a8 (connectors and e2e proven here, not run locally)",
+          "command": "gh run view 52729997873 (8 of 8 jobs success, attempt 1)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "pages.yml on f2704a8",
+          "command": "gh run view 52729997773 (success, attempt 1)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "release.yml on v0.18.0",
+          "command": "gh run view 52751090416 (success, attempt 1)",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "publish-adops-0-18-0",
+        "dimensionScores": [
+          {
+            "dimensionId": "tag-v0-18-0-on-fully-green-commit",
+            "score": 10,
+            "pass": true,
+            "evidence": "The local tag, the remote tag and origin/main are all f2704a8777067dd3af19d8f585e4d6301e909cdd, and __version__ there is 0.18.0. On that headSha ci 52729997873 has all 8 named jobs green, pages 52729997773 is green, and release 52751090416 is green with 'Tag matches package version' and 'Publish' both successful. All three are attempt 1, so there is no rerun to explain. `git diff v0.17.0 v0.18.0 -- .github scripts pyproject.toml uv.lock` is empty. Beyond a 9: every file in the PyPI wheel (171 files) is byte-identical to a wheel I built from the release source, and the PyPI description equals the tag's README."
+          },
+          {
+            "dimensionId": "two-separate-yeses",
+            "score": 9,
+            "pass": true,
+            "evidence": "Transcript: the question at 07:53:30Z asked to add the README sentence and push to main, and said the website 'will mention 0.18.0 shortly before PyPI has it'. The user answered yes at 10:21:56Z, and the push command was issued at 10:22:24Z. Pages finished at 10:23:13Z and ci at 10:43:23Z. The question at 10:43:57Z quoted the 8 green jobs, said the tag publishes straight away and said a published version can't be replaced. The user answered yes at 12:34:52Z, the tag push was issued at 12:34:58Z, and release.yml started at 12:35:07Z. The pushes were separate commands with no --force or --follow-tags. Not a 10: the first question also asked for a README edit without showing its wording, and only implied that PyPI would still have 0.17.0."
+          },
+          {
+            "dimensionId": "clean-python-3-13-install",
+            "score": 10,
+            "pass": true,
+            "evidence": "The recorded venv is outside the repo: Python 3.13.2, its own adops by full path prints 0.18.0, the import resolves to its site-packages, and there is no direct_url.json, so it was not a local-file install. `adops validate` exits 0 on source-faker 7.2.4, purchases, incremental, primary_key id, cursor updated_at. Beyond a 9: I repeated `uv pip install --no-cache adops==0.18.0` in a second new 3.13 venv and validate again exited 0. The limits (install and validate only) are stated both in the ledger and in the message to the user."
+          },
+          {
+            "dimensionId": "live-pages-show-0-18-0-notes",
+            "score": 10,
+            "pass": true,
+            "evidence": "Rechecked after publishing with curl -sf, all successful: the home page has softwareVersion 0.18.0 and 'for 0.18, scores kept'; llms.txt has the 0.18 re-check entry; the ADR-0018 page has 'from 0.18.0' and not 'the release after 0.17.0'. PyPI's latest is 0.18.0, and its description has 'Status: 0.18.x' and 'hidden MongoDB indexes' and not 'This is not published yet'. state.md:135 says PR #20 is merged as f8b8e25 and released as 0.18.0; its two run ids are green on f8b8e25. The user was told about the correction before and after it. Beyond a 9: the session also ran its own page checks after the upload, and the PyPI text matches the tagged README in full."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "pages.yml deploys on the push, before the tag, so the live site named 0.18.0 for about 2h12m while PyPI had 0.17.0 (10:23Z to 12:35Z). discoveries.md records about 11 hours for 0.17.0. It repeats while a yes sits between push and tag.",
+        "answers": {
+          "rightProblem": "Yes. PyPI serves 0.18.0 from the tagged green commit. The late README sentence is correct: table_facts and MongoFeed.heavy_facts both count matches when the cursor is indexed and a saved cursor exists, on every measured run.",
+          "simplest": "Yes. The release changed 7 files and one code line, and .github, scripts, pyproject.toml and uv.lock are unchanged since v0.17.0. No layer or script was added, so there is nothing to remove.",
+          "reliable": "Yes. The version check guards the tag, and a bad release is fixed by 0.18.1. release.yml does not check CI, so green-before-tag rests on the procedure, which was followed. Nothing accumulates beyond a few project-note lines.",
+          "fitsRepo": "Yes. It follows the 0.17.0 release: commit on main, green CI, tag v*, Trusted Publishing (.github/workflows/release.yml), then a clean install. decisions.md and state.md keep their one-line format."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "README sentence, SQL: src/adops/infrastructure/source_statistics.py table_facts runs cursor_match_rows only if `indexed and bound is not None`",
+          "README sentence, MongoDB: src/adops/infrastructure/mongo_feed.py:158-176 heavy_facts has the same condition and calls cursor_match_count",
+          "README sentence, callers: run_pipeline.py:453-455 calls measure(), and heavy_reads.py:41-44 measures every table of the Step; before the first load the saved cursor is None, so 'after a table's first load' is right",
+          "README sentence, scope: Community Sources return not_judged in dlt_sync.py heavy_facts; the section names only SQL and MongoDB Sources, so it does not mislead",
+          "Small departure from the contract: the full unit suite was repeated on the amended commit after the push (10:22:40Z), not before it; it passed at 10:39Z, before the tag, and the user was told",
+          "Still open by plan: the closing commit. state.md has only the 'planned' line for horizon 63, so that commit must add the 'completed' line with the tag SHA and run ids; its push needs a new yes from the user",
+          "The Identifier Guard gate covers tracked files only, so it did not scan the untracked horizon-63 files; my own grep found no bare 12-digit number in them or in the four changed notes files, and the pre-commit hook will scan them when staged",
+          "docs/roadmaps/LESSONS.md does not exist, so no lessons were checked"
+        ]
+      }
+    }
+  ]
+}

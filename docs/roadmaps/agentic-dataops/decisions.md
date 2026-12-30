@@ -415,3 +415,6 @@
 - 2026-12-28 | horizon 62 | An index that cannot serve cursor >= bound counts as no index on MongoDB and SQL, so a small backfill on a big unapproved table can newly stop outside stage and prod — user choice
 - 2026-12-28 | horizon 62 | A partial index counts as usable only if its sole condition is that the cursor is not null (or exists), proved by real query plans; BRIN counts as usable — confirmed by user
 - 2026-12-28 | horizon 62 | Index states the libraries cannot show (MySQL invisible, SQL Server disabled and similar) are limits in ADR-0018, with no catalog query — confirmed by user
+- 2026-12-30 | horizon 63 | Release h62 as adops 0.18.0 (minor bump: a small backfill of a big unapproved table can newly stop) straight on main; ask before the push and again before the tag — confirmed by user
+- 2026-12-30 | horizon 63 | README ties 'hidden index' to MongoDB only and advises CREATE INDEX CONCURRENTLY on Postgres, so the notes promise only what adops detects — confirmed by user
+- 2026-12-30 | horizon 63 | adops 0.18.0 is final on PyPI (tag v0.18.0 on f2704a8); fix a fault in it with 0.18.1, never by moving the tag — because PyPI versions can't be replaced
