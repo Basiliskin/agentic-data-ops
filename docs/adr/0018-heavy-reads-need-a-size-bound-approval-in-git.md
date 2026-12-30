@@ -12,7 +12,7 @@ It was built in rounds. The first round shipped the approval, the size check and
 
 **Incremental runs are judged every run.** When the cursor leads a usable index on the Source, adops counts the rows the cursor filter matches. A run over the limit is an Unplanned Big Incremental Run (a migration touched every row): it needs no approval, but it holds the Heavy Read Slot and warns ("`orders`: 20,000,000 rows changed this run"). When the cursor has no usable index, adops does not count, because counting would scan the whole table; instead it gives a Cursor Index Warning, since every Incremental run of that table scans the whole table.
 
-**Which index is usable** (from the release after 0.17.0; up to 0.17.0 any index led by the cursor counted, so some counts scanned the whole table). The cursor must be the first column or key, and the index must be able to serve the filter "cursor at or after the saved value". Any other index is treated exactly like no index. A primary key led by the cursor is usable.
+**Which index is usable** (from 0.18.0; up to 0.17.0 any index led by the cursor counted, so some counts scanned the whole table). The cursor must be the first column or key, and the index must be able to serve the filter "cursor at or after the saved value". Any other index is treated exactly like no index. A primary key led by the cursor is usable.
 
 - **Postgres:** B-tree and BRIN indexes count. Other kinds, such as hash, do not. Neither do an invalid index, nor one with a special operator class on the cursor, such as `text_pattern_ops`.
 - **MySQL and MariaDB:** ordinary indexes count; FULLTEXT and SPATIAL ones do not.

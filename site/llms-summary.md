@@ -61,7 +61,9 @@
   heavy load cannot drop another's rows, and rows left by a killed run no longer reach a heavy
   table before its Checks, but light tables still have no Yesterday's Table guarantee; still one VM
   and no failover; re-checked 2026-12-27 for 0.17, scores kept: reliability, as a failed Full Refresh
-  of a small SQL or MongoDB table now keeps yesterday's rows too; still one VM and no failover) against
+  of a small SQL or MongoDB table now keeps yesterday's rows too; still one VM and no failover;
+  re-checked 2026-12-30 for 0.18, scores kept: reliability, as a SQL Sync now asks for one row
+  instead of counting the whole table before it starts; still one VM and no failover) against
   mature SaaS taken together, then
   a feature table against Fivetran, dbt Cloud, Dagster+, Hightouch, Monte Carlo and DIY Airbyte +
   Airflow.

@@ -126,6 +126,7 @@ Re-checked on 2026-12-21 for 0.14, score kept: Connectors (Community tables can 
 Re-checked on 2026-12-24 for 0.15, scores kept: Reliability (after a Warehouse Switch, a big SQL or MongoDB table read whole is a Heavy Read named for the switch, stopped in dev and Branch Environments until a heavy: approval is merged and alerted in stage and prod; Community tables are still not judged, and a Step whose dlt folder already exists in the new State Folder gets the plain first-run reason; there is still one VM and no failover).
 Re-checked on 2026-12-26 for 0.16, scores kept: Reliability (Steps no longer share a staging schema, so one heavy load cannot drop another's rows, and rows left by a killed run no longer reach a heavy table before its Checks; but light tables still have no Yesterday's Table guarantee, and there is still one VM and no failover).
 Re-checked on 2026-12-27 for 0.17, scores kept: Reliability (a failed Full Refresh of a small SQL or MongoDB table now keeps yesterday's rows too, but there is still one VM and no failover).
+Re-checked on 2026-12-30 for 0.18, scores kept: Reliability (a SQL Sync now asks for one row instead of counting the whole table before it starts, but there is still one VM and no failover).
 "Mature SaaS" means Fivetran, dbt Cloud, Dagster+, Hightouch and Monte Carlo taken together.</span></caption>
 <thead>
 <tr><th scope="col">Area</th><th scope="col">adops</th><th scope="col">Mature SaaS</th></tr>

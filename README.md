@@ -19,7 +19,7 @@ One `uv tool install adops` gives you the whole data pipeline: extract and load,
 schedule, deploy and reverse sync, already wired together. You don't have to connect a loader (such
 as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yourself.
 
-> **Status: 0.17.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
+> **Status: 0.18.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
 > through GitHub (pull request → stage → release → prod) is proven on real self-hosted runners.
 > `adops init` starts your own Project with a working Starter Pipeline, and `adops upgrade` keeps
 > it current. Docs and a comparison with SaaS tools: https://basiliskin.github.io/agentic-data-ops/
@@ -512,33 +512,38 @@ before each such read, on every run until the table is approved. The exact rules
 
 ### Upgrading from 0.17.0: fewer whole-table counts
 
-**This is not published yet.** It comes with the release after 0.17.0, and `uv tool install adops`
-still gives you 0.17.0.
-
-From that release adops reads less of your Source before each Sync. Nothing reloads on upgrade.
+From 0.18.0 adops reads less before each Sync of a SQL Source, and before each Incremental run of a
+MongoDB Source. Nothing reloads on upgrade.
 
 - **Big SQL tables are no longer counted before a Sync.** adops asks for one row to learn whether a
   table is empty. A Full Refresh still counts the table once while it loads, because a Check
   compares that number with the loaded rows. On MongoDB an Incremental run no longer counts every
-  document; it still counts the ones that lack the cursor.
+  document; it still counts the ones that lack the cursor. After a table's first load, adops also
+  still counts the changed rows before each Incremental run when the cursor has a usable index, so
+  seeing that count on your Source is normal.
 - **A cursor index counts only when it can find the changed rows.** Up to 0.17.0 any index led by the
-  cursor was trusted, and some led to a count of the whole table. A hash, full-text or hidden index,
-  and most partial ones, now count as no index, and each Incremental run of that table has this note:
+  cursor was trusted, and some led to a count of the whole table. Most hash indexes, full-text
+  indexes, hidden MongoDB indexes and most partial ones now count as no index. Each Incremental run
+  of a table with no other usable index has this note:
 
   ```text
   orders: cursor updated_at has no usable index on the Source; every Incremental run scans the whole table to find changed rows
   ```
 
 - **A small backfill can newly stop.** Without a usable index adops can't tell how many rows a
-  backfill will read, so it judges the whole table. If the table is over `heavy_limit` and has no
-  valid `heavy:` approval, `adops backfill` now stops with a Heavy Read refusal in every Environment
-  except stage and prod, Branch Environments included.
+  backfill will read, so it judges the whole table. This is new for a table whose only indexes led by
+  the cursor now count as unusable, such as those above. A table with no index led by the cursor was
+  already judged whole. If the table is over `heavy_limit` and has no valid `heavy:` approval,
+  `adops backfill` stops with a Heavy Read refusal in every Environment except stage and prod,
+  Branch Environments included.
 
 Two things clear the way for such a backfill:
 
-1. **Add a usable index on the Source**, such as `CREATE INDEX ON orders (updated_at)` on Postgres.
-   This also removes the note and makes every Incremental run faster. adops never changes your
-   Source, so this is yours to do.
+1. **Add a usable index on the Source**, such as
+   `CREATE INDEX CONCURRENTLY ON orders (updated_at)` on Postgres, where writes to the table can go
+   on while the index builds. Run it outside a transaction, and if the build fails, drop the invalid
+   index and try again. The index also removes the note and lets an Incremental run read just the
+   changed rows. adops never changes your Source, so this is yours to do.
 2. **Approve the read.** Once a person agrees that the whole table may be read, put the `heavy:` line
    from the message on the table, as in [Approve a Heavy Read](#approve-a-heavy-read). The note stays.
 
