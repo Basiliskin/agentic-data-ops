@@ -332,7 +332,7 @@ def test_a_failing_statement_raises_warehouse_unreachable_without_driver_text(
     def failing_statement(*_):
         raise RuntimeError(f"OperationalError at postgresql://adops:{SENTINEL_PASSWORD}@db/wh")
 
-    monkeypatch.setattr("adops.infrastructure.warehouse_schemas._drop_schema", failing_statement)
+    monkeypatch.setattr("adops.infrastructure.warehouse_schemas.drop_schema", failing_statement)
 
     with pytest.raises(WarehouseUnreachable) as raised:
         admin = WarehouseSchemaAdmin(tmp_path, "duckdb", STAGE_IDENTITY)

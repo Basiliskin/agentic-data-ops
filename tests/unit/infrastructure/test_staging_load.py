@@ -12,6 +12,7 @@ import duckdb
 import pytest
 from dlt.destinations.impl.duckdb.sql_client import DuckDbSqlClient
 from dlt.destinations.impl.postgres.sql_client import Psycopg2SqlClient
+from dlt.load.load import Load
 from fakes import FakeLoadBaselineReader
 
 from adops.application.pii_plan import PiiPlan
@@ -25,6 +26,7 @@ from adops.application.ports import (
 from adops.application.run_pipeline import PlannedStep, SyncFailedError, run_step
 from adops.domain.branch_environment import SchemaLayout, branch_environment_name
 from adops.domain.checks import CheckName, CheckStatus
+from adops.domain.leftover_staging import StagingVerdict, judge_schema
 from adops.domain.pii import PiiTreatment
 from adops.domain.pipeline import SyncStep
 from adops.infrastructure import dlt_sync, staging_load
@@ -760,6 +762,72 @@ def test_a_branch_loads_into_its_own_prefixed_staging_copy(shop):
     adapter.swap(CUSTOMERS_STEP, shop.warehouse.connection, STAGED)
     assert shop.customers("br_x__raw_shop") == [(1, "a@x"), (2, "b@x"), (3, "c@x")]
     assert_no_staging_left(shop)
+
+
+def assert_proven_staging_copy(shop: Shop, schema: str, *markers: str) -> None:
+    found = shop.rows(f"SELECT DISTINCT schema_name FROM {schema}._dlt_version")
+    assert sorted(name for (name,) in found) == sorted(markers)
+    assert judge_schema(schema, markers) is StagingVerdict.PROVEN
+
+
+def test_a_staged_load_leaves_a_marker_that_proves_its_staging_copy(shop):
+    shop.adapter().sync(CUSTOMERS_STEP, shop.source, shop.warehouse.connection, STAGED)
+
+    assert_proven_staging_copy(shop, COPY, "adops_shop_customers_heavy")
+
+
+def test_a_branch_staged_load_leaves_a_marker_that_proves_its_staging_copy(shop):
+    adapter = shop.adapter(layout=SchemaLayout.for_branch("br_x"))
+
+    adapter.sync(CUSTOMERS_STEP, shop.source, shop.warehouse.connection, STAGED)
+
+    assert_proven_staging_copy(shop, f"br_x__{COPY}", "adops_shop_customers_heavy")
+
+
+def test_a_staged_load_killed_once_its_tables_exist_leaves_a_proven_staging_copy(shop, monkeypatch):
+    def killed(*_args, **_kwargs):
+        raise RuntimeError("killed")
+
+    monkeypatch.setattr(Load, "start_new_jobs", killed)
+
+    with pytest.raises(SyncFailedError):
+        shop.adapter().sync(CUSTOMERS_STEP, shop.source, shop.warehouse.connection, STAGED)
+
+    assert shop.rows(f"SELECT count(*) FROM {COPY}.customers") == [(0,)]
+    assert shop.rows(f"SELECT count(*) FROM {COPY}._dlt_loads") == [(0,)]
+    assert_proven_staging_copy(shop, COPY, "adops_shop_customers_heavy")
+
+
+def test_loads_into_the_old_shared_schema_leave_one_proving_marker_per_step(shop):
+    destination = warehouse_destination(
+        shop.warehouse.kind,
+        shop.warehouse.connection,
+        shop.project,
+        replace_strategy=REPLACE_STRATEGY,
+    )
+    for name in ("customers", "orders"):
+        pipeline = open_staging(
+            local_state_dir(shop.project, "dev"),
+            staging_pipeline_name("shop", name),
+            destination,
+            OLD_SHARED,
+        )
+        pipeline.run(dlt.resource([{"id": 1}], name=name), write_disposition="replace")
+
+    assert_proven_staging_copy(
+        shop, OLD_SHARED, "adops_shop_customers_heavy", "adops_shop_orders_heavy"
+    )
+
+
+def test_a_direct_load_of_a_step_named_heavy_does_not_prove_its_raw_schema(shop):
+    shop.light(step(CUSTOMERS, name="customers_heavy"))
+
+    markers = [
+        name for (name,) in shop.rows("SELECT DISTINCT schema_name FROM raw_shop._dlt_version")
+    ]
+
+    assert markers == ["adops_shop_customers_heavy"]
+    assert judge_schema("raw_shop", markers) is StagingVerdict.IGNORED
 
 
 def test_a_table_moves_from_staged_to_direct_loads_and_back(shop):

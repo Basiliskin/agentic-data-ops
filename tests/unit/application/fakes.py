@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
+from adops.application.clean_staging import DropOutcome
 from adops.application.environment_warehouse import Opener, SyncRewind
 from adops.application.pii_plan import PiiPlan
 from adops.application.ports import (
@@ -877,6 +878,53 @@ class FakeBranchSchemas:
 
     def delete(self, environment: str) -> None:
         self.deleted_state.append(environment)
+
+
+@dataclass
+class FakeStagingCopies:
+    """The StagingCopies port over `schemas`: each schema's markers, None once it is gone, or
+    the error reading it raises.
+
+    `later` replaces `schemas` from the second listing on; `outcomes` are the drops that do not
+    succeed. `locks` gets a mark per listing and drop.
+    """
+
+    schemas: Mapping[str, Collection[object] | Exception | None] = field(default_factory=dict)
+    exists: bool = True
+    readable: bool = True
+    later: Mapping[str, Collection[object] | Exception | None] | None = None
+    outcomes: Mapping[str, DropOutcome] = field(default_factory=dict)
+    locks: "FakeLocks | None" = None
+    listed: int = 0
+    read: list[str] = field(default_factory=list)
+
+    def warehouse_exists(self) -> bool:
+        return self.exists
+
+    def list_schemas(self) -> list[str]:
+        self.listed += 1
+        if self.listed > 1 and self.later is not None:
+            self.schemas = self.later
+        self._mark("list")
+        return list(self.schemas)
+
+    def readable_during_a_run(self) -> bool:
+        return self.readable
+
+    def drop(self, schema: str) -> DropOutcome:
+        self._mark(f"drop {schema}")
+        return self.outcomes.get(schema, DropOutcome.GONE)
+
+    def _mark(self, event: str) -> None:
+        if self.locks is not None:
+            self.locks.mark(event)
+
+    def marker_names(self, schema: str) -> Collection[object] | None:
+        self.read.append(schema)
+        markers = self.schemas[schema]
+        if isinstance(markers, Exception):
+            raise markers
+        return markers
 
 
 @dataclass

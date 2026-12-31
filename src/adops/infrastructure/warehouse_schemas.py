@@ -114,10 +114,10 @@ class WarehouseSchemaAdmin:
         self._warehouse_identity = warehouse_identity
 
     def list_schemas(self, warehouse: ResolvedWarehouse) -> list[str]:
-        return self._in_warehouse(warehouse, _list_schemas)
+        return self._in_warehouse(warehouse, list_schemas)
 
     def drop(self, warehouse: ResolvedWarehouse, schema: str) -> None:
-        self._in_warehouse(warehouse, lambda client: _drop_schema(client, schema))
+        self._in_warehouse(warehouse, lambda client: drop_schema(client, schema))
 
     def none_exist(self, warehouse: ResolvedWarehouse, tables: Collection[tuple[str, str]]) -> bool:
         """True when the Warehouse has none of the (Source, table) raw tables; False for none.
@@ -170,7 +170,7 @@ class WarehouseSchemaAdmin:
         )
 
 
-def _list_schemas(client: SqlClientBase[Any]) -> list[str]:
+def list_schemas(client: SqlClientBase[Any]) -> list[str]:
     rows = client.execute_sql(
         "SELECT schema_name FROM information_schema.schemata "
         "WHERE catalog_name = current_database()"
@@ -178,7 +178,7 @@ def _list_schemas(client: SqlClientBase[Any]) -> list[str]:
     return [name for (name,) in rows]
 
 
-def _drop_schema(client: SqlClientBase[Any], schema: str) -> None:
+def drop_schema(client: SqlClientBase[Any], schema: str) -> None:
     quoted = schema.replace('"', '""')
     client.execute_sql(f'DROP SCHEMA IF EXISTS "{quoted}" CASCADE')
 
