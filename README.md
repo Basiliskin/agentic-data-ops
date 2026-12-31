@@ -19,7 +19,7 @@ One `uv tool install adops` gives you the whole data pipeline: extract and load,
 schedule, deploy and reverse sync, already wired together. You don't have to connect a loader (such
 as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yourself.
 
-> **Status: 0.18.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
+> **Status: 0.19.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
 > through GitHub (pull request → stage → release → prod) is proven on real self-hosted runners.
 > `adops init` starts your own Project with a working Starter Pipeline, and `adops upgrade` keeps
 > it current. Docs and a comparison with SaaS tools: https://basiliskin.github.io/agentic-data-ops/
@@ -510,7 +510,7 @@ before each such read, on every run until the table is approved. The exact rules
 
 ### Clean up leftover Staging Copies
 
-*`adops clean-staging` comes with the release after 0.18.0; 0.18.0 and earlier do not have it.*
+*`adops clean-staging` comes with 0.19.0; 0.18.0 and earlier do not have it.*
 
 A Full Refresh table loads into a hidden schema named `heavy_...`, its Staging Copy, before its rows
 become visible. A copy left by a killed run is dropped by the Step's next staged load. A Step that
@@ -538,6 +538,10 @@ A schema whose name starts with `raw_`, with or without a Branch prefix, is neve
 
 Before you use `--delete`:
 
+- **It drops every proven copy in the whole Warehouse**, those of other Environments and Projects
+  too, and cannot leave one out. So wait with it while the list shows an old shared schema,
+  `heavy_<source>` without the five-character token at the end, and any Server or Project on that
+  Warehouse is older than 0.19.0: an older adops may still be loading there.
 - **It cannot be undone, and it takes everything in or on the copy.** A table you put in a proven
   copy goes with it. On Postgres, so does a view elsewhere that reads from the copy, and the output
   does not name that view.
@@ -554,6 +558,39 @@ loads. And a killed run of a removed Step can also leave the local folder
 progress.
 
 ## Upgrade a Project to a new adops release
+
+### Upgrading from 0.18.0: clean up leftover Staging Copies
+
+0.19.0 adds one command, `adops clean-staging`. Nothing reloads on upgrade, no existing run changes,
+and there is nothing to edit. A Server has the command only after you rebuild it for 0.19.0.
+
+The command finds hidden `heavy_...` schemas that adops left in the Warehouse. No later run cleans up
+these two kinds:
+
+- **A Step that you renamed, removed or left without a Full Refresh table.** Its last Staging Copy,
+  `heavy_<source>_<token>`, can stay behind.
+- **adops before 0.16.0.** Its Steps shared one schema, `heavy_<source>` without the five-character
+  token at the end, and that old shared schema may remain.
+
+It replaces the query and the manual drop that older upgrade notes gave for these schemas. List them
+first, with `adops clean-staging`. Without `--env` it looks at dev. The list covers the whole
+Warehouse, including schemas of other Environments and Projects that share it, but only what your
+database user can see.
+
+`adops clean-staging --delete` drops **every** copy adops can prove it made. "Proven" means that adops
+made the schema, not that nobody needs what is in it:
+
+- **It covers the whole Warehouse**, so copies of other Environments and Projects go too.
+- **It does not ask, it cannot leave one copy out, and it cannot be undone.** It takes everything in a
+  copy, including tables people added. On Postgres it also removes any view elsewhere that reads from
+  a dropped copy, and the output does not name that view.
+- **Wait with `--delete` while the list shows an old shared schema** and any Server or Project on that
+  Warehouse is older than 0.19.0. An older adops may still be loading there, and `--delete` would
+  drop that schema with the others.
+- **It can wait up to 5 minutes for running Pipelines**, and holds back new runs meanwhile.
+
+It does not clean `raw_<source>_staging`. What each group in the output means, and the other limits,
+are in [Clean up leftover Staging Copies](#clean-up-leftover-staging-copies).
 
 ### Upgrading from 0.17.0: fewer whole-table counts
 
@@ -635,8 +672,8 @@ Then check these four things:
    `adops._adops_load_history`, instead.
 3. **A renamed or removed Step can leave a schema behind.** A Staging Copy is dropped at the end of
    each run, and one left by a killed run is dropped by the Step's next run. A Step that you rename
-   or remove has no next run. From the release after 0.18.0, `adops clean-staging` lists what is left
-   and `adops clean-staging --delete` drops the copies adops can prove it made. Read
+   or remove has no next run. From 0.19.0, `adops clean-staging` lists what is left and
+   `adops clean-staging --delete` drops the copies adops can prove it made. Read
    [Clean up leftover Staging Copies](#clean-up-leftover-staging-copies) first. 0.18.0 and earlier do
    not have this command; until then the schema only takes up space.
 4. **On Postgres, old copies of small tables stay in `raw_<source>_staging`.** 0.16.0 and earlier kept
@@ -683,7 +720,7 @@ There is nothing to edit before the rebuild. Then check these three things:
 2. **An old shared `heavy_<source>` schema may remain.** Each Step now has a staging schema of its
    own, `heavy_<source>_<token>`. A Step's next heavy load drops only its own tables from the old
    schema, because an older adops version may still be loading there. Once every Server and Project
-   that uses the Warehouse has the release after 0.18.0, drop it with `adops clean-staging --delete`,
+   that uses the Warehouse runs 0.19.0 or later, drop it with `adops clean-staging --delete`,
    as in [Clean up leftover Staging Copies](#clean-up-leftover-staging-copies). 0.18.0 and earlier do
    not have this command; until then the schema only takes up space.
 3. **A dev table may be stuck on an accepted `pii: hash`.** This happens when the hash of a number
@@ -694,7 +731,7 @@ There is nothing to edit before the rebuild. Then check these three things:
 The known limits:
 
 - A Step that is renamed, removed or no longer heavy does not drop a Staging Copy it left behind;
-  `adops clean-staging --delete` (in the release after 0.18.0) does.
+  `adops clean-staging --delete` (from 0.19.0) does.
 - Removing `pii: hash` from a loaded number column sends the new plain values to a new column
   (`phone__v_bigint`) and leaves the old one empty.
 - A MongoDB cursor whose type was changed with a `columns:` pin loads the right rows, but each run

@@ -63,8 +63,10 @@
   and no failover; re-checked 2026-12-27 for 0.17, scores kept: reliability, as a failed Full Refresh
   of a small SQL or MongoDB table now keeps yesterday's rows too; still one VM and no failover;
   re-checked 2026-12-30 for 0.18, scores kept: reliability, as a SQL Sync now asks for one row
-  instead of counting the whole table before it starts; still one VM and no failover) against
-  mature SaaS taken together, then
+  instead of counting the whole table before it starts; still one VM and no failover;
+  re-checked 2026-12-31 for 0.19, scores kept: reliability, as adops clean-staging now lists and drops
+  staging copies left by renamed or removed Steps, but only when a person runs it; still one VM and
+  no failover) against mature SaaS taken together, then
   a feature table against Fivetran, dbt Cloud, Dagster+, Hightouch, Monte Carlo and DIY Airbyte +
   Airflow.
 - Scorecard, adops vs mature SaaS (out of 5): cost 5/2, self-hosting 5/1, data privacy 5/3,

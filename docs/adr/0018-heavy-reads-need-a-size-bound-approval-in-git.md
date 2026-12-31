@@ -135,10 +135,10 @@ These were faults in the staged path as first shipped. Each one was reproduced i
 **What an upgrade changes, and what to do:**
 
 1. **A type change you accepted earlier may now show a new column.** Where new values happened to fit the old column (text `12` in a `bigint` column), they used to go on loading into it. They now go to `<column>__v_<type>`, except for a primary key. Point dbt models and declared Checks at the new column: on a Full Refresh table a `not_null` Check on the old one fails, and an `accepted_values` Check on it passes without judging anything.
-2. **An old shared `heavy_<source>` schema may remain.** A Step's next heavy load (since the fifth round, its next staged load, light or heavy) drops only its own tables from it, because an older adops version may still be loading there. Once every Server and Project runs the new version, `adops clean-staging --delete` drops it (from the release after 0.18.0; see Cleaning up leftover Staging Copies).
+2. **An old shared `heavy_<source>` schema may remain.** A Step's next heavy load (since the fifth round, its next staged load, light or heavy) drops only its own tables from it, because an older adops version may still be loading there. Once every Server and Project runs the new version, `adops clean-staging --delete` drops it (from 0.19.0; see Cleaning up leftover Staging Copies).
 3. **A dev table may still be stuck on an accepted `pii: hash`.** If hashing a number column was accepted under an older version on a table only a Swap had filled, that setting is already saved, so nothing reloads the table and its load keeps failing. Drop the table by hand once (`DROP TABLE raw_<source>.<table>`); the next run loads it hashed.
 
-**Known limits.** A Step that is renamed, removed or no longer heavy (since the fifth round: renamed, removed or left without a Full Refresh table) never runs the load that would drop a leftover Staging Copy, so it stays until `adops clean-staging --delete` drops it (from the release after 0.18.0; see Cleaning up leftover Staging Copies). A Step note names the schema only when the clean-up after a Swap failed; a killed run leaves no such note. Removing `pii: hash` from a loaded number column sends the new plain values to a Variant Column (`phone__v_bigint`) and leaves the old one empty. A MongoDB cursor whose type was changed with a `columns:` pin loads correctly, but its saved cursor stays where it was, so each run reads everything since the change again.
+**Known limits.** A Step that is renamed, removed or no longer heavy (since the fifth round: renamed, removed or left without a Full Refresh table) never runs the load that would drop a leftover Staging Copy, so it stays until `adops clean-staging --delete` drops it (from 0.19.0; see Cleaning up leftover Staging Copies). A Step note names the schema only when the clean-up after a Swap failed; a killed run leaves no such note. Removing `pii: hash` from a loaded number column sends the new plain values to a Variant Column (`phone__v_bigint`) and leaves the old one empty. A MongoDB cursor whose type was changed with a `columns:` pin loads correctly, but its saved cursor stays where it was, so each run reads everything since the change again.
 
 ## What the fifth round ships
 
@@ -181,7 +181,7 @@ A DuckDB file ends larger, because DuckDB keeps the freed blocks for the next ru
 
 ## Cleaning up leftover Staging Copies
 
-Decided on 2026-12-31. It comes with the release after 0.18.0. A Step that is renamed, removed or left without a Full Refresh table never runs the load that would drop its last Staging Copy. Up to 0.18.0 a person had to find that schema with a query, judge its name and type the `DROP SCHEMA`. `adops clean-staging` replaces that.
+Decided on 2026-12-31. It comes with 0.19.0. A Step that is renamed, removed or left without a Full Refresh table never runs the load that would drop its last Staging Copy. Up to 0.18.0 a person had to find that schema with a query, judge its name and type the `DROP SCHEMA`. `adops clean-staging` replaces that.
 
 - **By command only.** No run, deploy or Schedule drops a leftover. A dropped schema cannot be restored, so a person decides when.
 - **List first, delete only with `--delete`.** The plain command changes nothing. The option is the only confirmation, so the command also works without a terminal.
@@ -196,7 +196,7 @@ Decided on 2026-12-31. It comes with the release after 0.18.0. A Step that is re
 
 - **A separate DuckDB Staging File.** The Staging Copy stays a schema inside the Warehouse file. The extra space it leaves is bounded (see DuckDB disk use), and a separate file would not shorten the Warehouse lock.
 - **Releasing the DuckDB Warehouse lock while a heavy table loads.** dlt state restore and the readers that expect the whole-run lock (dbt, read-only checks, the Assistant) would all need to change.
-- **Dropping a leftover Staging Copy without a person asking.** No later load of a renamed or removed Step runs, so its copy stays until someone runs `adops clean-staging --delete` (from the release after 0.18.0; see Cleaning up leftover Staging Copies).
+- **Dropping a leftover Staging Copy without a person asking.** No later load of a renamed or removed Step runs, so its copy stays until someone runs `adops clean-staging --delete` (from 0.19.0; see Cleaning up leftover Staging Copies).
 - **Throttling:** low CPU priority for heavy Steps and a per-table `max_docs_per_second`.
 - **A Branch slice:** when a PR changes a heavy Sync Step, the Branch would read only 100,000 rows spread across the oldest, the newest and random ones, and mark whole-table Checks "skipped on Branch: partial read".
 - **Judging a whole Step in `accept-schema`.** It judges only the table it accepts (see What the third round ships).
