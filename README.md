@@ -527,7 +527,8 @@ through the **whole Warehouse**, also when other Environments or Projects share 
 
 - **Staging Copies that adops can prove it made.** The name fits, and every entry in the marker that
   adops's loads leave inside (the `_dlt_version` table) is an adops one. Only these are ever dropped.
-  A listed copy may be in use by a load that is running now.
+  A listed copy may be in use by a load that is running now. (On DuckDB you see no list during a
+  run: the command stops with `warehouse busy, try again later`.)
 - **Not proven.** The name fits but the proof is missing, or your database user may not read it. An
   example is a schema of your own, such as `heavy_users_daily`. adops never deletes these; look
   inside and decide yourself.
@@ -693,7 +694,7 @@ There is nothing to edit before the rebuild. Then check these three things:
 The known limits:
 
 - A Step that is renamed, removed or no longer heavy does not drop a Staging Copy it left behind;
-  `adops clean-staging` (in the release after 0.18.0) does.
+  `adops clean-staging --delete` (in the release after 0.18.0) does.
 - Removing `pii: hash` from a loaded number column sends the new plain values to a new column
   (`phone__v_bigint`) and leaves the old one empty.
 - A MongoDB cursor whose type was changed with a `columns:` pin loads the right rows, but each run

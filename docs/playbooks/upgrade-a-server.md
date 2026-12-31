@@ -75,9 +75,9 @@ rebuild.
   clean-up, once. An old shared `heavy_<source>` schema may remain, because a Step's next heavy load
   drops only its own tables from it. Once every Server and Project has the release after 0.18.0,
   which is the first with `adops clean-staging`, drop it as in
-  [Clean up leftover Staging Copies](#clean-up-leftover-staging-copies). A dev table stuck on an accepted `pii: hash` of a number column, which only a heavy
-  load had ever filled, needs `DROP TABLE raw_<source>.<table>`; the next run loads it hashed. The
-  known limits: a renamed, removed or no longer heavy Step leaves its last Staging Copy behind
+  [Clean up leftover Staging Copies](#clean-up-leftover-staging-copies). A dev table stuck on an
+  accepted `pii: hash` of a number column, which only a heavy load had ever filled, needs
+  `DROP TABLE raw_<source>.<table>`; the next run loads it hashed. The known limits: a renamed, removed or no longer heavy Step leaves its last Staging Copy behind
   (the same command drops it);
   removing `pii: hash` from a number column sends new values to a new column; a MongoDB cursor
   retyped with a `columns:` pin is read again from the change on every run; and a MongoDB field such
@@ -91,7 +91,8 @@ rebuild.
   disk with the DuckDB file and on the one with the Project's `.adops` folder. Free some disk, or
   split the Step into smaller ones. If a dbt model joins `_dlt_load_id` to `_dlt_loads`, change it: a
   swapped row has no match there. After the upgrade, a Step you rename or remove can leave a
-  `heavy_<source>_<token>` schema: from the release after 0.18.0, `adops clean-staging` drops it, as in
+  `heavy_<source>_<token>` schema: from the release after 0.18.0,
+  `adops clean-staging --delete` drops it, as in
   [Clean up leftover Staging Copies](#clean-up-leftover-staging-copies). On Postgres the old copies of
   small tables in `raw_<source>_staging` can be emptied by hand. The details, with the SQL, are in
   the README's
@@ -183,7 +184,7 @@ first. Run it on the Server machine. These are the stage commands; on a prod Ser
 
 ```sh
 cd <your-server-folder>
-sudo -u <runner-user> docker compose --profile server run --rm --no-deps dagster_daemon adops clean-staging --env stage
+sudo -u <runner-user> docker compose --profile server run --rm --no-deps dagster_daemon adops clean-staging --env stage --project /project/current
 ```
 
 Then drop the copies adops can prove it made. This cannot be undone. It waits up to 5 minutes for
@@ -191,7 +192,7 @@ running Pipelines and holds back new runs meanwhile. On Postgres it also removes
 from a dropped copy:
 
 ```sh
-sudo -u <runner-user> docker compose --profile server run --rm --no-deps dagster_daemon adops clean-staging --env stage --delete
+sudo -u <runner-user> docker compose --profile server run --rm --no-deps dagster_daemon adops clean-staging --env stage --project /project/current --delete
 ```
 
 What each group in the output means is in the README's
