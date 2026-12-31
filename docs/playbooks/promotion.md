@@ -377,10 +377,11 @@ kills runs that are in progress, which the reload exists to avoid.
 
 ## When two runs want the same Warehouse: the Warehouse lock
 
-Every run that writes to a Warehouse (a Branch run, a stage or prod deploy, a Schedule,
-`adops accept-schema --branch`, `adops drop-branch`, and, from the release after 0.18.0,
-`adops clean-staging --delete`) first takes that Warehouse's **Warehouse lock**. Branch runs, accept-schema --branch and drop-branch use stage's Warehouse, so they share
-stage's lock. What the lock keeps apart depends on the Warehouse:
+Every run that writes to a Warehouse (a Branch run, a stage or prod deploy, a Schedule, `adops
+accept-schema --branch`, `adops drop-branch`, and, from the release after 0.18.0, `adops
+clean-staging --delete`) first takes that Warehouse's **Warehouse lock**. Branch runs, accept-schema
+--branch and drop-branch use stage's Warehouse, so they share stage's lock. What the lock keeps
+apart depends on the Warehouse:
 
 - **Postgres:** the lock is per Pipeline. Two runs of **different** Pipelines may hold it at once;
   two runs of the **same** Pipeline never do. A Pipeline is known by the `name:` in its YAML file, not
