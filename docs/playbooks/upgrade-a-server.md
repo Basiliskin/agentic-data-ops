@@ -71,12 +71,14 @@ rebuild.
   columns this touches before the rebuild, run `grep -rn retyped pipelines/accepted/` in the Project.
   After the first runs, point dbt models and declared Checks at the new column: a `not_null` Check on
   the old one fails (on an Incremental table from the first run that loads new rows), and an
-  `accepted_values` Check on it passes without judging the new values. Two clean-ups are by hand, once. An
-  old shared `heavy_<source>` schema may remain, because a Step's next heavy load drops only its own
-  tables from it: run `DROP SCHEMA heavy_<source> CASCADE`, but only once every Server and Project
-  runs 0.16.0. A dev table stuck on an accepted `pii: hash` of a number column, which only a heavy
+  `accepted_values` Check on it passes without judging the new values. Two things may need a
+  clean-up, once. An old shared `heavy_<source>` schema may remain, because a Step's next heavy load
+  drops only its own tables from it. Once every Server and Project has the release after 0.18.0,
+  which is the first with `adops clean-staging`, drop it as in
+  [Clean up leftover Staging Copies](#clean-up-leftover-staging-copies). A dev table stuck on an accepted `pii: hash` of a number column, which only a heavy
   load had ever filled, needs `DROP TABLE raw_<source>.<table>`; the next run loads it hashed. The
-  known limits: a renamed, removed or no longer heavy Step leaves its last Staging Copy behind;
+  known limits: a renamed, removed or no longer heavy Step leaves its last Staging Copy behind
+  (the same command drops it);
   removing `pii: hash` from a number column sends new values to a new column; a MongoDB cursor
   retyped with a `columns:` pin is read again from the change on every run; and a MongoDB field such
   as `Region__c` still gets an extra empty `region_c` column. The details are in the README's
@@ -89,8 +91,10 @@ rebuild.
   disk with the DuckDB file and on the one with the Project's `.adops` folder. Free some disk, or
   split the Step into smaller ones. If a dbt model joins `_dlt_load_id` to `_dlt_loads`, change it: a
   swapped row has no match there. After the upgrade, a Step you rename or remove can leave a
-  `heavy_<source>_<token>` schema to drop by hand, and on Postgres the old copies of small tables in
-  `raw_<source>_staging` can be emptied by hand. The details, with the SQL, are in the README's
+  `heavy_<source>_<token>` schema: from the release after 0.18.0, `adops clean-staging` drops it, as in
+  [Clean up leftover Staging Copies](#clean-up-leftover-staging-copies). On Postgres the old copies of
+  small tables in `raw_<source>_staging` can be emptied by hand. The details, with the SQL, are in
+  the README's
   [Upgrading from 0.16.0](https://github.com/Basiliskin/agentic-data-ops#upgrading-from-0160-small-tables-keep-yesterdays-rows).
 - For 0.17.0 to 0.18.0 there is nothing to edit before this rebuild and no reload on upgrade. A
   small `adops backfill` of a table over `heavy_limit` can
@@ -170,3 +174,25 @@ stops with `This commit changes the Server config`, because the fix commit holds
      rebuild.
 4. The deploy's **Reload the Server's Pipelines and Schedules** step passes only when the Server
    loaded them. From then on the Server is scheduling again.
+
+## Clean up leftover Staging Copies
+
+`adops clean-staging` comes with the release after 0.18.0, so rebuild the Server for that release
+first. Run it on the Server machine. These are the stage commands; on a prod Server write `--env prod`
+(without `--env` the command looks at dev). First list what is there; this changes nothing:
+
+```sh
+cd <your-server-folder>
+sudo -u <runner-user> docker compose --profile server run --rm --no-deps dagster_daemon adops clean-staging --env stage
+```
+
+Then drop the copies adops can prove it made. This cannot be undone. It waits up to 5 minutes for
+running Pipelines and holds back new runs meanwhile. On Postgres it also removes any view that reads
+from a dropped copy:
+
+```sh
+sudo -u <runner-user> docker compose --profile server run --rm --no-deps dagster_daemon adops clean-staging --env stage --delete
+```
+
+What each group in the output means is in the README's
+[Clean up leftover Staging Copies](https://github.com/Basiliskin/agentic-data-ops#clean-up-leftover-staging-copies).

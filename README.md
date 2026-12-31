@@ -508,6 +508,50 @@ In stage and prod the run goes on, and the Server sends a Heavy Read Alert to yo
 before each such read, on every run until the table is approved. The exact rules are in
 [ADR-0018](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md).
 
+### Clean up leftover Staging Copies
+
+*`adops clean-staging` comes with the release after 0.18.0; 0.18.0 and earlier do not have it.*
+
+A Full Refresh table loads into a hidden schema named `heavy_...`, its Staging Copy, before its rows
+become visible. A copy left by a killed run is dropped by the Step's next staged load. A Step that
+you rename or remove has no such load, so its last copy can stay. List what is left, then drop it:
+
+```sh
+adops clean-staging --env stage            # only lists, changes nothing
+adops clean-staging --env stage --delete   # drops the proven copies, without asking
+```
+
+Without `--env` it looks at dev. `--env stage` covers Branch Environments too. Both forms look
+through the **whole Warehouse**, also when other Environments or Projects share it. They sort the
+`heavy_...` schemas into groups:
+
+- **Staging Copies that adops can prove it made.** The name fits, and every entry in the marker that
+  adops's loads leave inside (the `_dlt_version` table) is an adops one. Only these are ever dropped.
+  A listed copy may be in use by a load that is running now.
+- **Not proven.** The name fits but the proof is missing, or your database user may not read it. An
+  example is a schema of your own, such as `heavy_users_daily`. adops never deletes these; look
+  inside and decide yourself.
+- **In use.** On Postgres, another database session kept the schema locked for 10 seconds.
+
+A schema whose name starts with `raw_`, with or without a Branch prefix, is never listed or dropped.
+
+Before you use `--delete`:
+
+- **It cannot be undone, and it takes everything in or on the copy.** A table you put in a proven
+  copy goes with it. On Postgres, so does a view elsewhere that reads from the copy, and the output
+  does not name that view.
+- **It waits up to 5 minutes for running Pipelines**, and holds back new runs while it waits and
+  drops. If the wait ends first, nothing is dropped. On Postgres it does not wait when there is
+  nothing to drop.
+- **A copy that another program is using is skipped** after about 10 seconds (longer if several of
+  its tables are locked one after another) and named in the output. The others are still dropped.
+- **The exit code is 1 when a copy could not be dropped.** Run the same command again to try it again.
+
+Two things it does not do. A DuckDB file does not get smaller; DuckDB reuses the freed space for later
+loads. And a killed run of a removed Step can also leave the local folder
+`.adops/dlt/<env>/adops_<pipeline>_<step>-heavy`, which you can delete yourself while no run is in
+progress.
+
 ## Upgrade a Project to a new adops release
 
 ### Upgrading from 0.17.0: fewer whole-table counts
@@ -590,29 +634,10 @@ Then check these four things:
    `adops._adops_load_history`, instead.
 3. **A renamed or removed Step can leave a schema behind.** A Staging Copy is dropped at the end of
    each run, and one left by a killed run is dropped by the Step's next run. A Step that you rename
-   or remove has no next run. While no run is in progress, list what may be left:
-
-   ```sql
-   SELECT schema_name FROM information_schema.schemata
-   WHERE schema_name ~ '^(br_[a-z0-9]+(_[a-z0-9]+)*__)?heavy_[a-z0-9_]+_[a-z2-7]{5}$';
-   ```
-
-   **Check each name before you drop it: the list can include schemas that are not leftovers.** A
-   leftover is named `heavy_<source>_<token>`, where the token is 5 characters from a-z and 2-7. In a
-   Branch it has `br_<branch>__` in front. Drop a schema only if the part between `heavy_` and the
-   token is the name of a Source you use or used before (a very long name is cut) and you did not
-   create the schema yourself:
-
-   ```sql
-   DROP SCHEMA heavy_<source>_<token> CASCADE;
-   ```
-
-   - Never drop a schema whose name starts with `raw_`, with or without a Branch prefix. It holds
-     real data: a Source named `heavy_x` has `raw_heavy_x`.
-   - A schema of your own, such as `heavy_users_daily`, is listed too. Keep it.
-   - An old shared `heavy_<source>` schema whose last word looks like a token, such as
-     `heavy_my_store`, is listed too. For that one, follow
-     [Upgrading from 0.15.0](#upgrading-from-0150-staged-loads-and-type-changes).
+   or remove has no next run. From the release after 0.18.0, `adops clean-staging` lists what is left
+   and `adops clean-staging --delete` drops the copies adops can prove it made. Read
+   [Clean up leftover Staging Copies](#clean-up-leftover-staging-copies) first. 0.18.0 and earlier do
+   not have this command; until then the schema only takes up space.
 4. **On Postgres, old copies of small tables stay in `raw_<source>_staging`.** 0.16.0 and earlier kept
    a second copy of each small Full Refresh table there, and nothing refreshes it any more. To free
    the space, run `TRUNCATE raw_<source>_staging.<table>` while no run is in progress. Do not drop
@@ -657,7 +682,9 @@ There is nothing to edit before the rebuild. Then check these three things:
 2. **An old shared `heavy_<source>` schema may remain.** Each Step now has a staging schema of its
    own, `heavy_<source>_<token>`. A Step's next heavy load drops only its own tables from the old
    schema, because an older adops version may still be loading there. Once every Server and Project
-   runs 0.16.0, and not before, drop it by hand: `DROP SCHEMA heavy_<source> CASCADE`.
+   that uses the Warehouse has the release after 0.18.0, drop it with `adops clean-staging --delete`,
+   as in [Clean up leftover Staging Copies](#clean-up-leftover-staging-copies). 0.18.0 and earlier do
+   not have this command; until then the schema only takes up space.
 3. **A dev table may be stuck on an accepted `pii: hash`.** This happens when the hash of a number
    column was accepted under an older version, on a table that only a heavy load had ever filled: its
    load keeps failing. Drop the table by hand once (`DROP TABLE raw_<source>.<table>`); the next run
@@ -666,13 +693,15 @@ There is nothing to edit before the rebuild. Then check these three things:
 The known limits:
 
 - A Step that is renamed, removed or no longer heavy does not drop a Staging Copy it left behind;
-  drop that schema by hand.
+  `adops clean-staging` (in the release after 0.18.0) does.
 - Removing `pii: hash` from a loaded number column sends the new plain values to a new column
   (`phone__v_bigint`) and leaves the old one empty.
 - A MongoDB cursor whose type was changed with a `columns:` pin loads the right rows, but each run
   reads everything since the change again.
 
-These, and how to find a leftover schema, are in
+To find a leftover schema, run `adops clean-staging`, as in
+[Clean up leftover Staging Copies](#clean-up-leftover-staging-copies). The reasons behind these
+limits are in
 [ADR-0018](https://github.com/Basiliskin/agentic-data-ops/blob/main/docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md).
 One older MongoDB limit is not fixed in 0.16.0 either: a field with a double underscore in its name
 (`Region__c`) loads into `region__c` but also gets an empty `region_c` column, and a `not_null` Check
