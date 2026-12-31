@@ -106,3 +106,4 @@
 - 2026-12-31 | horizon 64 | clean-staging | a marker the database user may not read shows as Not Proven with no permission hint [src/adops/infrastructure/staging_copy_admin.py] → say so in the message or the docs
 - 2026-12-31 | horizon 64 | clean-staging --delete | DROP CASCADE also removes a user view in another schema that reads a dropped copy, and does not name it [src/adops/infrastructure/warehouse_schemas.py] → say so in --help and the docs
 - 2026-12-31 | horizon 64 | clean-staging --delete | a killed lock session is not noticed, and an error just after a committed drop prints Not dropped [src/adops/infrastructure/staging_copy_admin.py] → a second run corrects the report
+- 2026-12-31 | horizon 64 | Server commands in playbooks | the by-hand drop-branch command omits --project /project/current, so it reads the root adops.yaml, which may be stale [docs/playbooks/promotion.md] → add the option

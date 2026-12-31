@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-64-clean-up-leftover-staging-copies-roadmap.json",
   "roadmapTask": "Add an adops command that lists leftover Staging Copy schemas in one Environment's Warehouse and, only with an explicit delete option, drops the ones adops can prove it made; replace the manual clean-up in the docs; end as one tested pull request.",
   "createdAt": "2026-12-31T06:17:30Z",
-  "updatedAt": "2026-12-31T08:07:08Z",
+  "updatedAt": "2026-12-31T13:56:17Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -253,12 +253,125 @@
     },
     {
       "phaseId": "document-clean-staging-and-open-pr",
-      "status": "in-progress",
+      "status": "done",
       "attempts": 1,
       "startedAt": "2026-12-31T08:07:08Z",
       "baseRef": "732f8c6a3f9fb39f052e53fbb5c5ad756c647955",
       "baseDirty": true,
-      "notes": "dirty at start: phase 1 and 2 work (uncommitted), docs/roadmaps/agentic-dataops memory files, .DS_Store files"
+      "notes": "dirty at start: phase 1 and 2 work (uncommitted), docs/roadmaps/agentic-dataops memory files, .DS_Store files | changed: README, ADR-0018, GLOSSARY, promotion.md, upgrade-a-server.md, ADR-0017 sentence, --delete help text (names dropped views); pushed with the user's yes, PR #21 open, not merged; ci 52972626001 all 8 jobs green first run on 77d7c4f | after the grade, docs only: --project /project/current in both Server commands, --delete named in two places, DuckDB busy note (not re-graded)",
+      "unplannedFiles": [
+        "src/adops/interface/clean_staging_command.py"
+      ],
+      "completedAt": "2026-12-31T13:56:17Z",
+      "gateRun": [
+        {
+          "name": "ruff",
+          "command": "uv run ruff check > <scratchpad>/gate-ruff.log",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "command": "uv run python scripts/identifier_guard.py > <scratchpad>/gate-idguard.log",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "lockfile",
+          "command": "uv lock --check > <scratchpad>/gate-lock.log",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "site-build-and-link-check",
+          "command": "uv run python scripts/build_site.py > <scratchpad>/gate-site.log (33 pages, 0 broken links)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "focused-tests (local, without 5 Postgres cases)",
+          "command": "uv run pytest -q <clean_staging command + application tests, tests/unit/domain, application purity, assistant skills, package> --no-cov, 5 Postgres cases deselected > <scratchpad>/gate-tests2.log (2152 passed). The first run without the deselect exited 1: the same 2152 passed and those 5 errored in setup because ADOPS_TEST_POSTGRES_DSN is not set on this machine. They are covered by the CI unit job, not locally.",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "CI unit with 100% coverage and Postgres (counted from CI on exact head 77d7c4f, not rerun locally)",
+          "command": "gh run view 52972626001, job unit: 6641 passed, coverage 100.00%",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "CI e2e, DuckDB and Postgres (counted from CI on exact head 77d7c4f, not rerun locally)",
+          "command": "gh pr checks 21",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "CI connectors: mysql, mariadb, mssql, mongo, community (counted from CI on exact head 77d7c4f, not rerun locally)",
+          "command": "gh pr checks 21",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "document-clean-staging-and-open-pr",
+        "dimensionScores": [
+          {
+            "dimensionId": "no-manual-clean-up-left",
+            "score": 9,
+            "pass": true,
+            "evidence": "The DROP SCHEMA heavy_ / information_schema.schemata grep prints nothing, and the remaining 'by hand' lines concern the pii table, raw_<source>_staging or other topics. All listed README, ADR-0018, GLOSSARY and playbook places name the command, and the TRUNCATE and pii: hash steps are intact. Not a 10: README.md:696 ('adops clean-staging ... does' drop the copy) and docs/playbooks/upgrade-a-server.md:94 ('adops clean-staging drops it') leave out --delete, although the plain command only lists."
+          },
+          {
+            "dimensionId": "docs-match-the-real-command",
+            "score": 8,
+            "pass": true,
+            "evidence": "Every required statement is present: whole Warehouse, may be in use, 5 minutes, about 10 seconds, no undo and CASCADE, DuckDB file size, local folder (matches src/adops/infrastructure/staging_load.py:155), Staging Marker and lock entries. --help and a real run on a throwaway DuckDB Warehouse agree: 3 proven schemas dropped; heavy_users_daily, a mixed-marker schema and two raw schemas kept; a second delete found nothing. Less exact than the code: (a) the two places that say the command drops without naming --delete; (b) the README does not say that on DuckDB the plain list fails while a run holds the file. With the lock held I got exit 1 and 'warehouse busy, try again later', yet the README says without a condition that a listed copy may be in use by a running load."
+          },
+          {
+            "dimensionId": "readers-on-0-18-0-are-not-misled",
+            "score": 8,
+            "pass": true,
+            "evidence": "All five pages state 'the release after 0.18.0' beside the command, both linked headings are unchanged, README anchors resolve, the site build has 0 broken links, and the built ADR-0018, glossary and upgrade pages contain clean-staging. The playbook uses the exact docker compose form the contract asks for, with --env, list first and then --delete. Not higher: the pasted Server form has no --project /project/current, so it reads /project/adops.yaml (WORKDIR /project, --project defaults to '.'). docs/playbooks/promotion.md step 4 of the release-folder move says the root Project files 'are no longer read; you may leave them'. On such a Server that file may be stale or removed; in an empty folder the command ends with 'adops.yaml: file not found'."
+          },
+          {
+            "dimensionId": "decision-records-are-correct",
+            "score": 9,
+            "pass": true,
+            "evidence": "ADR-0018 has a section dated 2026-12-31 with all four decisions, the orders_heavy reason why the marker alone is not enough, the lock reason why copies are not compared with current Steps, plus limits and rejected options. These agree with src/adops/application/clean_staging.py and src/adops/domain/leftover_staging.py. The Step note claim now holds only when the clean-up after a Swap failed. The ADR-0017 correction is alone in commit ecb0e93. All criteria met, which is a 9."
+          },
+          {
+            "dimensionId": "one-green-unmerged-pull-request",
+            "score": 9,
+            "pass": true,
+            "evidence": "PR 21 is OPEN, base main, mergedAt null, head 77d7c4f, the same commit as local HEAD and CI run 52972626001; all 8 jobs passed. No diff in the version files, drop_branch files, tests/e2e or tests/connectors; no .DS_Store or docs/roadmaps/.tmp in the PR; the newest tag is still v0.18.0. The description opens with what --delete can and cannot drop and that it cannot be undone, and gives known limits and tests. Not a 10: it names only the test file, not the individual tests that prove each safety claim."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "upgrade-a-server.md:186,194 omit --project /project/current, so a release-folder Server reads the root adops.yaml that promotion.md calls no longer read: it can fail or act on an old Warehouse. Add the option to both lines before merge.",
+        "answers": {
+          "rightProblem": "Yes. It replaces a hand-judged query and DROP SCHEMA with a command that lists first and drops only proven copies. My DuckDB run dropped 3 proven schemas and kept 2 unproven and 2 raw ones.",
+          "simplest": "Yes. One command module, one use case, one domain rule and one adapter, following the repo's layers; list_schemas and drop_schema are reused from warehouse_schemas.py. I found no layer that should go.",
+          "reliable": "Name and marker are read again inside the drop, one failed drop does not hide the others, exit is 1 if any remain, and a second delete is safe. Nothing accumulates. The weak point is the Server form's Project folder.",
+          "fitsRepo": "Code follows drop_branch_command.py and the for_repair lock. The playbook copies promotion.md:525, which has the same gap; promotion.md:41 and the deploy workflows pass --project /project/current, the better pattern."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "docs/playbooks/upgrade-a-server.md:186,194 (no --project)",
+          "docs/playbooks/promotion.md:41,525 and step 4 of the one-time move to release folders",
+          "src/adops/templates/plain/Dockerfile (WORKDIR /project) and src/adops/templates/plain/docker-compose.yml:57 (ADOPS_PROJECT: /project/current)",
+          "src/adops/templates/github/workflows/adops-pull-request.yml: its drop-branch job mounts the checkout at /project, so the workflow itself does not have this gap",
+          "src/adops/interface/clean_staging_command.py, src/adops/application/clean_staging.py, src/adops/domain/leftover_staging.py, src/adops/infrastructure/staging_copy_admin.py",
+          "real runs of adops clean-staging on a throwaway DuckDB Project in <scratchpad>: missing file, list, --delete, --delete again, list with the Warehouse lock held",
+          "docs/roadmaps/LESSONS.md does not exist",
+          "minor: docs/playbooks/upgrade-a-server.md:78 is an unwrapped 156-character line"
+        ]
+      }
     }
   ]
 }

@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-64-clean-up-leftover-staging-copies-roadmap.json",
   "roadmapTask": "Add an adops command that lists leftover Staging Copy schemas in one Environment's Warehouse and, only with an explicit delete option, drops the ones adops can prove it made; replace the manual clean-up in the docs; end as one tested pull request.",
   "createdAt": "2026-12-31T06:17:30Z",
-  "updatedAt": "2026-12-31T07:14:31Z",
+  "updatedAt": "2026-12-31T13:52:33Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -253,8 +253,15 @@
     },
     {
       "phaseId": "document-clean-staging-and-open-pr",
-      "status": "not-started",
-      "attempts": 0
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "startedAt": "2026-12-31T08:07:08Z",
+      "baseRef": "732f8c6a3f9fb39f052e53fbb5c5ad756c647955",
+      "baseDirty": true,
+      "notes": "dirty at start: phase 1 and 2 work (uncommitted), docs/roadmaps/agentic-dataops memory files, .DS_Store files | changed: README, ADR-0018, GLOSSARY, promotion.md, upgrade-a-server.md, ADR-0017 sentence, --delete help text (names dropped views); pushed with the user's yes, PR #21 open, not merged; ci 52972626001 all 8 jobs green first run on 77d7c4f",
+      "unplannedFiles": [
+        "src/adops/interface/clean_staging_command.py"
+      ]
     }
   ]
 }
