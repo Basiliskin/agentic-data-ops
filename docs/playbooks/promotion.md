@@ -377,17 +377,19 @@ kills runs that are in progress, which the reload exists to avoid.
 
 ## When two runs want the same Warehouse: the Warehouse lock
 
-Every run that writes to a Warehouse (a Branch run, a stage or prod deploy, a Schedule,
-`adops accept-schema --branch`, and `adops drop-branch`) first takes that Warehouse's **Warehouse
-lock**. Branch runs, accept-schema --branch and drop-branch use stage's Warehouse, so they share
-stage's lock. What the lock keeps apart depends on the Warehouse:
+Every run that writes to a Warehouse (a Branch run, a stage or prod deploy, a Schedule, `adops
+accept-schema --branch`, `adops drop-branch`, and, from the release after 0.18.0, `adops
+clean-staging --delete`) first takes that Warehouse's **Warehouse lock**. Branch runs, accept-schema
+--branch and drop-branch use stage's Warehouse, so they share stage's lock. What the lock keeps
+apart depends on the Warehouse:
 
 - **Postgres:** the lock is per Pipeline. Two runs of **different** Pipelines may hold it at once;
   two runs of the **same** Pipeline never do. A Pipeline is known by the `name:` in its YAML file, not
-  by its file name, and a Branch run of a Pipeline shares stage's lock for that Pipeline. Two jobs
-  cover the whole Warehouse and so wait for **every** running Pipeline: `adops drop-branch` and saving
-  the Settings Marker at the end of `adops run --all --changed`. While one of them waits, new runs
-  queue behind it, so a steady stream of runs cannot hold it off.
+  by its file name, and a Branch run of a Pipeline shares stage's lock for that Pipeline. Three
+  jobs cover the whole Warehouse and so wait for **every** running Pipeline: `adops drop-branch`,
+  saving the Settings Marker at the end of `adops run --all --changed`, and
+  `adops clean-staging --delete` (from the release after 0.18.0), which gives up after 5 minutes.
+  While one of them waits, new runs queue behind it, so a steady stream of runs cannot hold it off.
 
   Every dbt Transform builds the whole dbt project, so on Postgres a Transform Step also takes the
   Warehouse's one **dbt Lock** while dbt runs, after its run already holds the Pipeline's lock. Only

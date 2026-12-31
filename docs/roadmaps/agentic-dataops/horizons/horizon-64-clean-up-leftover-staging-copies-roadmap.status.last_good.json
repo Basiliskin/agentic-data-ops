@@ -1,0 +1,267 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-64-clean-up-leftover-staging-copies-roadmap.json",
+  "roadmapTask": "Add an adops command that lists leftover Staging Copy schemas in one Environment's Warehouse and, only with an explicit delete option, drops the ones adops can prove it made; replace the manual clean-up in the docs; end as one tested pull request.",
+  "createdAt": "2026-12-31T06:17:30Z",
+  "updatedAt": "2026-12-31T13:52:33Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "list-leftover-staging-copies",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-31T06:17:30Z",
+      "baseRef": "732f8c6a3f9fb39f052e53fbb5c5ad756c647955",
+      "baseDirty": true,
+      "notes": "dirty at start: docs/roadmaps/agentic-dataops/{MAP,blockers,decisions,discoveries,state}.md, tests/.DS_Store, .DS_Store, docs/.DS_Store, horizon-64 roadmap .json and .md | Implemented: adops clean-staging lists leftover Staging Copies (proven / not proven / in use) and changes nothing. New untracked files (read directly, git diff does not show them): src/adops/domain/leftover_staging.py, src/adops/application/clean_staging.py, src/adops/infrastructure/staging_copy_admin.py, src/adops/interface/clean_staging_command.py, tests/unit/domain/test_leftover_staging.py, tests/unit/application/test_clean_staging.py, tests/unit/infrastructure/test_staging_copy_admin.py, tests/unit/interface/test_clean_staging_command.py. Edited: src/adops/infrastructure/warehouse_schemas.py, src/adops/interface/cli.py, tests/unit/application/fakes.py, tests/unit/infrastructure/test_staging_load.py, tests/unit/infrastructure/test_mongo_batches.py. _list_schemas renamed to list_schemas, behaviour unchanged. A marker the database user may not read is Not Proven. Each port call opens its own connection. | notes + 13 changed files (8 new files read whole, 5 edited files by diff). NOT RUN locally, so not claimed as passed: CI e2e jobs (2) and connector jobs (MySQL, MariaDB, SQL Server, MongoDB, Community); this phase changes no e2e, connector or load code. The unit gate used the sharded script, not CI'",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-31T06:32:03Z",
+      "gateRun": [
+        {
+          "name": "unit tests + 100% line/branch coverage (includes domain/application purity tests)",
+          "command": "<scratchpad>/unit_parallel.sh (ADOPS_TEST_POSTGRES_DSN set; 6559 passed, 1 skipped, coverage 100%)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "marker tests, checked for skips",
+          "command": "pytest tests/unit/infrastructure/test_staging_load.py tests/unit/infrastructure/test_mongo_batches.py -k 'marker or prove or proven or proving' (12 passed, 0 skipped)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff check",
+          "command": "uv run ruff check .",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff format (13 changed files)",
+          "command": "uv run ruff format --check <changed files>",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "lockfile",
+          "command": "uv lock --check; uv sync --locked --dry-run",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "wheel build + CI template file list",
+          "command": "uv build --wheel -o <scratchpad folder>, then compared with the file lists in ci.yml (0 of 81 missing)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "site build + link check",
+          "command": "uv run python scripts/build_site.py",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "list-leftover-staging-copies",
+        "dimensionScores": [
+          {
+            "dimensionId": "marker-proven-by-real-loads",
+            "score": 10,
+            "pass": true,
+            "evidence": "Real dlt loads are read back on both DuckDB and Postgres: SQL, Branch SQL, MongoDB-style (shop.staged()), and a dlt-written load into the old shared schema with two Steps. The killed-load test stops Load.start_new_jobs and asserts 0 rows in the table and in _dlt_loads while the marker is already there. Beyond the criteria (10, not 9): a real direct load of a Step named customers_heavy shows the look-alike marker does occur in raw_shop and is ignored. 12 marker tests passed, none skipped."
+          },
+          {
+            "dimensionId": "rule-rejects-lookalikes",
+            "score": 9,
+            "pass": true,
+            "evidence": "test_leftover_staging.py builds plain, Branch and Shop-DB names with staging_schema/staging_pipeline_name plus dlt's own normalizer, including a marker dlt shortened. raw_heavy_x, br_x__raw_shop, br_x__raw_heavy_x, br_x__raw_shop__heavy_y, my_heavy_shop, no marker, NULL marker and mixed markers are separate cases. fullmatch and `markers and all(...)` close the listed holes. Not 10: the old shared names (heavy_shop) are typed by hand, not built by the naming code."
+          },
+          {
+            "dimensionId": "listing-changes-nothing",
+            "score": 9,
+            "pass": true,
+            "evidence": "The adapter test compares all schemas, all rows and hashes of all Project files before and after, on both kinds. The command test compares file hashes on both kinds for dev, stage and prod. A missing DuckDB file creates nothing; a write on the read-only client fails; the Postgres listing finishes while the Warehouse lock is held. My own runs agreed: DuckDB file hash unchanged, no .lock, no new folder. Not 10: the Postgres command-level test compares schema names only; rows are compared at adapter level."
+          },
+          {
+            "dimensionId": "listing-is-complete-and-honest",
+            "score": 8,
+            "pass": true,
+            "evidence": "Exact printed text is asserted for both groups, both warnings and the empty case; the In Use text is asserted too. Vanished schema, _dlt_version without schema_name and a locked marker are tested. My Postgres run: heavy_shop, br_x__heavy_shop_abcde and heavy_Shop-DB_abcde were proven; an uncommitted DROP SCHEMA gave In Use after 12.4 s, exit 0, others still listed. Not 9: no listing test on both Warehouses names a plain old shared `heavy_<source>` copy as proven (heavy_b on Postgres and ODD_NAME on both cover it only indirectly), and exit 0 with only Not Proven schemas has no command-level test."
+          },
+          {
+            "dimensionId": "list-errors-are-distinct",
+            "score": 9,
+            "pass": true,
+            "evidence": "Exact-text tests cover a held DuckDB lock and a DuckDB file held by another process (busy), unreachable Postgres with a planted password, an unexpected error with a planted secret, and an unknown --env. WarehouseBusy is re-raised before the catch-all. I also tried a non-DuckDB file, a file without read permission and a folder at the Warehouse path: each gave 'Warehouse is unreachable', exit 1, no path or traceback. Not 10: the missing adops.yaml and missing secret messages are asserted loosely, and the help test does not assert --project."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "A marker the database user may not read is shown as plain Not Proven. In my Postgres run one schema was Not Proven for a limited user and proven for the owner, yet the text says 'adops never deletes these' and gives no permission hint.",
+        "answers": {
+          "rightProblem": "Yes. It replaces the hand-typed query at README.md:597, which misses names like heavy_Shop-DB_<token>; my DuckDB and Postgres runs listed that name as proven through its marker.",
+          "simplest": "Four small files, one per layer, and one 3-method port; none can go. Small overlap only: _has_marker_column is close to table_columns, and _quoted repeats the quoting in _drop_schema (both in warehouse_schemas.py).",
+          "reliable": "Nothing is stored or accumulates, and re-running is safe. Errors surface as busy, unreachable or In Use. 100 DuckDB schemas took 5.9 s. Locked schemas wait 10 s each, one after another, with no total limit.",
+          "fitsRepo": "Yes. Reuses scratch_client, list_schemas, for_read/hold and the error handling of drop_branch_command.py. The lock_timeout set_config call matches _blocking_advisory_lock in warehouse_lock.py."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "src/adops/domain/leftover_staging.py",
+          "src/adops/application/clean_staging.py",
+          "src/adops/infrastructure/staging_copy_admin.py",
+          "src/adops/interface/clean_staging_command.py",
+          "src/adops/infrastructure/warehouse_schemas.py",
+          "src/adops/infrastructure/environment_warehouse.py (for_read, _try_lock)",
+          "src/adops/infrastructure/warehouse_lock.py",
+          "src/adops/interface/drop_branch_command.py",
+          "README.md:597",
+          "docs/roadmaps/LESSONS.md does not exist",
+          "throwaway DuckDB Project: missing, normal, 100 schemas, held lock, garbage file, no read permission, read-only folder",
+          "throwaway Postgres database verify_h64 and role verify_h64_r (both dropped afterwards): limited user, owner, uncommitted DROP SCHEMA, held Warehouse lock"
+        ]
+      }
+    },
+    {
+      "phaseId": "delete-proven-staging-copies",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-31T07:03:03Z",
+      "baseRef": "732f8c6a3f9fb39f052e53fbb5c5ad756c647955",
+      "baseDirty": true,
+      "notes": "dirty at start: phase 1 work (uncommitted, see its row) and docs/roadmaps/agentic-dataops memory files, .DS_Store files. Phase 1 files copied to scratchpad/base-p2 for diffing | Implemented: --delete on adops clean-staging. Port gains readable_during_a_run and drop -> DropOutcome (gone / not proven / in use / failed); the adapter re-reads name and marker inside drop. Postgres lists before asking for the Warehouse lock (300 s wait), DuckDB lists once under it. _drop_schema renamed drop_schema. Not Proven text now also says this user may not read the proof. DROP ... CASCADE also drops views that read from a dropped copy, as an ordinary staged load already does. | Read the notes, the 3 changed source files whole, the warehouse_schemas.py diff and the 4 changed test files: more than the ~400-line guide, because a drop cannot be undone. Unit suite: 6640 passed, 1 skipped, 100% line and branch coverage. NOT RUN, so not passed: both Docker e2e jobs, all connector",
+      "unplannedFiles": [],
+      "completedAt": "2026-12-31T07:14:31Z",
+      "gateRun": [
+        {
+          "name": "unit+coverage",
+          "command": "scratchpad/unit_parallel.sh (whole tests/unit in shards, --cov, fail-under 100)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff",
+          "command": ".venv/bin/ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "lock-file",
+          "command": "uv lock --check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "wheel",
+          "command": "uv build --wheel -o <scratchpad>/v2-wheel",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "site-build",
+          "command": "uv run python scripts/build_site.py",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "delete-proven-staging-copies",
+        "dimensionScores": [
+          {
+            "dimensionId": "only-proven-schemas-can-be-dropped",
+            "score": 9,
+            "pass": true,
+            "evidence": "_drop_if_proven (staging_copy_admin.py) re-reads the markers and runs judge_schema on the full name before drop_schema. Tests on real DuckDB and Postgres compare every survivor's rows, call drop directly with raw_heavy_x, br_x__raw_shop, raw_shop and heavy_users_daily, change the marker after the listing, and cover mixed/NULL markers, odd names and a case-only neighbour. I also ran the real CLI with stdin closed on throwaway databases of both kinds: br_x__raw_heavy_y and br_x__raw__heavy_y with a valid marker survived too, and I found no path that drops an unproven schema. Not 10: on Postgres, CASCADE also removed my own view analytics.v, which read from a dropped copy, and the output did not mention it."
+          },
+          {
+            "dimensionId": "warehouse-lock-discipline",
+            "score": 9,
+            "pass": true,
+            "evidence": "Event order is asserted for both kinds, as are the 300 s wait and drop-branch's 1800 s. The no-request case is tested with the fake lock (no events) and a real shared advisory lock. Waiting for a load, the wait running out, and release after success, failed drop, timed-out drop and unexpected error are tested on real Warehouses. A run steps aside from its lock only while waiting for the Heavy Read Slot, before it opens a Staging Copy, so that gap is safe. Not 10: when I terminated the lock's Postgres session mid-delete, another run took the lock and delete still dropped the remaining copies with exit 0. Read strictly, 'a drop can happen without the lock' would put this below 9. I kept 9 because it needs a killed session, warehouse_lock never detects that for any holder, and only proven copies are exposed, never visible tables."
+          },
+          {
+            "dimensionId": "leftover-in-use-cannot-hang-the-delete",
+            "score": 8,
+            "pass": true,
+            "evidence": "_in_warehouse sets lock_timeout before any work, and a test reads back 10s before each list, marker look-up and drop. Tests cover a reading transaction and an ACCESS EXCLUSIVE marker lock on the first of three leftovers, the other two dropped, the Warehouse lock free, and a lone blocked schema never asking for it. With the real 10 s limit my CLI run took 13.1 s in total. Not 9: Postgres applies lock_timeout to each lock, not to the whole statement. With a 0.5 s limit and six tables released 0.4 s apart, one drop took 2.4 s, so the true bound is about 10 s per table: finite, but not 'about 10 seconds per schema'."
+          },
+          {
+            "dimensionId": "partial-failure-is-reported-exactly",
+            "score": 8,
+            "pass": true,
+            "evidence": "First, middle and last failures are tested on real Postgres with printed names compared to the schemas left. Missing permission, a connection lost after one drop, exit codes, retry text and distinct secret-free messages are tested. Not 9: drop() returns FAILED on any error without looking again. When I injected an error just after heavy_b's DROP had committed, the output said 'Not dropped, because the Warehouse did not complete the drop: heavy_b' although it was gone. The window is very small and a second run corrects it. Fix: on an error check whether the schema still exists, and if that is unknown say the result is unknown."
+          },
+          {
+            "dimensionId": "delete-is-repeatable-and-leaves-no-trace",
+            "score": 8,
+            "pass": true,
+            "evidence": "On both kinds and for dev, stage and prod, a second delete exits 0 with nothing left, and .adops file hashes are identical before and after. A missing DuckDB file leaves no folder or .lock file. An in-use schema is dropped on the second run, and the next staged load after a delete swaps in correct rows. Two deletes I started together both exited 0, the second finding nothing. Not 9: the rule says nothing changes except the proven leftovers, but on Postgres CASCADE also removes views in other schemas that read from them."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "On Postgres, DROP ... CASCADE silently removes a user's view in another schema that reads a dropped copy (tried: analytics.v vanished, exit 0, not named in the output). Say so in --help and the docs, or name such views.",
+        "answers": {
+          "rightProblem": "Yes. It replaces a hand-typed DROP SCHEMA with a drop that checks name and marker itself (_drop_if_proven, staging_copy_admin.py). My CLI runs on both kinds removed all real leftovers and kept every raw and unproven schema.",
+          "simplest": "Close to minimal: one port, one adapter, one command. ProjectStaging in clean_staging_command.py is a thin two-method wrapper that could go. The skip/in_use passing earns its place: a blocked schema is not waited for twice.",
+          "reliable": "Reruns, partial failure and two deletes at once work. Nothing is stored; sizes below are lock use and hold time. Weak spots: a lost lock session is not noticed, and an error after a committed drop is reported as not dropped.",
+          "fitsRepo": "Reuses for_repair, scratch_client, list_schemas and the renamed drop_schema (warehouse_schemas.py). CASCADE matches what a staged load's clear() already does (staging_load.py:220). Same command shape as drop-branch."
+        },
+        "sizeChecks": [
+          {
+            "what": "Postgres locks taken by one DROP SCHEMA CASCADE (shared lock table; nothing is stored)",
+            "math": "32 locks measured for a real 3-table copy, about 11 per table; an estimated MongoDB copy with 50 child tables x 11 = about 550",
+            "limit": "max_locks_per_transaction 64 x max_connections 100 = 6400 slots (values read from the test Postgres); each schema is a separate statement",
+            "ok": true
+          },
+          {
+            "what": "Time the Warehouse-wide lock keeps new runs waiting during a delete",
+            "math": "100 small leftovers took 9.6 s for the whole command (measured, local Postgres), about 0.1 s each; 10 blocked single-holder leftovers (estimate) x 10 s = 100 s more",
+            "limit": "1800 s, a run's own wait for the lock (DEFAULT_LOCK_TIMEOUT)",
+            "ok": true
+          }
+        ],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "src/adops/application/clean_staging.py",
+          "src/adops/infrastructure/staging_copy_admin.py",
+          "src/adops/interface/clean_staging_command.py",
+          "src/adops/infrastructure/warehouse_lock.py (_warehouse_wide_lock, _pipeline_lock step_aside)",
+          "src/adops/infrastructure/heavy_read_slot.py:136 and src/adops/application/run_pipeline.py (_take_heavy_slot runs before sync opens a Staging Copy)",
+          "src/adops/infrastructure/staging_load.py:220 (clear uses CASCADE)",
+          "tests/unit/interface/test_drop_branch_command.py:246 (1800 s)",
+          "<scratchpad>/v2-attack/test_attack.py and test_size.py: 12 scratch tests on throwaway DuckDB files and Postgres databases",
+          "docs/roadmaps/LESSONS.md does not exist"
+        ]
+      }
+    },
+    {
+      "phaseId": "document-clean-staging-and-open-pr",
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "startedAt": "2026-12-31T08:07:08Z",
+      "baseRef": "732f8c6a3f9fb39f052e53fbb5c5ad756c647955",
+      "baseDirty": true,
+      "notes": "dirty at start: phase 1 and 2 work (uncommitted), docs/roadmaps/agentic-dataops memory files, .DS_Store files | changed: README, ADR-0018, GLOSSARY, promotion.md, upgrade-a-server.md, ADR-0017 sentence, --delete help text (names dropped views); pushed with the user's yes, PR #21 open, not merged; ci 52972626001 all 8 jobs green first run on 77d7c4f",
+      "unplannedFiles": [
+        "src/adops/interface/clean_staging_command.py"
+      ]
+    }
+  ]
+}

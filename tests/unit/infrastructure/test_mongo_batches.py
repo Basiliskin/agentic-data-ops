@@ -17,6 +17,7 @@ from adops.domain.accepted_change_record import AcceptedChangeRecord, parse_chan
 from adops.domain.branch_environment import SchemaLayout
 from adops.domain.checks import CheckName, CheckStatus
 from adops.domain.document_shape import ChildLoadFacts, CollectionKind, DocumentTally
+from adops.domain.leftover_staging import StagingVerdict, judge_schema
 from adops.domain.pii import PiiTreatment, SampledPiiCount
 from adops.domain.pipeline import SyncStep
 from adops.infrastructure import dlt_sync, pii_sample, staging_load
@@ -274,6 +275,16 @@ def test_a_heavy_collection_and_its_child_table_load_into_staging_copies_then_sw
     assert shop.count("raw_shop.orders__items") == 14
     assert shop.rows("SELECT min(sku) FROM raw_shop.orders__items") == [("s11",)]
     assert_no_staging_left(shop)
+
+
+def test_a_staged_collection_leaves_a_marker_that_proves_its_staging_copy(shop):
+    shop.mongo.add("orders", orders(2))
+
+    shop.staged()
+
+    found = shop.rows(f"SELECT DISTINCT schema_name FROM {COPY}._dlt_version")
+    assert found == [("adops_shop_orders_heavy",)]
+    assert judge_schema(COPY, [name for (name,) in found]) is StagingVerdict.PROVEN
 
 
 def test_a_staged_double_underscore_collection_becomes_visible_with_its_rows(shop):

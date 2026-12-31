@@ -135,3 +135,5 @@
 - 2026-12-28 | horizon 62 | completed | 3 phases | one-row check before a SQL Sync, only usable cursor indexes count; PR #20 merged to main as f8b8e25, ci 52446768014 and pages 52446768010 green; released as 0.18.0 in horizon 63
 - 2026-12-30 | horizon 63 | planned | 2 phases | lite path, gate passed (0 blockers, 1 major fixed) | release 0.18.0 (h62): corrected upgrade notes, then push, CI, tag and PyPI; ask before the push and before the tag
 - 2026-12-30 | horizon 63 | completed | 2 phases | 0.18.0 released (h62): tag v0.18.0 on f2704a8, ci 52729997873, pages 52729997773, release 52751090416 green first run
+- 2026-12-31 | horizon 64 | planned | 3 phases | lite path, gate passed (0 blockers, 1 major fixed) | `adops clean-staging`: list and safely delete leftover Staging Copies (MAP #64); one pull request, no release
+- 2026-12-31 | horizon 64 | completed | 3 phases | `adops clean-staging` lists and drops leftover Staging Copies; PR #21, ci 52972626001 green first run; not released

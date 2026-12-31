@@ -194,7 +194,7 @@ An Environment's or Branch Environment's Warehouse, opened for one purpose: a ru
 _Avoid_: warehouse connection, session, context
 
 **Warehouse lock**:
-The lock every Warehouse-writing run takes on one Warehouse before it writes. On DuckDB it is one lock per Warehouse file, so one run at a time. On Postgres a run of one Pipeline takes that Pipeline's **Pipeline Lock**, and runs of different Pipelines go on at once; `adops drop-branch` and saving the Settings Marker take it for the whole Warehouse and wait for every running Pipeline. A run waits up to 30 minutes for it, then fails without retry. Branch runs and Drop use stage's lock.
+The lock every Warehouse-writing run takes on one Warehouse before it writes. On DuckDB it is one lock per Warehouse file, so one run at a time. On Postgres a run of one Pipeline takes that Pipeline's **Pipeline Lock**, and runs of different Pipelines go on at once; `adops drop-branch`, `adops clean-staging --delete` (from the release after 0.18.0) and saving the Settings Marker take it for the whole Warehouse and wait for every running Pipeline. A run waits up to 30 minutes for it, then fails without retry; `adops clean-staging --delete` gives up after 5 minutes. Branch runs and Drop use stage's lock.
 _Avoid_: mutex, run lock, concurrency limit
 
 **Pipeline Lock**:
@@ -414,8 +414,12 @@ The note an Incremental table gets when its cursor column or field leads no usab
 _Avoid_: missing index check
 
 **Staging Copy**:
-The hidden schema `heavy_<source>_<token>` (with the Branch prefix in a Branch) that a Full Refresh table of a SQL or MongoDB Source, light or heavy, is read into before anyone can see it (up to 0.16.0, only a heavy one). The five-character token comes from the Pipeline, Step and Source names, so every Step has a schema of its own and no run can drop another run's rows. The Checks run on it; a Swap then makes it visible, and it is dropped after the Swap or when the Step fails. If it could not be dropped, the Step's next staged load drops it; after the Step is renamed or removed it is dropped by hand. Community tables, Incremental tables and light tables reloaded after a `pii` or redaction change never use one.
+The hidden schema `heavy_<source>_<token>` (with the Branch prefix in a Branch) that a Full Refresh table of a SQL or MongoDB Source, light or heavy, is read into before anyone can see it (up to 0.16.0, only a heavy one). The five-character token comes from the Pipeline, Step and Source names, so every Step has a schema of its own and no run can drop another run's rows. The Checks run on it; a Swap then makes it visible, and it is dropped after the Swap or when the Step fails. If it could not be dropped, the Step's next staged load drops it; after the Step is renamed or removed, `adops clean-staging --delete` drops it (from the release after 0.18.0). Community tables, Incremental tables and light tables reloaded after a `pii` or redaction change never use one.
 _Avoid_: staging table, shadow table, `_staging` schema (dlt's own, emptied at each load)
+
+**Staging Marker**:
+The proof inside a schema that adops made it as a Staging Copy: the pipeline names dlt writes to its `_dlt_version` table, every one of which starts with `adops_` and ends with `_heavy`. `adops clean-staging` (from the release after 0.18.0) drops a schema only when its name and its Staging Marker both fit, because a Step named `orders_heavy` leaves the same marker in its raw schema. A `heavy_...` schema without this proof is **Not Proven** and is never dropped.
+_Avoid_: tag, label, ownership flag
 
 **Swap**:
 The one transaction that replaces a visible table's rows with its Staging Copy's after every Check has passed: add any new columns, empty the visible table, insert the Staging Copy's rows by column name. It keeps the table itself, so its views and grants survive. A MongoDB collection's Child tables are swapped in the same transaction. A missing Staging Copy empties the visible table only when the read had no rows; after a read with rows it fails the Swap, and every table keeps yesterday's rows.

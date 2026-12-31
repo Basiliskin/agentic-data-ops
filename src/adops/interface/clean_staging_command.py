@@ -1,0 +1,172 @@
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+from adops.application.clean_staging import (
+    DeletedStagingCopies,
+    FoundStagingCopies,
+    StagingCopies,
+    delete_staging_copies,
+    list_staging_copies,
+)
+from adops.application.connection_check import WAREHOUSE_BUSY, WAREHOUSE_UNREACHABLE
+from adops.application.environment_warehouse import EnvironmentWarehouse, Opener
+from adops.application.ports import (
+    ResolvedWarehouse,
+    WarehouseBusy,
+    WarehouseLocked,
+    WarehouseUnreachable,
+)
+from adops.application.run_pipeline import pick_environment
+from adops.application.secrets import MissingSecretError
+from adops.domain.assistant_access import DEV
+from adops.domain.errors import PipelineValidationError
+from adops.domain.loader import load_project_settings
+from adops.infrastructure.staging_copy_admin import SCHEMA_LOCK_SECONDS, WarehouseStagingCopies
+from adops.interface import run_command
+from adops.interface.run_command import ProjectFileError, fail
+
+# Shorter than a run's own wait for the lock, so runs queued behind a delete outlast it.
+DELETE_LOCK_SECONDS = 5 * 60
+
+NO_WAREHOUSE = (
+    "The {environment} Warehouse file does not exist yet, so there is nothing to {action}."
+)
+SCOPE = (
+    "Looked through the whole {environment} Warehouse, including schemas of other Environments "
+    "and Projects that share it."
+)
+NONE_PROVEN = (
+    "No leftover Staging Copy that adops can prove it made was found among the schemas this "
+    "database user can see."
+)
+PROVEN = "Staging Copies that adops can prove it made:"
+MAY_BE_LOADING = (
+    "A listed copy may be in use by a load that is running now. Add --delete to drop the ones no "
+    "run is using."
+)
+DROPPED = "Dropped Staging Copies:"
+NOT_PROVEN = (
+    "Not proven: named like a Staging Copy, but adops cannot prove it made them, or this database "
+    "user may not read the proof. adops never deletes these, so check them yourself:"
+)
+IN_USE = (
+    f"In use: another database session kept these locked for {SCHEMA_LOCK_SECONDS:g} seconds, "
+    "so adops could not check them:"
+)
+IN_USE_NOT_DROPPED = (
+    "In use and not dropped: another database session kept these locked for "
+    f"{SCHEMA_LOCK_SECONDS:g} seconds:"
+)
+DROP_FAILED = "Not dropped, because the Warehouse did not complete the drop:"
+TRY_AGAIN = "Run the same command again to try the ones that were not dropped."
+
+
+def clean_staging(
+    env: Annotated[str, typer.Option("--env", help="Environment from adops.yaml.")] = DEV,
+    delete: Annotated[
+        bool,
+        typer.Option(
+            "--delete",
+            help="Drop the copies adops can prove it made, and any view that reads from them, "
+            "without asking. Waits up to 5 minutes for running Pipelines.",
+        ),
+    ] = False,
+    project: Annotated[Path, typer.Option(help="Project folder.")] = Path("."),
+) -> None:
+    """List Staging Copies left in a Warehouse by renamed or removed Steps.
+
+    A Staging Copy is the hidden heavy_... schema a table loads into before its rows become
+    visible. Nothing is changed without --delete. --env stage covers Branch Environments too.
+    """
+    try:
+        copies = open_project_staging(project.resolve(), env)
+        result = copies.delete(DELETE_LOCK_SECONDS) if delete else copies.list()
+    except PipelineValidationError as error:
+        fail(*error.problems)
+    except (ProjectFileError, MissingSecretError, WarehouseLocked) as error:
+        fail(str(error))
+    except WarehouseBusy:
+        fail(f"Environment {env}: {WAREHOUSE_BUSY}")
+    except WarehouseUnreachable:
+        fail(f"Environment {env}: {WAREHOUSE_UNREACHABLE}")
+    except Exception as error:
+        # Only the type: an unexpected error was never redacted and may hold a secret.
+        doing = "deleting" if delete else "listing"
+        fail(f"unexpected {type(error).__name__} while {doing} Staging Copies")
+    if result is None:
+        typer.echo(NO_WAREHOUSE.format(environment=env, action="delete" if delete else "list"))
+        return
+    if isinstance(result, FoundStagingCopies):
+        _echo(env, _listed(result))
+        return
+    _echo(env, _deleted(result))
+    if not result.complete:
+        raise typer.Exit(1)
+
+
+@dataclass(frozen=True)
+class ProjectStaging:
+    """The Staging Copies in the Warehouse of one of the Project's Environments."""
+
+    opening: EnvironmentWarehouse
+    copies: StagingCopies
+
+    def list(self) -> FoundStagingCopies | None:
+        return list_staging_copies(self.opening, self.copies)
+
+    def delete(self, wait: float) -> DeletedStagingCopies | None:
+        return delete_staging_copies(self.opening, self.copies, wait)
+
+
+def open_project_staging(project: Path, environment: str) -> ProjectStaging:
+    settings = load_project_settings(run_command.read_settings(project))
+    env = run_command.project_env(project)
+    opening = run_command.build_environment_warehouse(
+        project, settings, environment, None, Opener.PERSON, env=env
+    )
+    owner = pick_environment(settings.environments, environment)
+    warehouse = run_command.resolve_environment_warehouse(owner, env)
+    copies = build_staging_copies(project, owner.warehouse.type, warehouse, environment=environment)
+    return ProjectStaging(opening, copies)
+
+
+def build_staging_copies(
+    project: Path,
+    warehouse_kind: str,
+    warehouse: ResolvedWarehouse,
+    *,
+    environment: str,
+) -> StagingCopies:
+    return WarehouseStagingCopies(project, warehouse_kind, warehouse, environment=environment)
+
+
+def _echo(environment: str, parts: list[str]) -> None:
+    typer.echo("\n\n".join([SCOPE.format(environment=environment), *parts]))
+
+
+def _listed(found: FoundStagingCopies) -> list[str]:
+    proven = f"{_group(PROVEN, found.proven)}\n{MAY_BE_LOADING}" if found.proven else NONE_PROVEN
+    return [proven, *_groups((NOT_PROVEN, found.not_proven), (IN_USE, found.in_use))]
+
+
+def _deleted(result: DeletedStagingCopies) -> list[str]:
+    parts = _groups(
+        (DROPPED, result.dropped),
+        (NOT_PROVEN, result.not_proven),
+        (IN_USE_NOT_DROPPED, result.in_use),
+        (DROP_FAILED, result.failed),
+    )
+    if not result.complete:
+        return [*parts, TRY_AGAIN]
+    return parts if result.dropped else [NONE_PROVEN, *parts]
+
+
+def _groups(*groups: tuple[str, tuple[str, ...]]) -> list[str]:
+    return [_group(heading, schemas) for heading, schemas in groups if schemas]
+
+
+def _group(heading: str, schemas: tuple[str, ...]) -> str:
+    return "\n".join([heading, *(f"  {schema}" for schema in schemas)])

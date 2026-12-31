@@ -5,6 +5,7 @@ import typer
 from adops import __version__
 from adops.interface.accept_schema_command import accept_schema
 from adops.interface.backfill_command import backfill
+from adops.interface.clean_staging_command import clean_staging
 from adops.interface.drop_branch_command import drop_branch
 from adops.interface.init_command import init
 from adops.interface.mcp_server import assistant_run, mcp
@@ -22,6 +23,7 @@ app.command()(backfill)
 app.command()(validate)
 app.command()(accept_schema)
 app.command()(drop_branch)
+app.command()(clean_staging)
 app.command()(mcp)
 app.command(hidden=True)(assistant_run)
 app.command()(server_recover)

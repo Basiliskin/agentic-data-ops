@@ -1,23 +1,23 @@
 # MAP — agentic-dataops
 
 **Goal (vision.md):** ship v1 of `adops`, an open-source CLI/library that turns YAML Pipelines (Sync, dbt Transform, Reverse Sync) into runs operated by the user's own Assistant — **v1 recorded as reached at horizon 48**; later horizons extend and harden what already works.
-**Generated:** 2026-12-28 · **Ordering:** unblocks-the-most-first, ties toward retiring an open question, then the earliest visible capability · **User goal text:** none.
+**Generated:** 2026-12-30 · **Ordering:** unblocks-the-most-first, ties toward retiring an open question, then the earliest visible capability · **User goal text:** none.
 This is a regenerated view, not a plan. Only "Where the project stands" and "Done" are fact; every candidate is a guess until PLAN turns it into a horizon.
 
 ## Where the project stands
 
-All 61 horizons are complete and on main. Nothing is in flight, and nothing on main is unreleased: adops 0.17.0 is on PyPI. v1 is reached, so what remains is open-ended hardening, and project memory supports only three more themes. No next horizon is briefed: the work in `next-horizon-brief.md` shipped as horizon 61.
+All 63 horizons are complete and on main. Nothing is in flight or unreleased: adops 0.18.0 is on PyPI. v1 is reached, and the later work the vision names has shipped too. Project memory supports only three more themes, all small or unsettled. No next horizon is briefed.
 
 ## The ordered path
 
 | # | What | Delivers | Unblocks | Status / Confidence |
 |---|---|---|---|---|
-| 1–61 | Horizons 1–61 | See **Done** | — | done — fact |
-| 62 | Measure Source tables without needless full scans | A big SQL table is no longer counted row by row more often than its Checks need. On MongoDB, only an index that can serve the cursor query counts as a cursor index. | open questions h43 (Mongo index kinds), h43 and h44 (exact row count); deferrals in h43–h46, h55, h57 | candidate — likely (the SQL half needs a design choice that keeps the row Checks exact; the MongoDB half is ready) |
-| 63 | Safe clean-up of leftover Staging Copies | A person can find and remove staging schemas left by renamed or removed Steps without judging names by hand, and a test covers any query the docs show next to a `DROP`. | deferrals in h60 and h61; the untested README query found in the 0.17.0 release | candidate — possible (blocked by: a design for proving a schema is adops' own leftover; your choice of a command or automatic clean-up) |
-| 64 | Branch slice for heavy Sync Steps | A pull request that changes a heavy Sync Step reads a bounded part of the table, with whole-table Checks marked as skipped. | open question h43; deferrals in h43–h47 | candidate — speculative (blocked by: how a slice fits ADR-0013 Checks, Defer and the Branch re-sync rule) |
+| 1–63 | Horizons 1–63 | See **Done** | — | done — fact |
+| 64 | Safe clean-up of leftover Staging Copies | adops shows, and safely removes, hidden staging schemas left by renamed or removed Steps. Today a person runs a query, judges the names and types a `DROP SCHEMA`. | deferrals in h60 and h61; part of the untested README query (h61, h63) | candidate — possible (blocked by: a design that proves a schema is a leftover and not in use; your choice of a command or automatic clean-up) |
+| 65 | Automatic guards for releases and upgrade notes | A release refuses to publish unless CI is green on the tagged commit. Tests catch a broken README link or a wrong clean-up query. The outdated ADR-0017 line is fixed. | deferrals in h61 and h63: `release.yml` does not check CI; README wording, SQL and anchors are untested; the ADR-0017 fix | candidate — possible (nothing blocks it; small enough to fold into other work) |
+| 66 | Branch slice for heavy Sync Steps | A pull request that changes a heavy Sync Step reads about 100,000 rows, with whole-table Checks marked as skipped. | open question h43; deferrals in h43, h44, h46, h47, h62 | candidate — speculative (blocked by: how a slice fits ADR-0013 Checks, Defer and the Branch re-sync rule; a user who needs it) |
 
-**Why this order:** the first theme answers the most open questions, and part of it is small and ready. Both gaps were checked in the code on 2026-12-28: `cursor_indexed` accepts an index of any kind, and a Full Refresh of a SQL table runs an exact count both before the read and during the load. The clean-up is second because it closes two deferrals but needs a design. The Branch slice is last: it is the largest and least settled, and no user has asked for it. None depends on another, so they can be reordered freely.
+**Why this order:** no remaining theme unlocks many others, so the order is weak. Clean-up is first because the gap is real today, and since 0.17.0 every Full Refresh table of a SQL or MongoDB Source goes through a Staging Copy. The guards are second: ready and small, but insurance, since no bad release has come from the gap. If clean-up goes first, the query to test may change. The Branch slice is last: its rules are unsettled, partial data can hide real problems, and nobody has asked for it.
 
 ## Done
 
@@ -82,17 +82,18 @@ All 61 horizons are complete and on main. Nothing is in flight, and nothing on m
 - **h59** (2026-12-26) — 2 phases | 0.16.0 released (h57 + h58): tag v0.16.0 on 85ea42f, ci 51975990798, pages 51975990854, release 51978556217 green first run
 - **h60** (2026-12-27) — 6 phases | small Full Refresh tables keep yesterday's rows; PR #19 merged to main ef061c8, all 8 CI jobs green first run (52080965043); no release
 - **h61** (2026-12-28) — 2 phases | 0.17.0 released (h60): tag v0.17.0 on 7a7782d, ci 52157938989, pages 52157939019, release 52239614627 green first run
+- **h62** (2026-12-28) — 3 phases | one-row check before a SQL Sync, only usable cursor indexes count; PR #20 merged to main f8b8e25, CI green
+- **h63** (2026-12-30) — 2 phases | 0.18.0 released (h62): tag v0.18.0 on f2704a8, ci 52729997873, pages 52729997773, release 52751090416 green first run
 
 ## Open questions blocking the path
 
-- *Should Mongo `cursor_indexed` count only ascending/descending keys?* (h43) → gates **#62**
-- *Can the exact SQL row count before a Sync be replaced without weakening `source_rows`?* (h43, h44) → gates **#62**
-- *How do 100,000 sampled rows fit the Built-in Checks, Defer and the Branch re-sync rule?* (h43) → gates **#64**
+- *How do 100,000 sampled rows fit the Built-in Checks, Defer and the Branch re-sync rule?* (h43) → gates **#66**
 - *Accuracy of the disk-space multiplier* (h44), *wall-clock test asserts* (h45), *float and decimal hashes that do not join* (h50) → no candidate; known limits until someone meets them.
-- Twelve other open lines in `blockers.md` look answered by later horizons but are not marked resolved: three from h37, seven from h43, the DuckDB lock line from h44, and the file-split line from h50. This was judged from the recorded decisions, not re-tested. It is housekeeping for the next PLAN run.
+- Twelve other open lines in `blockers.md` look answered by later horizons but are not marked resolved: three from h37, seven from h43, the DuckDB lock line from h44, and the file-split line from h50. This was judged from the recorded decisions, not re-tested. The weakest match is the h37 line about stale-load replay for MongoDB. It is housekeeping for the next PLAN run.
 
 ## Beyond current visibility
 
-- Past these three themes the direction is unclear. No user feedback or demand is recorded, so a longer list would be padding. The most useful input is a new goal, or feedback from someone running adops on real data.
-- Needs you to change a recorded decision first: publishing the site only after PyPI has the new version (h31 chose deploy on every push to main), and stopping `accept-schema` on one MongoDB table from replaying a neighbour's leftover rows (h60 kept it as a documented gap).
+- Past these three themes the direction is unclear. No user feedback is recorded, and GitHub has no open issues or pull requests (checked 2026-12-30), so a longer list would be padding. The most useful input is a new goal, or feedback from someone running adops on real data. It could outrank all three.
+- Needs you to change a recorded decision first: publishing the site only after PyPI has the new version (h31 chose deploy on every push to main; the site was ahead by about 2 hours for 0.18.0 and 11 hours for 0.17.0), and stopping `accept-schema` on one MongoDB table from replaying a neighbour's leftover rows (h60 kept it as a documented gap).
+- Waiting for a request: throttling heavy reads, a separate DuckDB staging file, file Sources, CDC, secret stores, a big-data Warehouse (ADR-0019), the Analytics Agent (ADR-0010).
 - This tail is re-derived on every MAP run and gets sharper as horizons land.

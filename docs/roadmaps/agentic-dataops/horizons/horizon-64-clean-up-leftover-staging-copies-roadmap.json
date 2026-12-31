@@ -1,0 +1,978 @@
+{
+  "task": "Add an adops command that lists leftover Staging Copy schemas in one Environment's Warehouse and, only with an explicit delete option, drops the ones adops can prove it made; replace the manual clean-up in the docs; end as one tested pull request.",
+  "analysis": {
+    "objective": "Give a person one adops command that lists the leftover Staging Copies in one Environment's Warehouse (Postgres or DuckDB) and, only when they add an explicit delete option, drops the ones adops can prove it made, replacing the hand-typed query and DROP SCHEMA in the docs.",
+    "successDefinition": "On both Postgres and DuckDB, tests against real Warehouses show that: (1) the plain command changes nothing and lists every Staging Copy left by a renamed or removed Step, with or without a Branch prefix, and the old shared `heavy_<source>` schema; (2) with the delete option it drops exactly the schemas that have a Staging Copy name AND a Staging Marker, judged again while the Warehouse-wide lock is held; (3) a user's own `heavy_users_daily`, a copy without a marker, and every schema starting `raw_` or `br_<branch>__raw_` still exist with their rows after a delete, and the first two are shown as not proven; (4) a delete waits for a running load and ends with a clear message, dropping nothing, if the lock never comes free, and a leftover that another program is using cannot make it hang; (5) a second delete succeeds and finds nothing. The marker is confirmed in tests for SQL and MongoDB loads and for the old shared schema. README, ADR-0018, GLOSSARY and docs/playbooks/upgrade-a-server.md name the command instead of the manual query and DROP. The work ends as one pull request with all CI jobs green (unit with 100% coverage, both e2e jobs, every connector job, Identifier Guard), merged only after asking, with no version bump, tag or release.",
+    "assumptions": [
+      "confirmed: Leftover Staging Copies are removed only when a person runs a command, never automatically.",
+      "confirmed: The plain command only lists; deleting needs an explicit delete option.",
+      "confirmed: This round ends as one tested pull request with all CI jobs green; merge only after asking; no version bump, tag or release.",
+      "The command is `adops clean-staging`, with `--env` (default dev, as in backfill and accept-schema), `--project` (default the current folder) and `--delete`.",
+      "`--delete` is the whole confirmation: there is no second yes/no question, so it also works in scripts.",
+      "There is no `--branch` option: Branch Staging Copies live in stage's Warehouse, so `--env stage` covers them. `adops drop-branch` keeps working as today.",
+      "The command covers the whole Warehouse of the chosen Environment. If several Environments or Projects share that Warehouse, their leftovers are listed and deleted too, because the names do not say which Environment made them. The output and README say so.",
+      "A schema is a proven leftover only if its full name has the Staging Copy shape and `_dlt_version` in it has at least one row, with every `schema_name` starting `adops_` and ending `_heavy`. This row is the Staging Marker.",
+      "The proof reads `_dlt_version`, not `_dlt_loads`: dlt writes `_dlt_version` before the rows and a `_dlt_loads` row only when the load completes, so a killed load may have only the first. A test confirms this.",
+      "The proof checks only the start and end of the marker name, not the exact Pipeline and Step, because dlt shortens names over 64 characters in the middle (checked: the `_heavy` ending survives).",
+      "The list shows leftovers adops can delete, similar names that are not proven, and, when it happens, schemas in use that could not be checked within 10 seconds. It shows names only.",
+      "The not-proven group includes any `heavy_...` schema without a marker, such as `heavy_users_daily` or a copy whose load died before dlt wrote the marker. No option forces its deletion.",
+      "The old shared `heavy_<source>` schema (0.15.0 and earlier) is covered by the same marker rule. The Warehouse-wide lock also shuts out runs of those older versions, so it is safe to drop while the lock is held.",
+      "On Postgres the plain list takes no lock and works during a run. A copy that a run is using at that moment can appear, so the output says that a listed copy may be in use and that delete waits for runs to finish.",
+      "On DuckDB the plain list tries the existing lock once and says the Warehouse is busy, try again later, if a run holds it. It never creates a lock file or a Warehouse file; a missing Warehouse file means nothing to list.",
+      "Delete takes the existing Warehouse-wide lock (`for_repair`) and waits up to 5 minutes, less than the 30 of `drop-branch`, because a waiting delete holds back new Postgres runs. On Postgres it asks for the lock only when a first list finds a proven leftover. It judges the leftovers again under the lock.",
+      "While that lock is held, every proven Staging Copy is garbage, even one of a current Step, so delete does not compare with current Steps. Both places where a run steps aside from its lock come before it opens a Staging Copy (checked in run_pipeline.py).",
+      "Each leftover is tried once, with a 10-second limit on Postgres when another session is using it. If any drop fails, the others still go ahead, and the command ends with exit code 1 naming what was dropped and what was not.",
+      "Finding nothing, or only not-proven schemas, is a success (exit code 0). A busy, locked or unreachable Warehouse, or a delete that skipped a schema in use, is an error, and the message holds no driver text.",
+      "The leftover rule is pure domain code. The command reuses the existing schema listing and dropping, but not through stage's local dlt state folder, so cleaning dev or prod never stamps or moves that folder.",
+      "The README's new text says the command comes with the next release, because it is not in 0.18.0. ADR-0018 gets a short addition for the new decision, which replaces horizon 61's manual query and DROP.",
+      "The unrelated one-line correction in ADR-0017 (the missing-index warning has shipped) goes along as its own commit."
+    ],
+    "risks": [
+      "Data loss: dropping a schema adops did not make cannot be undone. Name shape and Staging Marker must both hold, `raw_` names must be refused inside the drop path as well as in the list, and tests must cover a Source named `heavy_x` (`raw_heavy_x`) and a Step whose name ends in `heavy`, because its raw schema's marker also ends in `_heavy`.",
+      "The marker is measured only on DuckDB so far. If Postgres, MongoDB or the old shared schema write it differently, real leftovers would stay not proven. This must be tested before the rule is built on it.",
+      "The existing WarehouseSchemaAdmin opens the Warehouse through stage's dlt state folder and can move that folder aside when the Warehouse identity differs. Reusing it unchanged for another Environment could make stage or prod start with a fresh state folder.",
+      "A copy that a running load is using can appear in the plain list on Postgres, and someone could drop it by hand. The output must warn about this; `--delete` itself is protected by the lock.",
+      "If a run loses its lock connection in the middle of a load, a delete could drop its Staging Copy. The Swap then fails and Yesterday's Table stays, so the Step fails but no visible rows are lost.",
+      "DROP SCHEMA ... CASCADE also removes anything a person put inside a proven Staging Copy and any view built on it. The README must say so.",
+      "The Warehouse user may lack the right to see or drop some schemas, for example ones made by another role on Postgres. Such schemas may be missing from the list or not proven, or the drop may fail; the message must not claim that the Warehouse is clean.",
+      "A waiting delete on Postgres holds back new runs of every Pipeline until it finishes, as `drop-branch` does today.",
+      "ADRs, the GLOSSARY and playbooks go live on the website at merge, before the command is released, so readers on 0.18.0 could look for a command they do not have.",
+      "Conflict with a recorded decision: horizon 61 confirmed a manual query plus a hand-typed DROP. The user's new answers replace it, so README and ADR-0018 must change in the same pull request.",
+      "Listing DuckDB schemas while another program has the file open can fail; it must be reported as busy or unreachable, not as an empty list."
+    ],
+    "outOfScope": [
+      "Automatic clean-up during a run, a deploy or by a Server sensor: the user chose by command only.",
+      "An MCP tool for the Assistant: it would widen the agreed tool list, and a person should decide on deletes.",
+      "A registry table or any new record of Staging Copies: the Staging Marker already proves who made a schema.",
+      "A new lock or a change to how runs lock: the existing Warehouse-wide lock is enough.",
+      "An option to force deletion of not-proven schemas: adops cannot tell them from a user's own data.",
+      "Emptying old copies in `raw_<source>_staging` (left from 0.16.0 and earlier): these are `raw_` schemas that Incremental tables still use, so the README's manual step stays.",
+      "Dropping visible tables, raw schemas or `adops` rows of removed Steps: they hold real data or history, not Staging Copies.",
+      "Leftovers in a Warehouse the Project no longer uses after a Warehouse Switch: the command opens only the Warehouse the chosen Environment names today.",
+      "Making the DuckDB file smaller after a delete: DuckDB reuses the freed space but does not shrink the file (measured in horizon 44).",
+      "Changing how Staging Copies are named, loaded or swapped, or changing `drop-branch`: neither is needed for this command.",
+      "Version bump, tag and PyPI release: the user ended this round at a tested pull request.",
+      "Deleting leftover local dlt folders of removed Steps: the README names where they are; the command cleans only the Warehouse."
+    ],
+    "domainShape": "technical",
+    "domainShapeReason": "The objective is safe clean-up of adops's own hidden Warehouse schemas under its existing lock, which is maintenance of the tool's machinery and has no business rule.",
+    "ubiquitousLanguage": [
+      {
+        "term": "Staging Copy",
+        "meaning": "The hidden schema `heavy_<source>_<token>`, with the Branch prefix in a Branch, that a Full Refresh loads into before its rows become visible; up to 0.15.0 it was one shared `heavy_<source>`."
+      },
+      {
+        "term": "Leftover Staging Copy",
+        "meaning": "A Staging Copy that no run is using, usually because its Step was renamed or removed after a run was killed or its clean-up failed."
+      },
+      {
+        "term": "Staging Marker",
+        "meaning": "The row dlt writes to `_dlt_version` inside a Staging Copy, whose `schema_name` starts `adops_` and ends `_heavy`, which proves adops made the schema."
+      },
+      {
+        "term": "Not Proven",
+        "meaning": "A schema whose name looks like a Staging Copy but which has no Staging Marker, so adops shows it and never drops it."
+      },
+      {
+        "term": "In Use",
+        "meaning": "A schema with a Staging Copy name whose marker could not be read, or which could not be dropped, within 10 seconds because another database session holds it."
+      },
+      {
+        "term": "Warehouse-wide lock",
+        "meaning": "The existing exclusive lock that shuts out every Pipeline run in a Warehouse and that a delete holds while it finds and drops leftovers."
+      },
+      {
+        "term": "Swap",
+        "meaning": "The transaction that puts a Staging Copy's rows into the visible table, after which the Staging Copy is dropped."
+      },
+      {
+        "term": "Raw schema",
+        "meaning": "A schema starting `raw_`, with or without a Branch prefix, that holds real loaded data and must be impossible for this command to drop."
+      }
+    ]
+  },
+  "discoveryFindings": [
+    {
+      "area": "needs: Staging Marker name for SQL and MongoDB loads",
+      "finding": "present (read from code, not run). Both paths call pipeline.run on a bare DltResource: sql_table() for SQL, dlt.resource() in mongo_feed.py:270 for MongoDB. dlt 1.32 puts such a resource in the pipeline's default schema (extract.py:82-93, 184-203), named by make_schema_with_default_name(pipeline_name) (extract/utils.py:392). So schema_name is the pipeline name, never the source or resource name: `adops_<pipeline>_<step>-heavy` becomes `adops_<pipeline>_<step>_heavy`. This happens before any destination code, so it is the same on Postgres and DuckDB.",
+      "filePath": "src/adops/infrastructure/staging_load.py",
+      "implication": "One marker rule serves SQL, MongoDB, Postgres and DuckDB. Still assert it once per kind in a test, because it depends on dlt internals."
+    },
+    {
+      "area": "needs: Staging Marker survives name normalisation",
+      "finding": "present. dlt snake-cases the name, collapses repeated underscores and, above 64 characters, puts a hash in the middle (naming.py _trim_and_tag). The `adops_` start and `_heavy` end survive. The Pipeline and Step parts can be changed or cut.",
+      "filePath": ".venv/lib/python3.12/site-packages/dlt/common/normalizers/naming/naming.py",
+      "implication": "Check only the prefix and suffix, as the analysis says. Do not parse Pipeline or Step out of the marker or print them as exact names."
+    },
+    {
+      "area": "needs: Staging Marker in the old shared heavy_<source> schema",
+      "finding": "present. Commit b010918 (first tag v0.10.0) and v0.15.0 already used pipeline `adops_<pipeline>_<step>-heavy` and dropped the schema once no data table was left. If another Step's tables remained, v0.15.0 clear() deleted only its own rows from _dlt_version and _dlt_loads, so the remaining Steps' markers stayed. Since c959b58 (0.16.0) a new load drops only its own tables from the old schema and leaves the _dlt_ tables.",
+      "filePath": "src/adops/infrastructure/staging_load.py",
+      "implication": "The same marker rule covers the old shared schema. It can hold several schema_name values, so 'at least one row and every row matches' is the right test. The existing old-schema test (test_staging_load.py:725) builds a fake without _dlt_version, so a new test must load through open_staging into `heavy_shop`."
+    },
+    {
+      "area": "needs: marker is written before the rows",
+      "finding": "present. dlt first creates the empty schema (initialize_storage). Then one DDL transaction creates the tables and inserts the _dlt_version row (job_client_impl.py:313-349, 661-683; both Postgres and DuckDB declare supports_ddl_transactions). Load jobs start only after that (load.py initialize_package). _dlt_loads is written in complete_package, at the end.",
+      "filePath": ".venv/lib/python3.12/site-packages/dlt/destinations/job_client_impl.py",
+      "implication": "Read `_dlt_version`, not `_dlt_loads`. The only unmarked adops leftover is a schema that is still empty (killed between schema creation and the DDL commit). It holds no rows, so showing it as not proven is harmless."
+    },
+    {
+      "area": "conflict: _dlt_version.schema_name ending _heavy also occurs in raw schemas",
+      "finding": "Confirmed possible. A Step's own pipeline is `adops_<pipeline>_<step>` (dlt_sync.py _step_pipeline_name) and Step names match ^[a-z][a-z0-9_]*$. A Step named `orders_heavy` therefore writes `adops_<pipeline>_orders_heavy` into `raw_<source>._dlt_version`. The hyphen that separates the two pipeline names is lost in schema_name. No other marker column helps: staging runs set restore_from_destination=False, so dlt writes no _dlt_pipeline_state there.",
+      "filePath": "src/adops/infrastructure/dlt_sync.py",
+      "implication": "The marker alone must never allow a drop. Require the full-name shape as well, enforce both in the drop path, and test a raw schema whose only marker ends in _heavy."
+    },
+    {
+      "area": "conflict: Source names are not limited to a-z, 0-9 and _",
+      "finding": "SyncStep.source is only min_length=1 (pipeline.py:294) and Environment.sources is dict[str, ...] (environment.py:267). Staging loads turn dataset-name normalisation off, so a Source `Shop-DB` creates a schema literally named `heavy_Shop-DB_<token>`. The README and ADR regex (`heavy_[a-z0-9_]+_[a-z2-7]{5}`) would miss it. Before 0.16.0, outside a Branch, dlt normalised the name, so old shared schemas are snake_case (`my__shop` gave `heavy_my_shop`).",
+      "filePath": "src/adops/domain/pipeline.py",
+      "implication": "Use a shape such as `^(br_[a-z0-9]+(_[a-z0-9]+)*__)?heavy_.+$` with full match, and let the marker be the proof. The strict Branch part has no double underscore, so `br_x__raw_shop__heavy_y` and every raw_ name cannot match. Quote names when reading and dropping."
+    },
+    {
+      "area": "needs: list and drop schemas for any Environment",
+      "finding": "present in part. WarehouseSchemaAdmin.list_schemas and drop take any ResolvedWarehouse, but _pipeline() always opens through local_state_dir(project, STAGE) and calls ensure_warehouse_identity, which can stamp or move stage's folder. none_exist, in the same class, already uses scratch_client (temporary folder, no state touched). scratch_client works for any Environment, and all adops stores use it.",
+      "filePath": "src/adops/infrastructure/warehouse_schemas.py",
+      "implication": "Smallest change: make _in_warehouse use scratch_client and remove _pipeline and the warehouse_identity argument. That reuses _list_schemas and _drop_schema. It touches two constructor calls (drop_branch_command.py:74, environment_warehouse.py:370) and the tests in test_warehouse_schemas.py, two of which (lines 619 and 641) assert the stage-folder behaviour and must go. It also stops drop-branch from moving stage's folder without a message. If drop-branch must stay byte-for-byte the same, add a separate small adapter over scratch_client instead."
+    },
+    {
+      "area": "needs: reading the Staging Marker",
+      "finding": "missing. No code in src reads `_dlt_version`. The WarehouseSchemas port has only list_schemas and drop, and it is a runtime_checkable Protocol played by FakeBranchSchemas in tests/unit/application/fakes.py.",
+      "filePath": "src/adops/application/drop_branch.py",
+      "implication": "Add a new small port for the clean-up use case (list, read marker names, drop) and leave WarehouseSchemas as it is, so existing fakes do not break. Check information_schema.columns for `_dlt_version.schema_name` before selecting, so a user's table of that name or a missing table reads as not proven."
+    },
+    {
+      "area": "needs: busy and failed errors kept apart",
+      "finding": "missing in WarehouseSchemaAdmin. warehouse_client raises WarehouseBusy for a DuckDB file held by another process, but _in_warehouse catches every exception and raises plain WarehouseUnreachable. A refused DROP (no permission) is also reported as unreachable. WarehouseBusy is a subclass of WarehouseUnreachable.",
+      "filePath": "src/adops/infrastructure/warehouse_schemas.py",
+      "implication": "Let WarehouseBusy pass through; existing tests use pytest.raises(WarehouseUnreachable), so they still match. The use case must catch a failure during the drops and name the schemas already dropped, without saying the Warehouse is unreachable as a fact."
+    },
+    {
+      "area": "needs: exclusive lock for delete (for_repair)",
+      "finding": "present. for_repair(wait) takes the Warehouse-wide lock for any Environment name: a blocking exclusive advisory lock on Postgres, flock on `<file>.lock` on DuckDB. It raises WarehouseLocked after the wait. On DuckDB it always creates the parent folder and the .lock file. It does not create the DuckDB file, but the next read-write open through dlt does.",
+      "filePath": "src/adops/infrastructure/environment_warehouse.py",
+      "implication": "Use for_repair(DEFAULT_LOCK_TIMEOUT) as drop-branch does. Before taking the lock, check that a DuckDB Warehouse file exists; if not, report nothing to clean. Otherwise `--delete` would create an empty Warehouse and a lock file."
+    },
+    {
+      "area": "needs: one-try lock for the plain list (for_read)",
+      "finding": "present. for_read takes no lock itself. ReadHandle.hold() tries once: it does nothing on Postgres or when no DuckDB .lock file exists, and otherwise calls warehouse_lock(timeout=0) and turns WarehouseLocked into WarehouseBusy. for_read creates the DuckDB file's parent folder (environment_warehouse.py:310-315) but no lock file or DuckDB file. Tests: test_environment_warehouse.py:414, 427, 480, 501, 510.",
+      "filePath": "src/adops/infrastructure/environment_warehouse.py",
+      "implication": "Run the listing inside `with opening.for_read() as read, read.hold():`. The listing must check that the DuckDB file exists first. To be truly read-only, open DuckDB with DuckDbCredentials(read_only=True), as WarehouseSnapshotStore does (adops_store.py:383-388). The created parent folder is the one side effect; accept it or check the file before for_read."
+    },
+    {
+      "area": "needs: Staging Copies are garbage while the exclusive lock is held",
+      "finding": "present. run_pipeline.py has two slot waits: line 466 before preflight, and line 559 for a reload. Both come before sync.sync opens the Staging Copy (:577). step_aside is used only by the Heavy Read Slot. Swap and discard run inside the same Step, under the run's shared lock.",
+      "filePath": "src/adops/application/run_pipeline.py",
+      "implication": "No comparison with current Steps is needed. Re-list and re-read markers after the lock is taken."
+    },
+    {
+      "area": "CLI command conventions",
+      "finding": "A command is one module src/adops/interface/<name>_command.py with a typer function using Annotated options, imported and registered with app.command()(fn) in cli.py. The usual options are `--env` (default dev) and `--project` (default '.'). The body reads read_settings, load_project_settings and project_env, then run_command.build_environment_warehouse(..., Opener.PERSON, env=env). Errors go through fail() to stderr with exit 1: PipelineValidationError prints its problems, ProjectFileError/MissingSecretError/WarehouseLocked print str(error), and anything else prints 'unexpected <Type> while ...'. The busy text is WAREHOUSE_BUSY in application/connection_check.py:27.",
+      "filePath": "src/adops/interface/drop_branch_command.py",
+      "implication": "Copy drop_branch_command.py. Expected files: a pure rule in domain, a use case in application, the adapter in infrastructure/warehouse_schemas.py, interface/clean_staging_command.py, one line in cli.py, and tests for each. Catch WarehouseBusy before WarehouseUnreachable."
+    },
+    {
+      "area": "tests that list commands or check docs",
+      "finding": "No test lists every command: test_cli.py checks only the three server commands and test_drop_branch_command.py checks its own help entry. No test checks README, GLOSSARY or site wording. test_release_command.py:355 checks only playbook headings quoted by interface modules. scripts/build_site.py builds pages from ADRs, playbooks, GLOSSARY and site/llms-summary.md, with a link check in pages.yml.",
+      "filePath": "tests/unit/interface/test_cli.py",
+      "implication": "Add a help test for the new command. Nothing will catch stale doc text, so the docs phase needs a grep as its check. Keep the README heading anchors that upgrade-a-server.md links to."
+    },
+    {
+      "area": "needs: test fixtures with real Warehouses and real Staging Copies",
+      "finding": "present. tests/unit/conftest.py has postgres_warehouse (a fresh database, needs ADOPS_TEST_POSTGRES_DSN) and duckdb_held_by_another_process. test_warehouse_schemas.py has a `warehouses` fixture for both kinds. test_staging_load.py has `shop` (SQLite Source, both kinds); calling adapter().sync(..., STAGED) without swap leaves a real SQL Staging Copy (line 425), also for a Branch (line 752). test_mongo_batches.py has the MongoDB equivalent with a fake client: shop.staged() (line 256). tests/connectors/test_staged_loads.py uses real Sources but DuckDB Warehouses only.",
+      "filePath": "tests/unit/infrastructure/test_staging_load.py",
+      "implication": "Prove the marker and the delete in the unit suite on both kinds with these fixtures. The interface `warehouses` and `locks` fixtures are in-memory fakes, for message tests only. A connector case is optional, not needed for proof."
+    },
+    {
+      "area": "guard g4: 100% coverage",
+      "finding": "Coverage is line and branch with fail_under = 100, measured on tests/unit only.",
+      "filePath": "pyproject.toml",
+      "implication": "Every new branch (missing file, busy, failed drop, not proven) needs a unit test in the same phase. Connector and e2e tests do not count."
+    },
+    {
+      "area": "guard g2/g3: layer purity",
+      "finding": "Domain may import only stdlib basics, pydantic, yaml and itself; application may not import os, pathlib or frameworks. SchemaLayout, BRANCH_PREFIX and the Branch name rule are already in domain/branch_environment.py, while the `heavy_` name and `adops_...-heavy` pipeline name are built in infrastructure/staging_load.py.",
+      "filePath": "src/adops/domain/branch_environment.py",
+      "implication": "Put the name shape and marker rule in domain as pure functions on strings. Add a test that names built by staging_schema and staging_pipeline_name satisfy the rule, so the two cannot drift apart."
+    },
+    {
+      "area": "guard g8: Skills and MCP",
+      "finding": "No template Skill or template file mentions Staging Copies or manual clean-up of them.",
+      "filePath": "src/adops/templates",
+      "implication": "No Skill, template or wheel-list change is needed."
+    },
+    {
+      "area": "docs to change: README.md",
+      "finding": "Three places describe manual clean-up: 'Upgrading from 0.16.0' item 3 (lines 591-615, query, name check, DROP); 'Upgrading from 0.15.0' item 2 (657-660, old shared schema) and its known limit (668-669); and the pointer 'how to find a leftover schema' to ADR-0018 (675). Item 4 (616-619, TRUNCATE in raw_<source>_staging) is a different clean-up.",
+      "filePath": "README.md",
+      "implication": "Replace the query and DROP with the command and say it comes with the next release. Leave item 4. Lines 851-852 describe Yesterday's Table and need no change."
+    },
+    {
+      "area": "docs to change: ADR-0018",
+      "finding": "Three places: 'What an upgrade changes' item 2 (line 138, old shared schema by hand), Known limits of the fourth round (line 141, query and name rules), and the deferred item 'Dropping a Staging Copy whose Step was renamed or removed' (line 186). Line 180's TRUNCATE note is separate.",
+      "filePath": "docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md",
+      "implication": "Add a short dated addition with the new decision and point these three places to it. Guard g10: this goes live on merge, before the release, so name the version condition."
+    },
+    {
+      "area": "docs to change: GLOSSARY and playbook",
+      "finding": "GLOSSARY.md:417 (Staging Copy) says 'after the Step is renamed or removed it is dropped by hand'. docs/playbooks/upgrade-a-server.md says it three times: lines 74-77 (old shared schema), 78-79 (known limit) and 91-92 ('schema to drop by hand'). No other playbook, ADR or page under site/ describes manual clean-up of staging schemas.",
+      "filePath": "docs/playbooks/upgrade-a-server.md",
+      "implication": "Change these lines only; site/index.html and site/llms-summary.md need no change. On a Server the playbook should show the command in the docker compose form used for drop-branch in promotion.md:518-524."
+    },
+    {
+      "area": "docs to change: Step note CLEAN_UP_FAILED",
+      "finding": "The only such text in src is staging_load.py:35: 'The new rows are visible, but the Staging Copy {schema} could not be dropped; the Step's next staged load drops it'. test_staging_load.py:701 asserts it word for word. A copy left by a killed run or a failed discard gives no note (run_pipeline.py _discard suppresses the error).",
+      "filePath": "src/adops/infrastructure/staging_load.py",
+      "implication": "The note stays true, so changing it is optional. ADR-0018's phrase 'its name is in the Step note' is true only for a failed clean-up after a Swap; correct it when editing line 141."
+    },
+    {
+      "area": "blocker h44: release the DuckDB flock during a heavy load",
+      "finding": "Confirmed answered as 'not now': decisions.md (2026-12-10, h44) keeps the whole-run DuckDB lock, ADR-0018 defers releasing it with reasons, and _file_lock yields a no-op step-aside.",
+      "filePath": "src/adops/infrastructure/warehouse_lock.py",
+      "implication": "Can be marked resolved (deferred by decision)."
+    },
+    {
+      "area": "blocker h43: killed-run recovery",
+      "finding": "Confirmed: open_staging wipes the local folder, _settle_before_staging drops a leftover holding a staged table, and test_staging_load.py:425, 436, 863 and 1161 cover a killed run, replay and a Warehouse Switch.",
+      "filePath": "tests/unit/infrastructure/test_staging_load.py",
+      "implication": "Can be marked resolved."
+    },
+    {
+      "area": "blocker h37: no_row_loss and cursor_not_backwards for Incremental Mongo",
+      "finding": "Confirmed: both Checks use the ordinary LoadFacts, and test_an_incremental_merge_passes_every_load_check_with_real_facts (line 220) passes them on a real merge.",
+      "filePath": "tests/unit/infrastructure/test_dlt_sync_mongo_incremental.py",
+      "implication": "Can be marked resolved."
+    },
+    {
+      "area": "blocker h37: stale-load drop, replay and move-aside for a custom resource",
+      "finding": "Confirmed for drop, replay and the move-aside of a stamped folder by MongoDB tests at lines 330, 343, 364 and 403; I found no MongoDB test for an unstamped folder, only general tests of that folder logic (test_dlt_state_folder.py:78, test_environment_warehouse.py:542).",
+      "filePath": "tests/unit/infrastructure/test_dlt_sync_mongo_incremental.py",
+      "implication": "Resolve it with that small gap named, or leave it open."
+    },
+    {
+      "area": "blocker h37: what the Full Refresh horizon shipped",
+      "finding": "Confirmed: DocumentFacts and ChildLoadFacts exist (document_shape.py:189, 212), Child tables are their own snapshot rows (decisions.md, h37), and the temporary refusal of Incremental Mongo ended with h38.",
+      "filePath": "src/adops/domain/document_shape.py",
+      "implication": "Can be marked resolved."
+    },
+    {
+      "area": "blocker h43: batch-by-batch load into a staging copy",
+      "finding": "Confirmed: SQL uses one streamed dlt run and MongoDB hands over Batches from one cursor, both into the Staging Copy with one Swap after all Checks (decisions.md h44; _load_staged, _load_staged_documents).",
+      "filePath": "src/adops/infrastructure/sql_table_load.py",
+      "implication": "Can be marked resolved."
+    },
+    {
+      "area": "blocker h43: failure rules for Incremental and Child tables",
+      "finding": "Confirmed: Child tables are swapped in the same transaction as their collection, and Incremental tables never use a Staging Copy (decisions.md h44; ADR-0018).",
+      "filePath": "src/adops/infrastructure/document_load.py",
+      "implication": "Can be marked resolved."
+    },
+    {
+      "area": "blocker h43: Checks per batch",
+      "finding": "Confirmed: no Check runs per Batch; the MongoDB shape is tallied in a full first pass, and the load Checks run on the complete Staging Copy before the Swap.",
+      "filePath": "src/adops/application/run_pipeline.py",
+      "implication": "Can be marked resolved."
+    },
+    {
+      "area": "blocker h43: Mongo preflight memory",
+      "finding": "Confirmed for batched (heavy) collections: the first pass keeps no documents and the load holds at most one Batch, tested in test_mongo_batches.py:204 and 228.",
+      "filePath": "tests/unit/infrastructure/test_mongo_batches.py",
+      "implication": "Can be marked resolved."
+    },
+    {
+      "area": "blocker h43: separate DuckDB staging file",
+      "finding": "Not confirmed as answered: decisions.md (h44) and ADR-0018 defer the separate file, and I found no record of whether such a file can be copied in within one transaction.",
+      "filePath": "docs/roadmaps/agentic-dataops/decisions.md",
+      "implication": "Close it as deferred, not as answered."
+    },
+    {
+      "area": "blocker h43: measuring free space",
+      "finding": "Confirmed: DuckDB uses the smaller free space of the Warehouse file's disk and the dlt state folder's disk, with a 1.5x multiplier, and Postgres is skipped (decisions.md h44; disk_space.py).",
+      "filePath": "src/adops/infrastructure/disk_space.py",
+      "implication": "Can be marked resolved."
+    },
+    {
+      "area": "blocker h50: where the pii work went",
+      "finding": "Confirmed: across the h50 merge (7d24aae) community_feed.py grew from 183 to 238 lines and dlt_sync.py from 1,167 to 1,177, and h57 then split dlt_sync.py, now 525 lines.",
+      "filePath": "src/adops/infrastructure/community_feed.py",
+      "implication": "Can be marked resolved."
+    },
+    {
+      "area": "blockers MAP.md does not call answered",
+      "finding": "The other four lines in the brief (h43 Branch slice, h44 disk multiplier accuracy, h45 wall-clock asserts, h50 float hashes) are listed in MAP.md as still open or as known limits, so I did not judge them.",
+      "filePath": "docs/roadmaps/agentic-dataops/MAP.md",
+      "implication": "Leave them open; none affects this task."
+    }
+  ],
+  "repoGuards": [
+    {
+      "id": "g1",
+      "mechanism": "git-hook",
+      "source": ".githooks/pre-commit (core.hooksPath=.githooks)",
+      "trigger": "pre-commit",
+      "effect": "blocks",
+      "enforces": "Blocks a commit whose staged docs hold a public IP, EC2 hostname, bare 12-digit number or a local .env value.",
+      "paths": [
+        "*.md",
+        "docs/**/*.json",
+        "site/**"
+      ],
+      "command": "uv run python scripts/identifier_guard.py --staged"
+    },
+    {
+      "id": "g2",
+      "mechanism": "ci-gate",
+      "source": "tests/unit/domain/test_domain_purity.py",
+      "trigger": "on pull request and push to main (unit job)",
+      "effect": "blocks",
+      "enforces": "Domain may import only stdlib, pydantic, yaml and itself, no os/pathlib/time/socket etc., and never reads the clock.",
+      "paths": [
+        "src/adops/domain/**"
+      ]
+    },
+    {
+      "id": "g3",
+      "mechanism": "ci-gate",
+      "source": "tests/unit/application/test_application_purity.py",
+      "trigger": "on pull request and push to main (unit job)",
+      "effect": "blocks",
+      "enforces": "Application may not import os, sys, io, pathlib, subprocess, socket, sqlite3 or frameworks.",
+      "paths": [
+        "src/adops/application/**"
+      ]
+    },
+    {
+      "id": "g4",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (unit) + pyproject.toml [tool.coverage]",
+      "trigger": "on pull request and push to main",
+      "effect": "blocks",
+      "enforces": "100% line and branch coverage of adops; Postgres tests need ADOPS_TEST_POSTGRES_DSN.",
+      "paths": [
+        "src/adops/**"
+      ],
+      "command": "uv run pytest tests/unit --cov"
+    },
+    {
+      "id": "g5",
+      "mechanism": "lint-rule",
+      "source": "pyproject.toml [tool.ruff]",
+      "trigger": "on lint; on pull request and push to main",
+      "effect": "blocks",
+      "enforces": "ruff rules E, F, W, I, B, UP; line length 100; py312 target.",
+      "paths": [],
+      "command": "uv run ruff check"
+    },
+    {
+      "id": "g6",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (e2e)",
+      "trigger": "on pull request and push to main",
+      "effect": "blocks",
+      "enforces": "Two Docker e2e matrix jobs (DuckDB, Postgres) must pass within 30 minutes each.",
+      "paths": [
+        "tests/e2e/**",
+        "src/adops/**"
+      ]
+    },
+    {
+      "id": "g7",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (connector-*)",
+      "trigger": "on pull request and push to main",
+      "effect": "blocks",
+      "enforces": "Connector Test Suite must pass on MySQL, MariaDB, SQL Server, MongoDB and Community, 15 minutes per job.",
+      "paths": [
+        "tests/connectors/**",
+        "src/adops/**"
+      ]
+    },
+    {
+      "id": "g8",
+      "mechanism": "ci-gate",
+      "source": "tests/unit/interface/test_assistant_skills.py",
+      "trigger": "on pull request and push to main (unit job)",
+      "effect": "blocks",
+      "enforces": "Shipped Skills may name only real MCP tools and may not quote banned commands (decisions h15).",
+      "paths": [
+        "src/adops/templates/**/.claude/skills/**"
+      ]
+    },
+    {
+      "id": "g9",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (unit), .github/workflows/pages.yml",
+      "trigger": "on pull request and push to main",
+      "effect": "blocks",
+      "enforces": "Identifier Guard over every tracked doc in scope.",
+      "paths": [
+        "*.md",
+        "docs/**/*.json",
+        "site/**"
+      ],
+      "command": "uv run python scripts/identifier_guard.py"
+    },
+    {
+      "id": "g10",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/pages.yml",
+      "trigger": "on push to main",
+      "effect": "requires",
+      "enforces": "Site build and link check must pass; ADRs, GLOSSARY and playbooks go live at once, before any release.",
+      "paths": [
+        "docs/adr/**",
+        "docs/playbooks/**",
+        "GLOSSARY.md",
+        "site/**"
+      ],
+      "command": "uv run python scripts/build_site.py"
+    },
+    {
+      "id": "g11",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (every job)",
+      "trigger": "on pull request and push to main",
+      "effect": "blocks",
+      "enforces": "uv.lock must match pyproject.toml.",
+      "paths": [
+        "pyproject.toml",
+        "uv.lock"
+      ],
+      "command": "uv sync --locked"
+    },
+    {
+      "id": "g12",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/ci.yml (unit)",
+      "trigger": "on pull request and push to main",
+      "effect": "blocks",
+      "enforces": "A fixed list of Project template files must be in the wheel.",
+      "paths": [
+        "src/adops/templates/**"
+      ],
+      "command": "uv build --wheel"
+    },
+    {
+      "id": "g13",
+      "mechanism": "ci-gate",
+      "source": ".github/workflows/release.yml",
+      "trigger": "on tag v*",
+      "effect": "blocks",
+      "enforces": "Tag must equal v plus __version__; a pushed tag publishes to PyPI without checking CI.",
+      "paths": [
+        "src/adops/__init__.py"
+      ]
+    },
+    {
+      "id": "g14",
+      "mechanism": "ci-gate",
+      "source": "tests/unit/test_package.py",
+      "trigger": "on pull request and push to main (unit job)",
+      "effect": "blocks",
+      "enforces": "adops.__version__ must equal the installed distribution version.",
+      "paths": [
+        "src/adops/__init__.py"
+      ]
+    }
+  ],
+  "requiredMaterials": [
+    {
+      "name": "The user's yes to push the branch and open the pull request",
+      "kind": "knowledge",
+      "whyNeeded": "The docs name `adops clean-staging` wherever they now tell people to run a query and type DROP SCHEMA for a Staging Copy, and the whole change is ready to merge as one pull request with every CI job green.",
+      "acquisitionNote": "Ask in the phase, before the push"
+    },
+    {
+      "name": "A running test Postgres named by ADOPS_TEST_POSTGRES_DSN",
+      "kind": "tool",
+      "whyNeeded": "The first two phases prove the command on a real Postgres Warehouse; without it those tests are skipped",
+      "acquisitionNote": "The adops-test-pg container on port 55432, used by earlier rounds; check that it is running"
+    }
+  ],
+  "phases": [
+    {
+      "id": "list-leftover-staging-copies",
+      "order": 0,
+      "name": "Add a command that lists leftover Staging Copies",
+      "goal": "`adops clean-staging --env <name>` shows which leftover Staging Copies in one Environment's Warehouse adops can prove it made, and which similar-looking schemas are Not Proven, without changing anything in Postgres or DuckDB.",
+      "rationale": "A Staging Copy is a hidden schema that adops loads a table into before its rows become visible. When a Step (one stage of a Pipeline) is renamed or removed, its copy can stay forever, and today people must find it with a hand-typed query and judge the names. This is one small slice across layers (rule, use case, Warehouse adapter, command), kept together because no layer is useful alone; deleting is left to the next phase so that the only destructive code gets its own review.",
+      "filesAffected": [
+        "src/adops/domain/leftover_staging.py (new)",
+        "src/adops/application/clean_staging.py (new)",
+        "src/adops/infrastructure/staging_copy_admin.py (new)",
+        "src/adops/interface/clean_staging_command.py (new)",
+        "src/adops/interface/cli.py",
+        "tests/unit/domain/test_leftover_staging.py (new)",
+        "tests/unit/application/test_clean_staging.py (new)",
+        "tests/unit/application/fakes.py",
+        "tests/unit/infrastructure/test_staging_copy_admin.py (new)",
+        "tests/unit/infrastructure/test_staging_load.py",
+        "tests/unit/infrastructure/test_mongo_batches.py",
+        "tests/unit/interface/test_clean_staging_command.py (new)",
+        "src/adops/infrastructure/warehouse_schemas.py (The phase calls `_list_schemas` from a new module and says to make it importable, so the function and its caller in WarehouseSchemaAdmin are edited here; behaviour stays the same.)"
+      ],
+      "changes": [
+        "Confirm the Staging Marker first: assert in tests that a real SQL load (Postgres and DuckDB), a real MongoDB-style load and a load into the old shared `heavy_<source>` schema each write `_dlt_version` rows whose `schema_name` starts `adops_` and ends `_heavy`, and that the row is already there when a load dies before it completes. If one differs, stop and report instead of loosening the rule",
+        "Write the rule as pure functions on strings: a schema is a proven leftover only if its whole name matches `^(br_[a-z0-9]+(_[a-z0-9]+)*__)?heavy_.+$` AND it has at least one marker name AND every marker name starts `adops_` and ends `_heavy`. A matching name without that proof is Not Proven; any other name is ignored",
+        "Test the rule with names built by `staging_schema` and `staging_pipeline_name` (so naming and rule cannot drift apart), a Source name with capitals and a hyphen, `heavy_users_daily`, `raw_heavy_x`, `br_x__raw_shop`, `br_x__raw_shop__heavy_y`, and a raw schema whose only marker ends in `_heavy` because its Step is named `orders_heavy`",
+        "Add a new small port (the interface the use case calls) with three reads: does the Warehouse exist, list its schemas, and read a schema's marker names. Leave the WarehouseSchemas port and the behaviour of WarehouseSchemaAdmin and drop-branch unchanged; only the name of a shared helper function may change",
+        "Implement the port in a separate adapter over the existing `scratch_client`, which uses a throwaway folder, so no Environment's local dlt state folder is stamped or moved. Call the existing `_list_schemas` in warehouse_schemas.py (made importable) instead of copying it. Open DuckDB read-only",
+        "Look for the `_dlt_version.schema_name` column in information_schema before selecting from it, quote schema names, and treat a missing table or column as Not Proven. Leave out a schema that a finishing run drops between the listing and the marker read instead of failing",
+        "On Postgres set a `lock_timeout` of 10 seconds when the adapter opens a connection, before its first statement on a schema, because another session can lock a marker table. A schema whose marker cannot be read in that time gets a fourth outcome, In Use: it is shown in its own group, is neither proven nor Not Proven, and does not change exit code 0",
+        "Resolve the Warehouse and check that a DuckDB Warehouse file exists BEFORE calling `for_read`; if it does not, report that there is nothing to list and create no file, folder or lock",
+        "Otherwise list inside `with opening.for_read() as read, read.hold():`, which takes no lock on Postgres and tries an existing DuckDB lock once",
+        "Let WarehouseBusy pass through the adapter, catch it before WarehouseUnreachable in the command (it is a subclass), and keep driver text out of both messages",
+        "Add the command with `--env` (default dev) and `--project` (default the current folder), register it in cli.py and follow the error handling of drop_branch_command.py. Print the proven and Not Proven groups, plus an In Use group when it has entries, names only, and say that the whole Warehouse is covered even if other Environments or Projects share it, and that a listed copy may be in use by a running load",
+        "Exit with code 0 when nothing or only Not Proven schemas are found, and never claim that the Warehouse is clean, because the database user may not see every schema",
+        "Test on real Postgres and DuckDB Warehouses that listing finds leftovers with and without a Branch prefix and the old shared schema, and leaves all schemas and rows unchanged. Also test a missing DuckDB file, a held DuckDB lock, an unreachable Warehouse, an unknown Environment and the help text"
+      ],
+      "boundedContext": "Staging Copy clean-up",
+      "layer": "cross-cutting",
+      "blastRadius": "medium",
+      "inputs": [
+        "Staging Copy naming and loading in src/adops/infrastructure/staging_load.py",
+        "scratch_client in src/adops/infrastructure/warehouse_schemas.py",
+        "for_read and hold in src/adops/infrastructure/environment_warehouse.py",
+        "Existing real-Warehouse fixtures: postgres_warehouse, shop (SQL) and shop.staged() (MongoDB), with a running test Postgres named by ADOPS_TEST_POSTGRES_DSN"
+      ],
+      "expectedResult": "A working list-only `adops clean-staging` command, proven by unit tests on real Postgres and DuckDB Warehouses holding real SQL and MongoDB Staging Copies.",
+      "dependsOn": [],
+      "guardNotes": [
+        "g2: the rule module uses only the standard library's `re` and existing domain names, with no file, clock or framework access.",
+        "g3: the use case imports no os, pathlib or framework; the DuckDB file check sits in the adapter behind the port.",
+        "g4: every new branch (missing file, busy, unreachable, vanished schema, In Use, Not Proven, nothing found) has a unit test in this phase; Postgres cases run with ADOPS_TEST_POSTGRES_DSN set.",
+        "g5: new code passes `uv run ruff check` at line length 100.",
+        "g6: no e2e file changes; the new command is additive, so both e2e jobs run unchanged.",
+        "g7: no connector file changes and no load code changes, so the Connector Test Suite runs unchanged."
+      ],
+      "rubric": [
+        {
+          "id": "marker-proven-by-real-loads",
+          "label": "The Staging Marker is measured, not assumed",
+          "ruleStatement": "Tests show what dlt really writes to `_dlt_version` for every kind of Staging Copy before the rule relies on it. 10 = every load kind, both Warehouses where the fixture allows, and the killed-load moment are measured; 8 = every load kind is measured with one small variant missing; below 8 = any kind is proven only with hand-made marker rows.",
+          "passCriteria": [
+            "A test loads a SQL table through the real sync code without a Swap, on Postgres and on DuckDB, then reads `_dlt_version` in the Staging Copy and asserts every `schema_name` starts `adops_` and ends `_heavy`.",
+            "The same assertion runs on a MongoDB-style load made with `shop.staged()` in tests/unit/infrastructure/test_mongo_batches.py, on Postgres and on DuckDB.",
+            "The same assertion runs on a load that dlt itself writes into the old shared schema `heavy_<source>`; the test does not create `_dlt_version` with its own CREATE TABLE or INSERT.",
+            "A test makes a load fail after dlt has created its tables and before the load completes, and asserts that the marker row is already in `_dlt_version`.",
+            "`uv run pytest tests/unit/infrastructure/test_staging_load.py tests/unit/infrastructure/test_mongo_batches.py` passes with ADOPS_TEST_POSTGRES_DSN set and reports no skipped marker test."
+          ],
+          "failureExamples": [
+            "The old shared schema test copies the existing one that creates `_dlt_loads` by hand, so it proves only what the test author typed.",
+            "The killed-load test raises before dlt creates any table, or after the load has completed, so it never observes the moment that matters.",
+            "The MongoDB marker is assumed to match SQL because both use dlt, and no test reads it."
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "rule-rejects-lookalikes",
+          "label": "The rule accepts only name plus marker",
+          "ruleStatement": "One pure function decides proven, Not Proven or ignored from the whole schema name and all marker names. 10 = every look-alike below is a separate test case and names come from the real naming functions; 9 = every look-alike is tested, but some share a case or use hand-written names; below 9 = a look-alike is untested, or any raw or user schema could be judged proven.",
+          "passCriteria": [
+            "tests/unit/domain/test_leftover_staging.py builds its proven names with `staging_schema` and `staging_pipeline_name`, which today give `heavy_<source>_<token>` and `adops_<pipeline>_<step>-heavy`, for a plain name, a Branch name, and a Source with capitals and a hyphen such as `Shop-DB`.",
+            "With a valid marker supplied, `raw_heavy_x`, `br_x__raw_shop`, `br_x__raw_heavy_x` and `br_x__raw_shop__heavy_y` are all ignored: neither proven nor Not Proven.",
+            "A schema `raw_shop` whose only marker is `adops_daily_orders_heavy` (a Step named `orders_heavy`) is ignored.",
+            "`heavy_users_daily` with no marker is Not Proven, and so is a `heavy_...` schema with one valid marker and one other marker name, or with a NULL marker name.",
+            "The name check matches the whole string: a name with text before `heavy_`, such as `my_heavy_shop`, is ignored.",
+            "A long Pipeline and Step name that dlt shortens in the middle is still proven, using the shortened name that dlt produces."
+          ],
+          "failureExamples": [
+            "The rule uses any() over the marker names, so a schema shared with a user's own dlt pipeline is judged proven.",
+            "The rule uses all() without checking that at least one marker exists, so a schema with no marker is proven.",
+            "The name pattern keeps the README's `[a-z0-9_]+`, so the leftover of a Source called `Shop-DB` is silently missed.",
+            "The Branch part of the pattern accepts any text, so `br_x__raw_shop__heavy_y` matches."
+          ],
+          "minScore": 9
+        },
+        {
+          "id": "listing-changes-nothing",
+          "label": "The plain command only lists and leaves no trace",
+          "ruleStatement": "The user decided that the plain command only lists. Running it changes no schema, row, file, folder or lock. 10 = before and after snapshots cover the Warehouse and the Project folder on both kinds; 8 = the Warehouse is compared fully and the folder partly; below 8 = any write or created file is possible.",
+          "passCriteria": [
+            "A test on real Postgres and on real DuckDB compares the full list of schemas and the row counts of seeded tables before and after the command, and they are equal.",
+            "When the DuckDB Warehouse file is missing, the command exits 0, says there is nothing to list, and a test asserts that neither the file, its parent folder nor the `.lock` file was created. Note: opening the Warehouse for reading creates the parent folder today, so the check must come first.",
+            "When the DuckDB file exists without a `.lock` file, the command creates no `.lock` file.",
+            "DuckDB is opened read-only for the listing, and a write through that connection would fail.",
+            "`.adops/dlt/<env>` and its stage folder are unchanged after the command runs for dev, stage and prod, and no folder is moved aside.",
+            "On Postgres the command finishes while another session holds the Warehouse-wide advisory lock, so it does not wait for runs."
+          ],
+          "failureExamples": [
+            "The file check sits inside the adapter's list method, after the Warehouse was opened for reading, so a missing Warehouse still leaves an empty folder behind.",
+            "The listing reuses WarehouseSchemaAdmin, which opens through stage's local dlt state folder, so listing prod stamps or moves stage's folder.",
+            "DuckDB is opened read-write because the shared helper does so by default, and nobody notices because no row changes."
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "listing-is-complete-and-honest",
+          "label": "The output is complete and claims no more than adops knows",
+          "ruleStatement": "A person can act on the output without reading the code, and it never overstates. 10 = both groups, both warnings and the empty case are asserted on the printed text; 8 = correct output with one text not asserted; below 8 = a leftover is missed or the output says the Warehouse is clean.",
+          "passCriteria": [
+            "On a real Postgres and a real DuckDB Warehouse holding a normal copy, a `br_<branch>__` copy and an old shared `heavy_<source>` copy, all three appear in the group adops can delete.",
+            "In the same run `heavy_users_daily` and a `heavy_...` schema without `_dlt_version` appear in the separate Not Proven group, with a sentence saying adops never deletes them.",
+            "A user's `heavy_...` schema that has a `_dlt_version` table without a `schema_name` column is listed as Not Proven and does not make the command fail.",
+            "The output says that the whole Warehouse is covered even when other Environments or Projects share it, and that a listed copy may be in use by a running load.",
+            "With nothing found, or only Not Proven schemas found, the exit code is 0 and the text says none were found or visible; it does not say the Warehouse is clean.",
+            "A test makes a schema disappear between the listing and the marker read; the command leaves it out and still prints the others.",
+            "On real Postgres, while a second session holds an ACCESS EXCLUSIVE lock on one copy's `_dlt_version`, the plain command ends after about 10 seconds with exit code 0, shows that copy as in use and could not be checked, and still lists the others."
+          ],
+          "failureExamples": [
+            "One schema that a finishing run drops between the two reads makes the whole command fail as unreachable.",
+            "A permission error on one schema's marker is swallowed and the output then says that nothing is left.",
+            "Old shared schemas are left out because the implementation expects a five-character token."
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "list-errors-are-distinct",
+          "label": "Busy, unreachable and wrong input give different plain messages",
+          "ruleStatement": "Each failure tells the person what to do next and leaks nothing. 10 = every case has an exact-text test with a secret planted; 8 = all cases are distinct and one is asserted loosely; below 8 = busy is reported as unreachable or driver text appears.",
+          "passCriteria": [
+            "With the DuckDB lock held by a run, and separately with the DuckDB file held by another process, the command exits 1 with the existing text `warehouse busy, try again later`.",
+            "With an unreachable Postgres, the command exits 1 with a message that says unreachable and does not say busy.",
+            "WarehouseBusy is a subclass of WarehouseUnreachable, so a test shows that the busy case does not produce the unreachable message.",
+            "For the unreachable and the unexpected-error cases, a test plants a password and asserts that the password, the host and the Project path are not in the output.",
+            "An unknown `--env` name and a folder without `adops.yaml` each exit 1 with a plain message and no traceback.",
+            "`adops --help` lists `clean-staging`, and `adops clean-staging --help` shows `--env` with default dev and `--project`."
+          ],
+          "failureExamples": [
+            "The adapter copies the catch-all of WarehouseSchemaAdmin, which turns WarehouseBusy into WarehouseUnreachable before the command can see it.",
+            "A held DuckDB file is reported as an empty list with exit code 0."
+          ],
+          "minScore": 8
+        }
+      ],
+      "healerHint": "The most likely failure is a side effect or a lost busy error borrowed from existing code: check the DuckDB file before opening the Warehouse, open it read-only through scratch_client, and re-raise WarehouseBusy before the catch-all."
+    },
+    {
+      "id": "delete-proven-staging-copies",
+      "order": 1,
+      "name": "Add a delete option for proven leftovers",
+      "goal": "`adops clean-staging --delete` drops exactly the leftover Staging Copies adops can prove it made, while no Pipeline run can be using them, and never drops a raw schema or a user's own schema.",
+      "rationale": "Listing leftovers does not remove them, so a person needs a safe way to do it without typing DROP SCHEMA. Dropping a schema cannot be undone, so this phase is separate: its review can focus on the double proof (name and marker) and on the existing lock that keeps every run out during the delete.",
+      "filesAffected": [
+        "src/adops/application/clean_staging.py",
+        "src/adops/infrastructure/staging_copy_admin.py",
+        "src/adops/interface/clean_staging_command.py",
+        "tests/unit/application/test_clean_staging.py",
+        "tests/unit/application/fakes.py",
+        "tests/unit/infrastructure/test_staging_copy_admin.py",
+        "tests/unit/interface/test_clean_staging_command.py",
+        "src/adops/infrastructure/warehouse_schemas.py (The new adapter reuses `_drop_schema` from this module; making it importable like `_list_schemas` edits its name and its caller in WarehouseSchemaAdmin.)",
+        "tests/unit/infrastructure/test_warehouse_schemas.py (Line 335 patches `adops.infrastructure.warehouse_schemas._drop_schema` by its full name, so it must follow if the function is renamed to be importable.)"
+      ],
+      "changes": [
+        "Add a drop operation to the clean-up port and adapter. Just before each drop, the adapter reads the marker names again and applies the full rule (whole name shape AND marker), and refuses anything else, so a wrong caller still cannot drop a `raw_` or `br_<branch>__raw_` schema",
+        "Drop through a read-write `scratch_client` with the existing `_drop_schema` (quoted name, CASCADE), one statement per schema; a schema that is already gone is fine",
+        "Add the `--delete` option as the only confirmation, with no yes/no question; without it the command still only lists",
+        "Check that a DuckDB Warehouse file exists before calling `for_repair`; if it does not, report nothing to clean and create no file, folder or lock",
+        "On Postgres, list first without the lock and stop there when no proven leftover exists, because a waiting request for the lock holds back every new run; an In Use schema alone is no reason to ask for it. Otherwise take the existing Warehouse-wide lock with `for_repair`, waiting at most 5 minutes (not the 30 of drop-branch, so a delete gives up well before waiting runs do), then list and judge again under the lock. On DuckDB take the lock first, with the same 5 minutes, and list once under it: a first list would report busy during a run instead of waiting. Do not compare with current Steps: runs open a Staging Copy only while holding this lock's shared side",
+        "Print the schemas that were dropped and the Not Proven ones that were kept",
+        "Keep the 10-second `lock_timeout` from the first phase on every Postgres connection this command opens for schemas: the first list, the list under the lock, the marker read before a drop, and the drop. A schema that timed out once is not tried again in the same run, so each blocked schema costs at most about 10 seconds. Report it as in use and not dropped, never as Not Proven, and exit with code 1",
+        "Try each proven leftover once. If any drop fails or times out, go on with the rest, then exit with code 1 and name what was dropped and what was not, saying that running the command again retries them. Do not state as fact that the Warehouse is unreachable, and keep driver text out",
+        "Keep the messages for a lock that never came free, a busy Warehouse and an unreachable Warehouse distinct",
+        "Test on real Postgres and DuckDB Warehouses that delete removes real SQL and MongoDB Staging Copies, Branch copies and the old shared schema, and that these survive with their rows: `heavy_users_daily`, a copy without a marker, `raw_heavy_x`, `br_x__raw_shop`, and a raw schema whose marker ends in `_heavy`",
+        "Call the adapter's drop directly with raw and Not Proven names in a test and check that it refuses each one",
+        "Test that delete waits for a running load's lock, drops nothing when the wait ends without the lock, leaves local dlt state folders unchanged, and succeeds a second time with nothing left to drop",
+        "Test on Postgres that a second session holding a lock on one leftover's table makes only that schema fail within the time limit, that the other leftovers are dropped and that the Warehouse-wide lock is released; and that a delete with nothing to drop never asks for the lock"
+      ],
+      "boundedContext": "Staging Copy clean-up",
+      "layer": "cross-cutting",
+      "blastRadius": "medium",
+      "inputs": [
+        "The list-only command, rule, port and adapter from phase list-leftover-staging-copies",
+        "for_repair in src/adops/infrastructure/environment_warehouse.py",
+        "_drop_schema in src/adops/infrastructure/warehouse_schemas.py"
+      ],
+      "expectedResult": "A working `--delete` option on `adops clean-staging`, proven by unit tests on real Postgres and DuckDB Warehouses to drop only proven leftover Staging Copies.",
+      "dependsOn": [
+        "list-leftover-staging-copies"
+      ],
+      "guardNotes": [
+        "g3: the use case works only through the port and imports no os, pathlib or framework.",
+        "g4: every new branch (refused name, Warehouse lock timeout, schema in use, missing file, failed first or later drop, nothing left) has a unit test in this phase.",
+        "g5: new code passes `uv run ruff check` at line length 100.",
+        "g6: no e2e file or run code changes, so both e2e jobs run unchanged.",
+        "g7: no connector file or load code changes, so the Connector Test Suite runs unchanged."
+      ],
+      "compensation": "Revert the phase's code to return to the list-only command. A schema already dropped in a real Warehouse cannot be restored, so run the option only on test Warehouses during this work.",
+      "rubric": [
+        {
+          "id": "only-proven-schemas-can-be-dropped",
+          "label": "Data that adops did not make always survives",
+          "ruleStatement": "A drop happens only for a schema with both the Staging Copy name and the Staging Marker, checked inside the drop itself. A lost schema cannot be restored, so this bar is higher than the rest. 10 = every survivor below is tested with its rows on both Warehouses and the drop is attacked directly; 9 = one survivor is tested on one Warehouse only; below 9 = any path can drop an unproven schema.",
+          "passCriteria": [
+            "After `--delete` on a real Postgres and a real DuckDB Warehouse that also holds proven leftovers, these schemas still exist with the same row counts: `heavy_users_daily`, a `heavy_...` schema without a marker, `raw_heavy_x`, `br_x__raw_shop`, and `raw_shop` whose only marker is `adops_<pipeline>_orders_heavy`.",
+            "In the same run the real SQL copy, the real MongoDB copy, the `br_<branch>__` copy and the old shared `heavy_<source>` copy are gone, and the printed dropped names are exactly those.",
+            "A test calls the adapter's drop directly, without the use case, with `raw_heavy_x`, `br_x__raw_shop` (each given a valid marker) and `heavy_users_daily`; each call is refused and the schema and its rows remain.",
+            "A test removes or changes the marker after the schema was judged proven and before its drop; the drop is refused, which shows that the marker is read again at that moment.",
+            "A `heavy_...` schema with one valid and one foreign marker name survives.",
+            "A proven schema whose name has capitals, a hyphen or a double quote is dropped by its exact quoted name, and a neighbour that differs only in case survives on Postgres.",
+            "Without `--delete`, the same Warehouse is left unchanged; with it, no question is asked and the command works with no terminal input."
+          ],
+          "failureExamples": [
+            "The use case filters correctly but the adapter's drop accepts any string, so one wrong caller could drop a raw schema.",
+            "The drop checks only for the `raw_` prefix, so `br_x__raw_shop` or `heavy_users_daily` passes.",
+            "Survivor tests check only that the schema exists, not that its rows are still there.",
+            "The drop trusts the marker names read during the listing instead of reading them again."
+          ],
+          "minScore": 9
+        },
+        {
+          "id": "warehouse-lock-discipline",
+          "label": "The Warehouse-wide lock is taken only when needed, for at most 5 minutes, and always released",
+          "ruleStatement": "Every drop, and the judgement it rests on, happens while the existing Warehouse-wide lock is held, and on Postgres new runs are never held back for nothing. 10 = the order of events on each kind, the wait limit, the no-request case and the release are each tested, with a real Postgres lock where stated; 9 = all behave correctly and one is shown only with the fake lock; below 9 = one is untested, a drop can happen without the lock, or on Postgres the lock is requested with nothing to delete.",
+          "passCriteria": [
+            "On real Postgres, a second session holds the shared side of the lock (`pg_advisory_lock_shared` with ADVISORY_LOCK_KEY) and the Warehouse has only Not Proven schemas or none; `--delete` returns at once with exit code 0. With the fake lock, a test asserts that no lock event was recorded.",
+            "When a proven leftover exists, a test asserts this order of events: on Postgres list, take the lock, list again, drop, release; on DuckDB take the lock, list, drop, release.",
+            "On Postgres, a schema that is proven in the first list but gone or no longer proven in the second is not dropped, and one that appears only in the second list is judged by the same rule.",
+            "The command asks for the lock with a wait of 300 seconds and a test asserts that number; `adops drop-branch` still waits 1800 seconds.",
+            "When the wait ends without the lock, on Postgres and on DuckDB, nothing is dropped, the exit code is 1 and the message says that another run is using the Warehouse and that it gave up after 5 minutes. The test passes a short wait instead of sleeping 5 minutes.",
+            "While a real load holds its lock, delete does not drop its Staging Copy; after the load releases the lock, delete goes on and finishes.",
+            "After a successful delete, a failed drop, a timed-out drop and an unexpected error, a new session can take the shared side of the lock immediately."
+          ],
+          "failureExamples": [
+            "The command takes the lock first and then finds nothing, so every scheduled clean-up holds back new runs behind a long load.",
+            "The leftovers from the first, unlocked list are dropped after the lock is taken, without listing again.",
+            "The default lock wait is used, so the command waits 30 minutes and new runs queue behind it.",
+            "The test for the no-request case only checks that nothing was dropped, not that the lock was never asked for."
+          ],
+          "minScore": 9
+        },
+        {
+          "id": "leftover-in-use-cannot-hang-the-delete",
+          "label": "A leftover that another session uses costs at most about 10 seconds",
+          "ruleStatement": "On Postgres no statement this command sends to a schema can wait without limit for another session, with or without the Warehouse-wide lock. 10 = the limit covers every list, marker read and drop, and the tests prove elapsed time, the other drops and the release; 8 = all are proven except an exact bound on time; below 8 = any statement can wait for ever.",
+          "passCriteria": [
+            "Every Postgres connection the command uses to list, read markers or drop has `lock_timeout` set to 10 seconds before its first statement on a schema; a test reads the setting back from the connection or asserts the value sent.",
+            "On real Postgres, a second session holds an open transaction that has read a table in the first of three proven leftovers. The delete ends about 10 seconds later at most (the test may use a shorter limit), the other two are dropped, and that one still exists with its rows.",
+            "A second test does the same with a session that holds an ACCESS EXCLUSIVE lock on that leftover's `_dlt_version`. The first list already times out on it, the schema is not tried again in that run, and it is reported as in use, not as Not Proven.",
+            "When that blocked schema is the only one found, the command reports it as in use, exits 1 and never asks for the Warehouse-wide lock.",
+            "The output names that schema as in use and not dropped, and the exit code is 1.",
+            "While the second session is still open, another session can take the shared side of the Warehouse-wide lock right after the command ends.",
+            "The 10-second limit is set only on the clean-up connections: the 5-minute wait for the Warehouse-wide lock is not shortened by it, and `adops drop-branch` is unchanged."
+          ],
+          "failureExamples": [
+            "The limit is set just before DROP SCHEMA, but the first list, sent before the lock is taken, waits for ever on a marker table that another session has locked.",
+            "The limit is set on one connection and the drop opens a new one that does not have it.",
+            "The timed-out statement leaves a shared transaction in a failed state, so every later drop also fails.",
+            "The blocked schema is the last one in the test, so the test never shows that later schemas are still tried."
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "partial-failure-is-reported-exactly",
+          "label": "The report matches what happened in the Warehouse",
+          "ruleStatement": "After any mix of successes and failures, the person knows which schemas are gone and what to do next. 10 = first, middle and last failures are tested and the printed names equal the real state; 8 = the report is correct and one position is untested; below 8 = a dropped schema is not reported or a cause is stated that adops does not know.",
+          "passCriteria": [
+            "Tests make the first drop fail and, separately, a later one fail; each proven leftover is tried exactly once, and the rest are still dropped.",
+            "The printed dropped names equal the schemas missing from the Warehouse, and the printed not-dropped names equal the ones still there.",
+            "If any drop failed, the exit code is 1 and the text says that running the command again tries them again; if all succeeded, the exit code is 0.",
+            "A drop refused for missing permission is reported as not dropped and does not say that the Warehouse is unreachable.",
+            "If the connection is lost after one successful drop, the output still names the schema that was dropped.",
+            "Lock wait ended, Warehouse busy and Warehouse unreachable give three different messages, each with a test, and a planted password, host and file path do not appear in any of them.",
+            "Not Proven schemas are printed as kept, and they alone do not change the exit code from 0."
+          ],
+          "failureExamples": [
+            "The first exception leaves the loop, so schemas already dropped are never named.",
+            "Every failure is turned into WarehouseUnreachable by a catch-all, so a permission problem sends the person to check the network.",
+            "A schema that was already gone is reported as a failure although DROP SCHEMA IF EXISTS succeeded."
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "delete-is-repeatable-and-leaves-no-trace",
+          "label": "Running it again, or where there is no Warehouse, is safe",
+          "ruleStatement": "A delete can be repeated at any time and changes nothing except the proven leftovers. 10 = the repeat, the missing file and the untouched local folders are tested on each kind they apply to; 8 = all are correct and one is tested on one kind only; below 8 = a file or folder is created or moved.",
+          "passCriteria": [
+            "A second `--delete` right after a successful one exits 0 and reports nothing left to delete, on Postgres and on DuckDB.",
+            "After a run where one schema was in use, a second run made once it is free drops it and exits 0.",
+            "When the DuckDB Warehouse file is missing, `--delete` exits 0 and a test asserts that the file, its parent folder and its `.lock` file do not exist. Note: taking the lock creates the folder and the lock file today, so the check must come first.",
+            "A listing of `.adops/dlt` with file contents is identical before and after `--delete` for dev, stage and prod, and no folder is moved aside.",
+            "After a delete, the next ordinary run of a current Step whose leftover was dropped succeeds and its visible rows are correct."
+          ],
+          "failureExamples": [
+            "The missing-file check exists only for the plain list, so `--delete` on a new Project creates an empty Warehouse and a lock file.",
+            "The drop goes through WarehouseSchemaAdmin, so cleaning prod stamps stage's local dlt state folder.",
+            "The connection to DuckDB stays open after a failed drop, so the next run finds the file busy."
+          ],
+          "minScore": 8
+        }
+      ],
+      "healerHint": "The most likely failure is a check that sits only in the use case or comes after the lock: put the full name-and-marker rule inside the adapter's drop, on Postgres list once before asking for the lock, and set the 10-second limit when each clean-up connection opens."
+    },
+    {
+      "id": "document-clean-staging-and-open-pr",
+      "order": 2,
+      "name": "Update docs and open the pull request",
+      "goal": "The docs name `adops clean-staging` wherever they now tell people to run a query and type DROP SCHEMA for a Staging Copy, and the whole change is ready to merge as one pull request with every CI job green.",
+      "rationale": "The README, the design record on heavy reads, the glossary and the upgrade playbook still teach the risky manual clean-up that the command replaces. They must change in the same pull request as the code, because most of these pages go live on the website as soon as it is merged.",
+      "filesAffected": [
+        "README.md",
+        "docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md",
+        "docs/adr/0017-mongodb-verified-source-flattened-through-dlt.md",
+        "GLOSSARY.md",
+        "docs/playbooks/upgrade-a-server.md",
+        "docs/playbooks/promotion.md"
+      ],
+      "changes": [
+        "README: replace the query, name check and DROP in 'Upgrading from 0.16.0' item 3, and the by-hand text in 'Upgrading from 0.15.0' item 2, its known limit and its pointer to ADR-0018, with the list and `--delete` forms of the command. Keep the headings, because the playbook links to them, and keep item 4 (TRUNCATE in `raw_<source>_staging`), which is a different clean-up",
+        "README: explain what Not Proven means, that the whole Warehouse is covered even when Environments or Projects share it, that a listed copy may be in use, that delete waits up to 5 minutes for runs and holds back new ones meanwhile, that a schema in use by another program is skipped and reported, and that CASCADE also removes views or tables a person put in or built on a proven copy",
+        "README: say that a DuckDB file does not shrink after a delete but reuses the space, and that a killed run of a removed Step can also leave the folder `.adops/dlt/<env>/adops_<pipeline>_<step>-heavy` on local disk, which the command does not remove",
+        "Say next to the command in README, ADR-0018, GLOSSARY, upgrade-a-server.md and promotion.md that it comes with the release after 0.18.0, since these pages go live before that release",
+        "ADR-0018: add a short dated addition with the decision (by command only, list first, name and marker both required, existing lock) and point its three by-hand places to it. Correct the claim that the leftover's name is always in the Step note: that is true only when the clean-up after a Swap failed",
+        "GLOSSARY: change the Staging Copy entry from 'dropped by hand' to the command, add the term Staging Marker, and add the delete option to the Warehouse Lock entry's list of commands that wait for every run",
+        "upgrade-a-server.md: replace the three by-hand mentions and show the command in the same docker compose form that promotion.md uses for drop-branch. promotion.md: add the delete option where it lists what waits for every running Pipeline",
+        "ADR-0017: in a separate commit, correct the one sentence that says a warning for a cursor field without an index is deferred; it has shipped",
+        "Search the docs for `DROP SCHEMA heavy_`, `information_schema.schemata` and 'by hand' to confirm that no manual Staging Copy clean-up is left, then build the site locally",
+        "Commit on a new branch, staging only this work's files (not .DS_Store or scratch files). Ask the user before pushing the branch and opening the pull request; do not merge, change the version or tag",
+        "After the user's yes, push, open one pull request and fix any red CI job until all are green"
+      ],
+      "boundedContext": "Staging Copy clean-up",
+      "layer": "cross-cutting",
+      "blastRadius": "small",
+      "inputs": [
+        "The finished `adops clean-staging` command and its exact output from the first two phases",
+        "The places to change, listed in the discovery findings",
+        "EXTERNAL: the user's yes to push the branch and open the pull request"
+      ],
+      "expectedResult": "One open, unmerged pull request holding the command and its updated docs, with every CI job green.",
+      "dependsOn": [
+        "delete-proven-staging-copies"
+      ],
+      "guardNotes": [
+        "g1: the docs use placeholders such as `<your-server-folder>` and hold no address, account number or .env value; the pre-commit hook stays on.",
+        "g4: the full unit suite with 100% coverage must be green on the pull request.",
+        "g6: both Docker e2e jobs must be green on the pull request.",
+        "g7: every connector job must be green on the pull request.",
+        "g9: run `uv run python scripts/identifier_guard.py` before the commit.",
+        "g10: run `uv run python scripts/build_site.py` locally and keep the linked headings; the text names the release condition because pages go live at merge."
+      ],
+      "compensation": "Close the pull request without merging and delete its branch; main and the website stay unchanged.",
+      "rubric": [
+        {
+          "id": "no-manual-clean-up-left",
+          "label": "Every manual Staging Copy clean-up is replaced, and nothing else is",
+          "ruleStatement": "No page that a user reads still tells them to query for, judge or DROP a Staging Copy by hand, and different manual steps stay. 10 = the searches are clean, all neighbouring steps are intact and every pointer names the command; 9 = the same, with one indirect mention worded loosely; below 9 = a manual DROP of a Staging Copy remains or an unrelated step was removed.",
+          "passCriteria": [
+            "`grep -rnE 'DROP SCHEMA heavy_|information_schema.schemata' README.md GLOSSARY.md docs/adr docs/playbooks site` prints nothing.",
+            "`grep -rn 'by hand' README.md GLOSSARY.md docs/adr/0018-heavy-reads-need-a-size-bound-approval-in-git.md docs/playbooks/upgrade-a-server.md` shows no line about dropping a Staging Copy or a `heavy_...` schema.",
+            "These places name `adops clean-staging`: both README upgrade sections (from 0.16.0 and from 0.15.0) and the 0.15.0 known limit, the three ADR-0018 places that say to drop by hand today, the GLOSSARY Staging Copy entry, and the 0.15.0 and 0.16.0 items in docs/playbooks/upgrade-a-server.md.",
+            "The README still has the step `TRUNCATE raw_<source>_staging.<table>` for old copies of small tables, and the step that drops one stuck `pii: hash` dev table.",
+            "The README sentence that sends readers to ADR-0018 to find a leftover schema now points to the command."
+          ],
+          "failureExamples": [
+            "README is updated but the playbook's short phrase that a renamed Step leaves a schema to drop by hand is missed, because it holds no SQL.",
+            "The TRUNCATE step is deleted together with the DROP step because both sit in the same list.",
+            "ADR-0018 gets the new addition while its deferred item still says the copy is dropped by hand."
+          ],
+          "minScore": 9
+        },
+        {
+          "id": "docs-match-the-real-command",
+          "label": "What the docs promise is what the command does",
+          "ruleStatement": "A person can predict the result of the command from the README alone, including its dangers. 10 = every statement below is present and agrees with the code and with real output; 8 = all are present and one is less exact than the code; below 8 = a danger is missing or a statement is wrong.",
+          "passCriteria": [
+            "Option names, defaults and group names in the README equal those printed by `uv run adops clean-staging --help` and by a real run on a test Warehouse.",
+            "The README explains the In Use group and says that Not Proven schemas are never deleted, that the person must judge them, and gives `heavy_users_daily` or a similar example.",
+            "The README says that the whole Warehouse is covered even when other Environments or Projects share it, and that a listed copy may be in use by a running load.",
+            "The README says that `--delete` waits up to 5 minutes for running Pipelines and holds back new runs meanwhile, and that a schema another program is using is skipped after about 10 seconds and named in the output.",
+            "The README says that a delete cannot be undone and also removes tables or views that a person put in, or built on, a proven copy.",
+            "The README says that a DuckDB file does not shrink after a delete, and names the local folder `.adops/dlt/<env>/adops_<pipeline>_<step>-heavy` as something the command does not remove.",
+            "The GLOSSARY has a Staging Marker entry that names `_dlt_version` and the `adops_` and `_heavy` ends, and its Warehouse Lock entry and docs/playbooks/promotion.md both list `adops clean-staging --delete` among the commands that wait for every running Pipeline."
+          ],
+          "failureExamples": [
+            "The README says 30 minutes because the text was adapted from drop-branch.",
+            "The docs say that the plain list also waits for runs or takes the lock on Postgres.",
+            "The CASCADE warning is left out because the command drops only proven schemas, so a person loses a view built on one."
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "readers-on-0-18-0-are-not-misled",
+          "label": "Release condition, links and Server form work on the live site",
+          "ruleStatement": "Pages go live at merge, before the command is released, so every reader must learn which version has it and every link must still work. 10 = each page states the condition next to the command and the Server form can be pasted; 8 = the condition is on each page but once is far from the command; below 8 = a page shows the command with no version condition or a link is broken.",
+          "passCriteria": [
+            "README.md, ADR-0018, GLOSSARY.md, docs/playbooks/upgrade-a-server.md and docs/playbooks/promotion.md each say, next to the command, that it comes with the release after 0.18.0.",
+            "The headings `### Upgrading from 0.16.0: small tables keep yesterday's rows` and `### Upgrading from 0.15.0: staged loads and type changes` are unchanged, because the playbook links to both.",
+            "The playbook shows the command in the form promotion.md uses for drop-branch, `docker compose --profile server run --rm --no-deps dagster_daemon adops ...`, with an explicit `--env`, first as a list and then with `--delete`.",
+            "The old shared schema text no longer needs a manual name check, and does not tell readers on 0.18.0 or earlier that they already have the command.",
+            "`uv run python scripts/build_site.py` finishes without error, and the built ADR-0018, GLOSSARY and upgrade pages contain `clean-staging`."
+          ],
+          "failureExamples": [
+            "The playbook example leaves out `--env`, so on a stage or prod Server it cleans the default dev Environment.",
+            "The version condition is only in the README, while the website shows the ADR and the playbook without it.",
+            "A heading is reworded to mention the command, which breaks the playbook link to the README on GitHub; the local site build does not notice."
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "decision-records-are-correct",
+          "label": "The ADRs state the new decision and lose their wrong claims",
+          "ruleStatement": "A later maintainer can learn from the ADRs why the command is built this way. 10 = the decision, its reasons and the rejected options are short and exact; 8 = the decision is complete and one reason is thin; below 8 = an old wrong claim remains or the ADR contradicts the code.",
+          "passCriteria": [
+            "ADR-0018 has a dated addition that states four decisions: by command only, list first and delete only with an option, name and marker both required, and the existing Warehouse-wide lock.",
+            "The addition says why the marker alone is not enough: a Step named like `orders_heavy` writes a marker with the same ending into its raw schema.",
+            "The addition says why no comparison with current Steps is needed: a run opens a Staging Copy only while it holds the shared side of the lock.",
+            "ADR-0018 no longer says without a condition that the leftover's name is in the Step note; it says this holds only when the clean-up after a Swap failed.",
+            "ADR-0017 no longer says that a warning for a cursor field without an index is deferred, and `git log -p` shows that correction in its own commit."
+          ],
+          "failureExamples": [
+            "The addition describes the options of the command but not why the marker needs the name check too.",
+            "The three old places are edited to match but the wrong Step note claim stays in the same paragraph.",
+            "The ADR-0017 correction is mixed into the main docs commit."
+          ],
+          "minScore": 8
+        },
+        {
+          "id": "one-green-unmerged-pull-request",
+          "label": "One clean, green, unmerged pull request",
+          "ruleStatement": "The user's answer is that this round ends as one tested pull request with all CI jobs green, merged only after asking, with no version bump, tag or release. 10 = every check below holds and the description lets a reviewer check the data safety without help; 8 = every check holds and the description is thin; below 8 = a job is red, an unrelated file is included, or anything was merged, tagged or released.",
+          "passCriteria": [
+            "`gh pr view <number> --json state,mergedAt,baseRefName` shows OPEN, no merge time and base main.",
+            "`gh pr checks <number>` shows every job passed for the latest commit: unit, both e2e jobs and every connector job, with none pending or skipped.",
+            "`git diff main...HEAD -- src/adops/__init__.py pyproject.toml uv.lock` prints nothing, so the version is still 0.18.0, and no new tag exists locally or on GitHub.",
+            "`git diff --name-only main...HEAD` lists no `.DS_Store` and nothing under `docs/roadmaps/.tmp/`.",
+            "`git diff main...HEAD -- src/adops/application/drop_branch.py src/adops/interface/drop_branch_command.py tests/e2e tests/connectors` prints nothing.",
+            "The pull request description says what `--delete` can drop, what it never drops, that a drop cannot be undone, and which tests show it."
+          ],
+          "failureExamples": [
+            "`git add -A` brings in the `.DS_Store` files that are already changed in this working tree.",
+            "The checks were green on an earlier commit, and a last docs fix was pushed without waiting for the new run.",
+            "A flaky e2e job is reported as unrelated and left red."
+          ],
+          "minScore": 8
+        }
+      ],
+      "healerHint": "The most likely failure is a leftover by-hand sentence without SQL or a missing version condition on one page: search for `by hand` and `clean-staging` in every changed page, then fix each place and rebuild the site."
+    }
+  ],
+  "successCriteria": [
+    "On both Postgres and DuckDB, tests against real Warehouses show that: (1) the plain command changes nothing and lists every Staging Copy left by a renamed or removed Step, with or without a Branch prefix, and the old shared `heavy_<source>` schema; (2) with the delete option it drops exactly the schemas that have a Staging Copy name AND a Staging Marker, judged again while the Warehouse-wide lock is held; (3) a user's own `heavy_users_daily`, a copy without a marker, and every schema starting `raw_` or `br_<branch>__raw_` still exist with their rows after a delete, and the first two are shown as not proven; (4) a delete waits for a running load and ends with a clear message, dropping nothing, if the lock never comes free, and a leftover that another program is using cannot make it hang; (5) a second delete succeeds and finds nothing. The marker is confirmed in tests for SQL and MongoDB loads and for the old shared schema. README, ADR-0018, GLOSSARY and docs/playbooks/upgrade-a-server.md name the command instead of the manual query and DROP. The work ends as one pull request with all CI jobs green (unit with 100% coverage, both e2e jobs, every connector job, Identifier Guard), merged only after asking, with no version bump, tag or release.",
+    "Add a command that lists leftover Staging Copies: A working list-only `adops clean-staging` command, proven by unit tests on real Postgres and DuckDB Warehouses holding real SQL and MongoDB Staging Copies.",
+    "Add a delete option for proven leftovers: A working `--delete` option on `adops clean-staging`, proven by unit tests on real Postgres and DuckDB Warehouses to drop only proven leftover Staging Copies.",
+    "Update docs and open the pull request: One open, unmerged pull request holding the command and its updated docs, with every CI job green."
+  ],
+  "deferred": [
+    "Automatic clean-up during a run, a deploy or by a Server sensor: the user chose by command only.",
+    "An MCP tool for the Assistant: it would widen the agreed tool list, and a person should decide on deletes.",
+    "A registry table or any new record of Staging Copies: the Staging Marker already proves who made a schema.",
+    "A new lock or a change to how runs lock: the existing Warehouse-wide lock is enough.",
+    "An option to force deletion of not-proven schemas: adops cannot tell them from a user's own data.",
+    "Emptying old copies in `raw_<source>_staging` (left from 0.16.0 and earlier): these are `raw_` schemas that Incremental tables still use, so the README's manual step stays.",
+    "Dropping visible tables, raw schemas or `adops` rows of removed Steps: they hold real data or history, not Staging Copies.",
+    "Leftovers in a Warehouse the Project no longer uses after a Warehouse Switch: the command opens only the Warehouse the chosen Environment names today.",
+    "Making the DuckDB file smaller after a delete: DuckDB reuses the freed space but does not shrink the file (measured in horizon 44).",
+    "Changing how Staging Copies are named, loaded or swapped, or changing `drop-branch`: neither is needed for this command.",
+    "Version bump, tag and PyPI release: the user ended this round at a tested pull request.",
+    "Deleting leftover local dlt folders of removed Steps: the README names where they are; the command cleans only the Warehouse.",
+    "Separate phases for the rule, the use case and the adapter: fails gate 4 (ceremony), because each is small and useless alone.",
+    "A separate phase to measure the Staging Marker: fails gate 2 (needed now as its own phase), because Discovery read it from the code and the first phase asserts it before building on it.",
+    "Changing WarehouseSchemaAdmin or drop-branch to stop using stage's local state folder: fails gate 1 (asked for), because a small separate adapter meets the need without touching drop-branch.",
+    "Rewording the Step note about a failed clean-up: fails gate 2 (needed now), because the note stays true.",
+    "A connector-suite or Docker e2e case for the command: fails gate 2 (needed now), because the unit suite already uses real Postgres and DuckDB Warehouses with real Staging Copies.",
+    "Sizes, dates or row counts in the list: fails gate 1 (asked for).",
+    "A `--branch` option: fails gate 1 (asked for), because Branch copies live in stage's Warehouse and `--env stage` covers them.",
+    "An automated test of README wording and the playbook's README links: fails gate 1 (asked for); the docs phase uses a text search instead."
+  ],
+  "revision": 0
+}

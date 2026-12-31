@@ -1,0 +1,157 @@
+from collections.abc import Callable, Collection
+from contextlib import AbstractContextManager
+from pathlib import Path
+from typing import Any
+
+import dlt
+from dlt.common.destination import Destination
+from dlt.destinations.exceptions import DatabaseUndefinedRelation
+from dlt.destinations.impl.duckdb.configuration import DuckDbCredentials
+from dlt.destinations.impl.postgres.sql_client import Psycopg2SqlClient
+from dlt.destinations.sql_client import SqlClientBase
+from psycopg2 import errors
+
+from adops.application.clean_staging import DropOutcome, SchemaInUse
+from adops.application.ports import (
+    ResolvedDuckDb,
+    ResolvedWarehouse,
+    WarehouseBusy,
+    WarehouseUnreachable,
+)
+from adops.domain.leftover_staging import StagingVerdict, judge_schema
+from adops.infrastructure.warehouse_connections import (
+    DEFAULT_LAYOUT,
+    duckdb_file,
+    warehouse_destination,
+)
+from adops.infrastructure.warehouse_schemas import drop_schema, list_schemas, scratch_client
+
+SCHEMA_LOCK_SECONDS = 10.0
+MARKER_TABLE = "_dlt_version"
+MARKER_COLUMN = "schema_name"
+
+
+class WarehouseStagingCopies:
+    """The StagingCopies port over any Environment's Warehouse, Postgres or DuckDB.
+
+    Every call opens connections of its own: dlt resets a connection after an error, and with it
+    the limit on waiting for another session's lock. Only a drop opens DuckDB for writing.
+    """
+
+    def __init__(
+        self,
+        project: Path,
+        warehouse_kind: str,
+        warehouse: ResolvedWarehouse,
+        *,
+        environment: str,
+        schema_lock_seconds: float = SCHEMA_LOCK_SECONDS,
+    ) -> None:
+        self._project = project
+        self._warehouse_kind = warehouse_kind
+        self._warehouse = warehouse
+        self._environment = environment
+        self._schema_lock_seconds = schema_lock_seconds
+
+    def warehouse_exists(self) -> bool:
+        if isinstance(self._warehouse, ResolvedDuckDb):
+            return duckdb_file(self._project, self._warehouse.path).exists()
+        return True
+
+    def readable_during_a_run(self) -> bool:
+        return not isinstance(self._warehouse, ResolvedDuckDb)
+
+    def list_schemas(self) -> list[str]:
+        return self._in_warehouse(list_schemas)
+
+    def marker_names(self, schema: str) -> Collection[object] | None:
+        markers = self._in_warehouse(lambda client: _marker_names(client, schema))
+        return markers if markers or self._exists(schema) else None
+
+    def drop(self, schema: str) -> DropOutcome:
+        try:
+            dropped = self._in_warehouse(
+                lambda client: _drop_if_proven(client, schema), read_only=False
+            )
+            gone = dropped or not self._exists(schema)
+            return DropOutcome.GONE if gone else DropOutcome.NOT_PROVEN
+        except SchemaInUse:
+            return DropOutcome.IN_USE
+        except WarehouseUnreachable:
+            return DropOutcome.FAILED
+
+    def _exists(self, schema: str) -> bool:
+        return schema in self.list_schemas()
+
+    def _in_warehouse[T](
+        self, work: Callable[[SqlClientBase[Any]], T], *, read_only: bool = True
+    ) -> T:
+        try:
+            with self._client(read_only) as client:
+                self._limit_lock_waits(client)
+                return work(client)
+        except WarehouseBusy:
+            raise
+        except Exception as error:
+            in_use = isinstance(error.__cause__, errors.LockNotAvailable)
+        # Driver text can hold the DSN or the file path, so none of it is kept.
+        if in_use:
+            raise SchemaInUse()
+        raise WarehouseUnreachable()
+
+    def _client(self, read_only: bool) -> AbstractContextManager[SqlClientBase[Any]]:
+        return scratch_client(
+            "adops_staging_copies",
+            self._destination(read_only),
+            DEFAULT_LAYOUT.adops,
+            environment=self._environment,
+        )
+
+    def _destination(self, read_only: bool) -> Destination:
+        if read_only and isinstance(self._warehouse, ResolvedDuckDb):
+            path = duckdb_file(self._project, self._warehouse.path)
+            return dlt.destinations.duckdb(credentials=DuckDbCredentials(str(path), read_only=True))
+        return warehouse_destination(self._warehouse_kind, self._warehouse, self._project)
+
+    def _limit_lock_waits(self, client: SqlClientBase[Any]) -> None:
+        if isinstance(client, Psycopg2SqlClient):
+            limit = f"{int(self._schema_lock_seconds * 1000)}ms"
+            client.execute_sql("SELECT set_config('lock_timeout', %s, false)", limit)
+
+
+def _drop_if_proven(client: SqlClientBase[Any], schema: str) -> bool:
+    """A dropped schema cannot be restored, so the caller's word is never enough."""
+    if judge_schema(schema, _marker_names(client, schema)) is not StagingVerdict.PROVEN:
+        return False
+    drop_schema(client, schema)
+    return True
+
+
+def _marker_names(client: SqlClientBase[Any], schema: str) -> Collection[object]:
+    if not _has_marker_column(client, schema):
+        return []
+    table = f"{_quoted(schema)}.{_quoted(MARKER_TABLE)}"
+    try:
+        rows = client.execute_sql(f"SELECT DISTINCT {_quoted(MARKER_COLUMN)} FROM {table}")
+    except DatabaseUndefinedRelation:
+        return []  # Dropped since the look-up, perhaps with its schema.
+    except Exception as error:
+        if isinstance(error.__cause__, errors.InsufficientPrivilege):
+            return []
+        raise
+    return [name for (name,) in rows]
+
+
+def _has_marker_column(client: SqlClientBase[Any], schema: str) -> bool:
+    found = client.execute_sql(
+        "SELECT count(*) FROM information_schema.columns "
+        "WHERE table_schema = %s AND table_name = %s AND column_name = %s",
+        schema,
+        MARKER_TABLE,
+        MARKER_COLUMN,
+    )
+    return bool(found[0][0])
+
+
+def _quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
