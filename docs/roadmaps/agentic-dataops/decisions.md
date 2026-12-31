@@ -418,3 +418,8 @@
 - 2026-12-30 | horizon 63 | Release h62 as adops 0.18.0 (minor bump: a small backfill of a big unapproved table can newly stop) straight on main; ask before the push and again before the tag — confirmed by user
 - 2026-12-30 | horizon 63 | README ties 'hidden index' to MongoDB only and advises CREATE INDEX CONCURRENTLY on Postgres, so the notes promise only what adops detects — confirmed by user
 - 2026-12-30 | horizon 63 | adops 0.18.0 is final on PyPI (tag v0.18.0 on f2704a8); fix a fault in it with 0.18.1, never by moving the tag — because PyPI versions can't be replaced
+- 2026-12-31 | horizon 64 | Leftover Staging Copies are removed only by a command, `adops clean-staging`; it lists by default and deletes only with `--delete`, never automatically; supersedes h61's manual query and DROP — user choice
+- 2026-12-31 | horizon 64 | clean-staging drops a schema only if its name AND its `_dlt_version` marker (`adops_..._heavy`) match, checked again at the drop — because a Step named `x_heavy` leaves such a marker in raw_ schemas
+- 2026-12-31 | horizon 64 | clean-staging --delete waits 5 minutes at most for the Warehouse-wide lock (Postgres: only if a leftover exists) and 10 s per schema in use — because a stuck delete blocks every run
+- 2026-12-31 | horizon 64 | clean-staging covers the whole Warehouse, other Environments and Projects included, asks no yes/no question and has no option to force unproven schemas — confirmed by user
+- 2026-12-31 | horizon 64 | h64 ends as one tested pull request, merge only after asking; no version bump, tag or release — user choice
