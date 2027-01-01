@@ -142,3 +142,4 @@
 - 2027-01-01 | horizon 66 | planned | 2 phases | lite path, gate passed (0 blockers, 2 majors fixed) | publish guard in release.yml (ci + pages green on the tagged commit), tests for README links and adops commands; one PR, no release
 - 2027-01-01 | horizon 66 | completed | 2 phases | release.yml publishes only if ci and pages are green on the tagged commit; tests for docs links and adops commands; PR #22, ci 53163336209 green first run; no release
 - 2027-01-01 | horizon 67 | planned | 3 phases | lite path, gate passed (1 blocker and 1 major fixed) | `adops clean-staging` names views, stops on a lost lock, reports drops truthfully; Server backfill example; one PR, no release
+- 2027-01-01 | horizon 67 | completed | 3 phases | clean-staging stops on a lost lock, reports each drop truthfully and names dependent views; Server backfill example fixed; PR 23, no release

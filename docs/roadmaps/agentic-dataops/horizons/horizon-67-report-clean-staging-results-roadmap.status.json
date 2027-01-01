@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-67-report-clean-staging-results-roadmap.json",
   "roadmapTask": "Make `adops clean-staging` tell the person exactly what a drop will remove, what it did remove and when it had to stop, and correct the Server backfill example, as one tested pull request without a release.",
   "createdAt": "2027-01-01T18:11:20Z",
-  "updatedAt": "2027-01-01T19:01:24Z",
+  "updatedAt": "2027-01-01T19:43:52Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -216,12 +216,112 @@
     },
     {
       "phaseId": "document-clean-staging-results",
-      "status": "in-progress",
+      "status": "done",
       "attempts": 1,
       "startedAt": "2027-01-01T19:01:24Z",
       "baseRef": "225035347f87ecdc0ce2dbf775842bc8202af5f9",
       "baseDirty": true,
-      "notes": "dirty at start: docs/roadmaps/agentic-dataops memory and plan files, .DS_Store files | docs committed locally as 294b2bb: README.md, GLOSSARY.md, ADR-0018, promotion.md, upgrade-a-server.md | the docs test failed once on a quoted message split over two lines that read as an adops command; the quote was shortened | waits for the user's yes before the push and the pull request"
+      "notes": "dirty at start: docs/roadmaps/agentic-dataops memory and plan files, .DS_Store files | docs committed locally as 294b2bb: README.md, GLOSSARY.md, ADR-0018, promotion.md, upgrade-a-server.md | the docs test failed once on a quoted message split over two lines that read as an adops command; the quote was shortened | the user said yes to pushing the branch and opening the pull request in one question that named both | PR 23 opened to main at 45f4a35, ci run 53185532469 | full unit suite on the committed code: 6786 passed, 1 skipped, coverage 100% | grading payload: notes + 5 docs files (full docs diff), 4 code files for comparison, PR 23 description and CI results | after the grade, the GLOSSARY sentence named as the biggest worry was corrected: adops does not protect an old shared schema by itself",
+      "completedAt": "2027-01-01T19:43:52Z",
+      "gateRun": [
+        {
+          "name": "unit+coverage (g2-g5)",
+          "command": "bash <scratchpad>/unit_parallel.sh",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff (g6)",
+          "command": "uv run --no-sync ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier guard (g1, g7)",
+          "command": "uv run --no-sync python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "site build (g9)",
+          "command": "uv run --no-sync python scripts/build_site.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "lockfile",
+          "command": "uv lock --check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "CI e2e and connectors (g8)",
+          "command": "gh run view 53185532469 and gh pr checks 23 (read only, not run locally)",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "document-clean-staging-results",
+        "dimensionScores": [
+          {
+            "dimensionId": "docs-match-command",
+            "score": 9,
+            "pass": true,
+            "evidence": "README's clean-up section covers views in the list and delete result (materialized and indirect included), the old-schema hint, lost lock, Unknown and exit code 1, as in clean_staging.py and clean_staging_command.py. A script compared README's quoted texts with the command's constants: all match, as full texts or as their openings. Unreadable views keep the copy and a gone copy counts as dropped, as in staging_copy_admin.drop. The 3 'does not name that view' hits are all about 0.19.0 (README:547, README:621 in the 0.19.0 upgrade notes, upgrade-a-server.md:201). ADR-0018 ties its old limits to 0.19.0. Not 10: GLOSSARY 'Old Shared Schema' says 'it is dropped only once nothing older than 0.19.0 uses the Warehouse', which can read as an adops safeguard, but --delete drops it regardless (README says so correctly)."
+          },
+          {
+            "dimensionId": "release-note-on-each-behaviour",
+            "score": 9,
+            "pass": true,
+            "evidence": "'from the release after 0.19.0' counts: README 2, upgrade-a-server.md 1, ADR-0018 1, GLOSSARY 3. README, the playbook and the ADR say '0.19.0 does not do this'. Added lines name only versions 0.16.0 and 0.19.0. The 0.19.0 upgrade notes keep their statements and gain only a pointer. The playbook says 'Rebuild the Server for that release to get it'. Not 10: README's 'What this output cannot promise' list has no version note of its own and relies on the heading of the list above it."
+          },
+          {
+            "dimensionId": "limits-stated",
+            "score": 9,
+            "pass": true,
+            "evidence": "README states every required limit: lock checked before each drop and once after the last, loss reported but not prevented; 'Not dropped' is what adops saw, list again; named views are not everything and a late view can go unnamed; heavy_shop_users; DuckDB views stay but stop working. ADR-0018 says the lock check has no time limit, can hang on a silently dead network, and to stop it and list again. Not 10: the DuckDB limit gives no action, such as how to find affected views, and the hang limit is only in the ADR, not in README or the Server playbook where a person runs --delete."
+          },
+          {
+            "dimensionId": "server-backfill-example",
+            "score": 9,
+            "pass": true,
+            "evidence": "promotion.md:442-443 shows cd <your-server-folder> and the exact required command. A script confirmed that the text before 'adops' is identical to the drop-branch command at line 529. The bare --env stage form is gone from the page. Line 447 gives the plain --env dev form for a person's own checkout. Not 10: the section does not say why --project /project/current is needed, or what to change for a prod Server, as upgrade-a-server.md does for its commands."
+          },
+          {
+            "dimensionId": "one-green-unreleased-pr",
+            "score": 9,
+            "pass": true,
+            "evidence": "PR 23 is open to main, not a draft and mergeable. All 8 CI checks passed on head 45f4a35, which is the local HEAD; none skipped or pending. The file list has no .DS_Store or docs/roadmaps/.tmp file. __init__.py is unchanged at 0.19.0 and no tag points at HEAD. The site build passes on this commit. The description says what changes, what stays the same and that no release is included. The user's yes for push and PR rests only on the ledger note (one question named both); I could not check it independently. Not 10: the PR also carries 10 plan-record files (about 1,950 added lines) that its description does not mention."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "GLOSSARY 'Old Shared Schema' says it 'is dropped only once nothing older than 0.19.0 uses the Warehouse'. adops does not enforce this: --delete drops any proven copy (clean_staging.py _drop_proven). Say 'so do not use --delete until...'.",
+        "answers": {
+          "rightProblem": "Yes. The old docs said views go unnamed and a lost lock goes unnoticed, which the new code changes. The bare backfill example used the default --project '.', not the Server's current release; promotion.md:443 fixes that.",
+          "simplest": "Docs only: 5 files, no new page or code. README holds the detail and upgrade-a-server.md a short form with a link. Some limits appear in both README and ADR-0018, for users and for design reasons; nothing must go.",
+          "reliable": "Docs store and accumulate nothing, so no size check. They match the code on part-way failure (not tried, Unknown, exit 1) and on repeating the command. The possible hang of the lock check is only in the ADR.",
+          "fitsRepo": "Yes. It reuses the 'from the release after X' wording used before 0.19.0, the Server command form at promotion.md:529, and the existing GLOSSARY entry format with _Avoid_ lines. Heading anchors are kept."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "git diff 2250353 294b2bb (5 docs files)",
+          "src/adops/application/clean_staging.py",
+          "src/adops/interface/clean_staging_command.py",
+          "src/adops/infrastructure/staging_copy_admin.py",
+          "git diff main -- src/adops/infrastructure/warehouse_lock.py",
+          "src/adops/domain/leftover_staging.py: may_be_old_shared_schema is False for heavy_shop_users, True for heavy_shop",
+          "README.md:512-640, docs/playbooks/upgrade-a-server.md:187-226, docs/playbooks/promotion.md:435-470 and 522-530",
+          "gh pr view 23, gh pr checks 23, gh run view 53185532469",
+          "unit suite: 6786 passed, 1 skipped, coverage 100%",
+          "docs/roadmaps/LESSONS.md does not exist"
+        ]
+      }
     }
   ]
 }

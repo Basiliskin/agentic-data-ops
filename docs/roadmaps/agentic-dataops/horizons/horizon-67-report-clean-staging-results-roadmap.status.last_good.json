@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-67-report-clean-staging-results-roadmap.json",
   "roadmapTask": "Make `adops clean-staging` tell the person exactly what a drop will remove, what it did remove and when it had to stop, and correct the Server backfill example, as one tested pull request without a release.",
   "createdAt": "2027-01-01T18:11:20Z",
-  "updatedAt": "2027-01-01T18:59:25Z",
+  "updatedAt": "2027-01-01T19:38:07Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -12,7 +12,7 @@
       "startedAt": "2027-01-01T18:11:20Z",
       "baseRef": "08423e6d33c45aa0f61ad43c33e18a1fecf145d5",
       "baseDirty": true,
-      "notes": "dirty at start: docs/roadmaps/agentic-dataops memory files, MAP.md and the horizon 67 plan files, .DS_Store files | files: warehouse_lock.py (HeldLock with step_aside and still_held, SELECT 1 on the lock's own session), infrastructure and application environment_warehouse.py (lock_is_held), clean_staging.py (stop on a lost lock, new result fields), staging_copy_admin.py (second look after an error once the DROP was sent), clean_staging_command.py (new texts), fakes and seven test files, LOCK_PROBE in tests/e2e/test_demo_sync.py | all 14 planned files and no others | the Docker test test_two_stage_runs_at_once_do_not_overlap_on_the_warehouse passed locally on postgres and duckdb | two cases of the new lock-session test failed once because the test read the wrong connection; the test was fixed, the code was not changed | nothing committed or pushed | grading payload: notes + 14 files, about 550 diff lines (over the ~400 guide, because the test diff was read in full). The other e2e and connector jobs of g8 were not run locally; they run in CI on the pull request. No repo file was edited and the scratch copy was removed.",
+      "notes": "dirty at start: docs/roadmaps/agentic-dataops memory files, MAP.md and the horizon 67 plan files, .DS_Store files | files: warehouse_lock.py (HeldLock with step_aside and still_held, SELECT 1 on the lock's own session), infrastructure and application environment_warehouse.py (lock_is_held), clean_staging.py (stop on a lost lock, new result fields), staging_copy_admin.py (second look after an error once the DROP was sent), clean_staging_command.py (new texts), fakes and seven test files, LOCK_PROBE in tests/e2e/test_demo_sync.py | all 14 planned files and no others | the Docker test test_two_stage_runs_at_once_do_not_overlap_on_the_warehouse passed locally on postgres and duckdb | two cases of the new lock-session test failed once because the test read the wrong connection; the test was fixed, the code was not changed | committed locally as 149053a, not pushed | grading payload: notes + 14 files, about 550 diff lines (over the ~400 guide, because the test diff was read in full). The other e2e and connector jobs of g8 were not run locally; they run in CI on the pull request. No repo file was edited and the scratch copy was removed.",
       "completedAt": "2027-01-01T18:27:27Z",
       "gateRun": [
         {
@@ -120,7 +120,7 @@
       "startedAt": "2027-01-01T18:37:42Z",
       "baseRef": "08423e6d33c45aa0f61ad43c33e18a1fecf145d5",
       "baseDirty": true,
-      "notes": "dirty at start: all files of phase truthful-drop-results (uncommitted), docs/roadmaps/agentic-dataops memory and plan files, .DS_Store files | snapshot of the tree at the start of this phase: a031bb814ea6c87b32f4a38286f20f2bcb57137c, use it as the diff base | files: leftover_staging.py (may_be_old_shared_schema, STAGING_TOKEN_LENGTH), clean_staging.py (DropResult, dependent_views, views on both results), staging_copy_admin.py (recursive view query, views read before the DROP), staging_load.py (uses the shared constant), clean_staging_command.py (lines under a copy), fakes and four test files | all 10 planned files and no others | the query follows only view definitions (pg_rewrite ev_type 1): the measured form would also have named views on a table that only has a rule reading the copy, which CASCADE keeps | nothing committed or pushed | grading payload: notes + 10 files, about 500 changed lines read (over the 400-line guide, because most of it is the tests the rubric names). Docker e2e and connector jobs (g8) were not run locally, as instructed; they run in CI in the last phase.",
+      "notes": "dirty at start: all files of phase truthful-drop-results (uncommitted), docs/roadmaps/agentic-dataops memory and plan files, .DS_Store files | snapshot of the tree at the start of this phase: a031bb814ea6c87b32f4a38286f20f2bcb57137c, use it as the diff base | files: leftover_staging.py (may_be_old_shared_schema, STAGING_TOKEN_LENGTH), clean_staging.py (DropResult, dependent_views, views on both results), staging_copy_admin.py (recursive view query, views read before the DROP), staging_load.py (uses the shared constant), clean_staging_command.py (lines under a copy), fakes and four test files | all 10 planned files and no others | the query follows only view definitions (pg_rewrite ev_type 1): the measured form would also have named views on a table that only has a rule reading the copy, which CASCADE keeps | committed locally as 2250353, not pushed | grading payload: notes + 10 files, about 500 changed lines read (over the 400-line guide, because most of it is the tests the rubric names). Docker e2e and connector jobs (g8) were not run locally, as instructed; they run in CI in the last phase.",
       "completedAt": "2027-01-01T18:59:25Z",
       "gateRun": [
         {
@@ -216,8 +216,12 @@
     },
     {
       "phaseId": "document-clean-staging-results",
-      "status": "not-started",
-      "attempts": 0
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "startedAt": "2027-01-01T19:01:24Z",
+      "baseRef": "225035347f87ecdc0ce2dbf775842bc8202af5f9",
+      "baseDirty": true,
+      "notes": "dirty at start: docs/roadmaps/agentic-dataops memory and plan files, .DS_Store files | docs committed locally as 294b2bb: README.md, GLOSSARY.md, ADR-0018, promotion.md, upgrade-a-server.md | the docs test failed once on a quoted message split over two lines that read as an adops command; the quote was shortened | the user said yes to pushing the branch and opening the pull request in one question that named both | PR 23 opened to main at 45f4a35, ci run 53185532469 | full unit suite on the committed code: 6786 passed, 1 skipped, coverage 100%"
     }
   ]
 }
