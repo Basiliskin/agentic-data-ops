@@ -1,4 +1,4 @@
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol, runtime_checkable
@@ -16,6 +16,7 @@ class DropOutcome(Enum):
     NOT_PROVEN = "not proven"
     IN_USE = "in use"
     FAILED = "failed"
+    UNKNOWN = "unknown"
 
 
 @runtime_checkable
@@ -42,8 +43,9 @@ class StagingCopies(Protocol):
     def drop(self, schema: str) -> DropOutcome:
         """Drop the schema only if its name and markers, read again now, still prove it.
 
-        GONE also when it was already gone. Never raises: one failed drop must not hide the
-        others.
+        GONE also when it was already gone; UNKNOWN when the drop ended with an error and the
+        schema could not be looked up afterwards. Never raises: one failed drop must not hide
+        the others.
         """
         ...
 
@@ -61,10 +63,17 @@ class DeletedStagingCopies:
     not_proven: tuple[str, ...] = ()
     in_use: tuple[str, ...] = ()
     failed: tuple[str, ...] = ()
+    unknown: tuple[str, ...] = ()
+    not_tried: tuple[str, ...] = ()
+    lock_lost: bool = False
+
+    @property
+    def some_not_dropped(self) -> bool:
+        return bool(self.in_use or self.failed or self.not_tried)
 
     @property
     def complete(self) -> bool:
-        return not self.in_use and not self.failed
+        return not (self.some_not_dropped or self.unknown or self.lock_lost)
 
 
 def list_staging_copies(
@@ -87,7 +96,8 @@ def delete_staging_copies(
 
     Runs open a Staging Copy only under the Warehouse lock, so what is proven under it is a
     leftover. Waiting for that lock holds new runs back, so where a run does not block reading,
-    the lock is asked for only when there is something to drop.
+    the lock is asked for only when there is something to drop. Once the lock is lost a run may
+    be loading into a copy, so nothing more is dropped.
     """
     if not copies.warehouse_exists():
         return None
@@ -97,21 +107,30 @@ def delete_staging_copies(
         if not found.proven:
             return DeletedStagingCopies(not_proven=found.not_proven, in_use=found.in_use)
         in_use = found.in_use
-    with opening.for_repair(wait):
-        return _drop_proven(copies, in_use)
+    with opening.for_repair(wait) as repair:
+        return _drop_proven(copies, in_use, repair.lock_is_held)
 
 
-def _drop_proven(copies: StagingCopies, in_use: tuple[str, ...]) -> DeletedStagingCopies:
+def _drop_proven(
+    copies: StagingCopies, in_use: tuple[str, ...], lock_is_held: Callable[[], bool]
+) -> DeletedStagingCopies:
     """`in_use` are schemas that already used up their wait, so they are not tried again."""
     found = find_staging_copies(copies, skip=in_use)
     ended: dict[DropOutcome, list[str]] = {outcome: [] for outcome in DropOutcome}
-    for schema in found.proven:
+    untried = list(found.proven)
+    while untried and lock_is_held():
+        schema = untried.pop(0)
         ended[copies.drop(schema)].append(schema)
+    # Asked after the last drop too: a run may have started while it was going on.
+    lock_lost = bool(untried) or (bool(found.proven) and not lock_is_held())
     return DeletedStagingCopies(
         dropped=tuple(ended[DropOutcome.GONE]),
         not_proven=tuple(sorted([*found.not_proven, *ended[DropOutcome.NOT_PROVEN]])),
         in_use=tuple(sorted([*in_use, *found.in_use, *ended[DropOutcome.IN_USE]])),
         failed=tuple(ended[DropOutcome.FAILED]),
+        unknown=tuple(ended[DropOutcome.UNKNOWN]),
+        not_tried=tuple(untried),
+        lock_lost=lock_lost,
     )
 
 

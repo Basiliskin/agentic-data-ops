@@ -601,10 +601,10 @@ real_lock = environment_warehouse.warehouse_lock
 
 @contextmanager
 def probed_lock(*args, **kwargs):
-    with real_lock(*args, **kwargs):
+    with real_lock(*args, **kwargs) as held:
         print(f"LOCK_HELD {time.time()}", flush=True)
         try:
-            yield
+            yield held
         finally:
             print(f"LOCK_RELEASED {time.time()}", flush=True)
 

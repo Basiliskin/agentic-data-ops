@@ -67,6 +67,14 @@ def test_a_run_records_its_wait_and_hands_out_the_same_fakes():
     assert fake.first_changed == [2, None]
 
 
+def test_a_repairs_lock_is_held_until_the_named_event():
+    locks = FakeLocks(lost_after="drop heavy_a")
+    with FakeEnvironmentWarehouse(locks=locks).for_repair(0) as repair:
+        assert repair.lock_is_held()
+        locks.mark("drop heavy_a")
+        assert not repair.lock_is_held()
+
+
 def test_a_locked_run_or_repair_is_refused():
     fake = FakeEnvironmentWarehouse(locks=FakeLocks(error=WarehouseLocked("dev", 0)))
     with pytest.raises(WarehouseLocked), fake.for_run(PIPELINE):

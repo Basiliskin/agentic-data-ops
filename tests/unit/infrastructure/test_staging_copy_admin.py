@@ -37,7 +37,11 @@ from adops.infrastructure.mongo_feed import MongoFeed
 from adops.infrastructure.staging_copy_admin import SCHEMA_LOCK_SECONDS, WarehouseStagingCopies
 from adops.infrastructure.staging_load import open_staging, staging_pipeline_name, staging_schema
 from adops.infrastructure.warehouse_connections import local_state_dir, warehouse_destination
-from adops.infrastructure.warehouse_lock import ADVISORY_LOCK_KEY, warehouse_lock
+from adops.infrastructure.warehouse_lock import (
+    ADVISORY_LOCK_KEY,
+    APPLICATION_NAME,
+    warehouse_lock,
+)
 from adops.interface import clean_staging_command, cli
 
 MARKER = "adops_daily_orders_heavy"
@@ -829,3 +833,158 @@ def test_an_unexpected_error_during_a_delete_releases_the_lock(three_on_postgres
     assert result.exit_code == 1
     assert result.output == "unexpected KeyError while deleting Staging Copies\n"
     assert three_on_postgres.lock_is_free()
+
+
+THREE = ("heavy_a", "heavy_b", "heavy_c")
+NOT_TRIED = "Not dropped, because the Warehouse lock was lost:"
+NOT_COMPLETED = "Not dropped, because the Warehouse did not complete the drop:"
+RETRY = "Run the same command again to try the ones that were not dropped."
+
+
+def end_the_lock_session(warehouse: Warehouse) -> None:
+    ended = warehouse.rows(
+        "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity "
+        f"WHERE application_name = '{APPLICATION_NAME}' AND datname = current_database()"
+    )
+    assert ended == [(True,)]
+
+
+def copies_left(leftovers: Leftovers) -> tuple[str, ...]:
+    return tuple(name for name in THREE if name in schema_names(leftovers.warehouse))
+
+
+@pytest.mark.parametrize(
+    ("ended_at", "before_the_drop", "dropped"),
+    [("heavy_a", True, 1), ("heavy_a", False, 1), ("heavy_c", True, 3)],
+)
+def test_a_killed_lock_session_stops_the_drops_and_is_reported(
+    three_on_postgres, monkeypatch, ended_at, before_the_drop, dropped
+):
+    real = staging_copy_admin.drop_schema
+
+    def drop(client, schema):
+        if schema == ended_at and before_the_drop:
+            end_the_lock_session(three_on_postgres.warehouse)
+        real(client, schema)
+        if schema == ended_at and not before_the_drop:
+            end_the_lock_session(three_on_postgres.warehouse)
+
+    monkeypatch.setattr(staging_copy_admin, "drop_schema", drop)
+
+    result = three_on_postgres.delete()
+
+    assert result.exit_code == 1
+    assert "The Warehouse lock was lost before adops finished" in result.output
+    assert printed(result.output, "Dropped") == THREE[:dropped]
+    assert printed(result.output, NOT_TRIED) == THREE[dropped:] == copies_left(three_on_postgres)
+    assert (RETRY in result.output) == (dropped < 3)
+    assert three_on_postgres.lock_is_free()
+
+
+def test_a_lock_session_killed_before_the_first_drop_drops_nothing(three_on_postgres, monkeypatch):
+    real = WarehouseStagingCopies.marker_names
+    read = []
+
+    def marker_names(self, schema):
+        read.append(schema)
+        if len(read) == 2 * len(THREE):
+            end_the_lock_session(three_on_postgres.warehouse)
+        return real(self, schema)
+
+    monkeypatch.setattr(WarehouseStagingCopies, "marker_names", marker_names)
+
+    result = three_on_postgres.delete()
+
+    assert result.exit_code == 1
+    assert printed(result.output, "Dropped") == ()
+    assert printed(result.output, NOT_TRIED) == THREE == copies_left(three_on_postgres)
+
+
+def test_a_drop_whose_reply_was_lost_counts_as_dropped(three_on_postgres, monkeypatch):
+    real = staging_copy_admin.drop_schema
+
+    def drop(client, schema):
+        real(client, schema)
+        if schema == "heavy_b":
+            raise psycopg.OperationalError(SECRET)
+
+    monkeypatch.setattr(staging_copy_admin, "drop_schema", drop)
+
+    result = three_on_postgres.delete()
+
+    assert result.exit_code == 0, result.output
+    assert printed(result.output, "Dropped") == THREE
+    assert copies_left(three_on_postgres) == ()
+    assert SECRET not in result.output
+
+
+def test_a_drop_that_cannot_be_looked_up_afterwards_is_unknown(three_on_postgres, monkeypatch):
+    real_drop, real_client = staging_copy_admin.drop_schema, staging_copy_admin.scratch_client
+    refuse_next = []
+
+    def drop(client, schema):
+        real_drop(client, schema)
+        if schema == "heavy_b":
+            refuse_next.append(schema)
+            raise psycopg.OperationalError(SECRET)
+
+    def client(*args, **options):
+        if refuse_next:
+            refuse_next.pop()
+            raise psycopg.OperationalError(SECRET)
+        return real_client(*args, **options)
+
+    monkeypatch.setattr(staging_copy_admin, "drop_schema", drop)
+    monkeypatch.setattr(staging_copy_admin, "scratch_client", client)
+
+    result = three_on_postgres.delete()
+
+    assert result.exit_code == 1
+    assert printed(result.output, "Dropped") == ("heavy_a", "heavy_c")
+    assert printed(result.output, "Unknown:") == ("heavy_b",)
+    assert printed(result.output, "Not dropped") == ()
+    assert "List the copies again" in result.output and RETRY not in result.output
+    assert copies_left(three_on_postgres) == ()
+    assert SECRET not in result.output
+
+
+def test_a_schema_locked_while_it_is_looked_up_again_is_unknown(three_on_postgres, monkeypatch):
+    warehouse = three_on_postgres.warehouse
+
+    with psycopg.connect(warehouse.postgres.dsn) as holder:
+        real = staging_copy_admin.drop_schema
+
+        def drop(client, schema):
+            if schema != "heavy_b":
+                return real(client, schema)
+            holder.execute("LOCK TABLE heavy_b._dlt_version IN ACCESS EXCLUSIVE MODE")
+            raise psycopg.OperationalError(SECRET)
+
+        monkeypatch.setattr(staging_copy_admin, "drop_schema", drop)
+        result = three_on_postgres.delete()
+
+    assert result.exit_code == 1
+    assert printed(result.output, "Dropped") == ("heavy_a", "heavy_c")
+    assert printed(result.output, "Unknown:") == ("heavy_b",) == copies_left(three_on_postgres)
+    assert printed(result.output, "In use") == ()
+
+
+def test_an_error_before_the_drop_is_sent_is_not_looked_up_again(three_on_postgres, monkeypatch):
+    real, looked_up = WarehouseStagingCopies.marker_names, []
+
+    def judge(schema, markers):
+        raise RuntimeError(SECRET)
+
+    def marker_names(self, schema):
+        looked_up.append(schema)
+        return real(self, schema)
+
+    monkeypatch.setattr(staging_copy_admin, "judge_schema", judge)
+    monkeypatch.setattr(WarehouseStagingCopies, "marker_names", marker_names)
+
+    result = three_on_postgres.delete()
+
+    assert result.exit_code == 1
+    assert printed(result.output, NOT_COMPLETED) == THREE == copies_left(three_on_postgres)
+    assert looked_up == [*THREE, *THREE]
+    assert RETRY in result.output and SECRET not in result.output

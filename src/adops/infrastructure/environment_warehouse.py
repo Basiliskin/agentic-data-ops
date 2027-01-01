@@ -222,6 +222,10 @@ class RepairHandle:
     warehouse: ResolvedWarehouse
     fingerprints: StepFingerprintStore
     deploy_state: DeployStateStore | None
+    _still_held: Callable[[], bool]
+
+    def lock_is_held(self) -> bool:
+        return self._still_held()
 
 
 class ProjectEnvironmentWarehouse:
@@ -276,7 +280,7 @@ class ProjectEnvironmentWarehouse:
             self._lock_environment,
             lock_timeout,
             pipeline=pipeline.name,
-        ) as step_aside:
+        ) as held:
             if lock_timeout == 0 and self._takes_dbt_lock(pipeline):
                 with dbt_lock(self._warehouse, 0, environment=self._lock_environment):
                     pass
@@ -293,7 +297,7 @@ class ProjectEnvironmentWarehouse:
                 self._pieces(),
                 pipeline.steps,
                 lock_timeout,
-                step_aside,
+                held.step_aside,
             )
 
     @contextmanager
@@ -329,9 +333,13 @@ class ProjectEnvironmentWarehouse:
     @contextmanager
     def for_repair(self, wait: float) -> Iterator[RepairHandle]:
         """Wait up to `wait` for the whole Warehouse, shutting every Pipeline's run out."""
-        with warehouse_lock(self._warehouse, self._project, self._lock_environment, wait):
+        with warehouse_lock(self._warehouse, self._project, self._lock_environment, wait) as held:
             yield RepairHandle(
-                self._name, self._warehouse, self._fingerprints(), self._deploy_state()
+                self._name,
+                self._warehouse,
+                self._fingerprints(),
+                self._deploy_state(),
+                held.still_held,
             )
 
     def _pieces(self) -> _StepPieces:

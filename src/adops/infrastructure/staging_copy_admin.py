@@ -69,16 +69,37 @@ class WarehouseStagingCopies:
         return markers if markers or self._exists(schema) else None
 
     def drop(self, schema: str) -> DropOutcome:
+        sent = False
+
+        def drop_if_proven(client: SqlClientBase[Any]) -> bool:
+            """A dropped schema cannot be restored, so the caller's word is never enough."""
+            nonlocal sent
+            if judge_schema(schema, _marker_names(client, schema)) is not StagingVerdict.PROVEN:
+                return False
+            sent = True
+            drop_schema(client, schema)
+            return True
+
         try:
-            dropped = self._in_warehouse(
-                lambda client: _drop_if_proven(client, schema), read_only=False
-            )
+            dropped = self._in_warehouse(drop_if_proven, read_only=False)
             gone = dropped or not self._exists(schema)
             return DropOutcome.GONE if gone else DropOutcome.NOT_PROVEN
         except SchemaInUse:
             return DropOutcome.IN_USE
         except WarehouseUnreachable:
-            return DropOutcome.FAILED
+            return self._outcome_after_error(schema) if sent else DropOutcome.FAILED
+
+    def _outcome_after_error(self, schema: str) -> DropOutcome:
+        """A drop can be committed although its reply was lost.
+
+        Reading the markers waits for a drop the server is still finishing; the schema list would
+        show the schema as still there.
+        """
+        try:
+            gone = self.marker_names(schema) is None
+        except (SchemaInUse, WarehouseUnreachable):
+            return DropOutcome.UNKNOWN
+        return DropOutcome.GONE if gone else DropOutcome.FAILED
 
     def _exists(self, schema: str) -> bool:
         return schema in self.list_schemas()
@@ -117,14 +138,6 @@ class WarehouseStagingCopies:
         if isinstance(client, Psycopg2SqlClient):
             limit = f"{int(self._schema_lock_seconds * 1000)}ms"
             client.execute_sql("SELECT set_config('lock_timeout', %s, false)", limit)
-
-
-def _drop_if_proven(client: SqlClientBase[Any], schema: str) -> bool:
-    """A dropped schema cannot be restored, so the caller's word is never enough."""
-    if judge_schema(schema, _marker_names(client, schema)) is not StagingVerdict.PROVEN:
-        return False
-    drop_schema(client, schema)
-    return True
 
 
 def _marker_names(client: SqlClientBase[Any], schema: str) -> Collection[object]:

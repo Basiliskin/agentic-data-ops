@@ -61,6 +61,16 @@ IN_USE_NOT_DROPPED = (
     f"{SCHEMA_LOCK_SECONDS:g} seconds:"
 )
 DROP_FAILED = "Not dropped, because the Warehouse did not complete the drop:"
+LOCK_LOST = (
+    "The Warehouse lock was lost before adops finished, so a run may have started meanwhile. "
+    "adops dropped nothing more after it noticed. Check the runs that started in that time, and "
+    "run a failed one again."
+)
+NOT_TRIED = "Not dropped, because the Warehouse lock was lost:"
+UNKNOWN = (
+    "Unknown: the drop ended with an error, and adops could not check whether the schema is gone:"
+)
+LIST_AGAIN = "List the copies again to see whether these are still there."
 TRY_AGAIN = "Run the same command again to try the ones that were not dropped."
 
 
@@ -158,10 +168,18 @@ def _deleted(result: DeletedStagingCopies) -> list[str]:
         (NOT_PROVEN, result.not_proven),
         (IN_USE_NOT_DROPPED, result.in_use),
         (DROP_FAILED, result.failed),
+        (NOT_TRIED, result.not_tried),
+        (UNKNOWN, result.unknown),
     )
-    if not result.complete:
-        return [*parts, TRY_AGAIN]
-    return parts if result.dropped else [NONE_PROVEN, *parts]
+    if result.complete:
+        return parts if result.dropped else [NONE_PROVEN, *parts]
+    if result.lock_lost:
+        parts.insert(0, LOCK_LOST)
+    if result.unknown:
+        parts.append(LIST_AGAIN)
+    if result.some_not_dropped:
+        parts.append(TRY_AGAIN)
+    return parts
 
 
 def _groups(*groups: tuple[str, tuple[str, ...]]) -> list[str]:

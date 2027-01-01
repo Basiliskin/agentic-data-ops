@@ -39,7 +39,7 @@ from adops.domain.reverse_sync import ReverseSyncStep
 from adops.domain.reverse_sync_diff import Diff, Row
 from adops.domain.schema_snapshot import TableShape
 from adops.domain.transform import DbtTestFacts, DbtTestStatus, TransformStep
-from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT
+from adops.infrastructure.warehouse_lock import DEFAULT_LOCK_TIMEOUT, HeldLock
 
 SOURCE_PASSWORD = "s3cr3t-source-sentinel"
 WAREHOUSE_PASSWORD = "s3cr3t-warehouse-sentinel"
@@ -929,13 +929,17 @@ class FakeStagingCopies:
 
 @dataclass
 class FakeLocks:
-    """Stands in for warehouse_lock; `events` interleaves lock entry/exit with test marks."""
+    """Stands in for warehouse_lock; `events` interleaves lock entry/exit with test marks.
+
+    The lock is lost once the event `lost_after` is marked.
+    """
 
     error: Exception | None = None
     events: list[tuple[str, ...]] = field(default_factory=list)
     warehouses: list[ResolvedWarehouse] = field(default_factory=list)
     timeouts: list[float] = field(default_factory=list)
     pipelines: list[str | None] = field(default_factory=list)
+    lost_after: str | None = None
 
     @contextmanager
     def build(
@@ -945,7 +949,7 @@ class FakeLocks:
         environment: str,
         timeout: float = DEFAULT_LOCK_TIMEOUT,
         pipeline: str | None = None,
-    ) -> Iterator[None]:
+    ) -> Iterator[HeldLock]:
         self.timeouts.append(timeout)
         self.pipelines.append(pipeline)
         if self.error is not None:
@@ -953,7 +957,7 @@ class FakeLocks:
         self.warehouses.append(warehouse)
         self.events.append(("enter", environment))
         try:
-            yield
+            yield HeldLock(nullcontext, lambda: (self.lost_after,) not in self.events)
         finally:
             self.events.append(("exit", environment))
 
@@ -1062,8 +1066,8 @@ class FakeEnvironmentWarehouse:
 
     @contextmanager
     def for_repair(self, wait: float) -> Iterator["FakeRepairHandle"]:
-        with self.locks.build(self.warehouse, Path("."), self._lock_environment, wait):
-            yield FakeRepairHandle(self)
+        with self.locks.build(self.warehouse, Path("."), self._lock_environment, wait) as held:
+            yield FakeRepairHandle(self, held.still_held)
 
     @property
     def _lock_environment(self) -> str:
@@ -1169,6 +1173,11 @@ class FakeReadHandle(_FakeOpening):
 
 @dataclass(frozen=True)
 class FakeRepairHandle(_FakeOpening):
+    _still_held: Callable[[], bool]
+
+    def lock_is_held(self) -> bool:
+        return self._still_held()
+
     @property
     def fingerprints(self) -> FakeFingerprintStore:
         return self._opened.fingerprints

@@ -35,6 +35,7 @@ from adops.infrastructure.dlt_sync import CursorRewind, DltSync
 from adops.infrastructure.environment_warehouse import ProjectEnvironmentWarehouse
 from adops.infrastructure.warehouse_lock import (
     DEFAULT_LOCK_TIMEOUT,
+    HeldLock,
     dbt_lock,
     warehouse_lock_file,
 )
@@ -197,13 +198,13 @@ def flock_held_by_another_process(path: Path) -> Iterator[None]:
         holder.wait()
 
 
-def recording(calls: list[tuple], name: str, real: Callable[..., AbstractContextManager[None]]):
+def recording(calls: list[tuple], name: str, real: Callable[..., AbstractContextManager]):
     @contextmanager
-    def record(*args, **kwargs) -> Iterator[None]:
+    def record(*args, **kwargs) -> Iterator:
         calls.append((name, args, kwargs))
-        with real(*args, **kwargs):
+        with real(*args, **kwargs) as held:
             calls.append((f"{name} held",))
-            yield
+            yield held
 
     return record
 
@@ -900,13 +901,25 @@ def test_a_runs_step_aside_is_its_run_locks_step_aside(duckdb_opening, monkeypat
     stood_aside = nullcontext()
 
     @contextmanager
-    def lock_with_step_aside(*args, **kwargs) -> Iterator[Callable[[], nullcontext]]:
-        yield lambda: stood_aside
+    def lock_with_step_aside(*args, **kwargs) -> Iterator[HeldLock]:
+        yield HeldLock(lambda: stood_aside, lambda: True)
 
     monkeypatch.setattr(module, "warehouse_lock", lock_with_step_aside)
 
     with duckdb_opening("stage").for_run(sync_only()) as run:
         assert run.step_aside() is stood_aside
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_repair_asks_its_own_lock_whether_it_is_held(duckdb_opening, monkeypatch, held):
+    @contextmanager
+    def lock(*args, **kwargs) -> Iterator[HeldLock]:
+        yield HeldLock(nullcontext, lambda: held)
+
+    monkeypatch.setattr(module, "warehouse_lock", lock)
+
+    with duckdb_opening("stage").for_repair(0) as repair:
+        assert repair.lock_is_held() is held
 
 
 def test_a_postgres_run_standing_aside_lets_a_repair_in(postgres_opening):
