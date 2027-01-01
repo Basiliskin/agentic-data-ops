@@ -426,3 +426,7 @@
 - 2026-12-31 | horizon 65 | Release h64 as adops 0.19.0 (minor bump: one new command, `adops clean-staging`) straight on main; ask before the push and again before the tag — confirmed by user
 - 2026-12-31 | horizon 65 | A release checks the live site and the README links after the push and before the tag — because a wrong claim can then still be fixed in the same version
 - 2027-01-01 | horizon 65 | adops 0.19.0 is final on PyPI, tag v0.19.0 on c532af8; fix a fault with 0.19.1, never by moving the tag — because a published version cannot be replaced
+- 2027-01-01 | horizon 66 | Publishing to PyPI refuses at once unless ci and pages are both green on the exact tagged commit; only push runs on main count and the newest decides — user choice
+- 2027-01-01 | horizon 66 | The release guard is one `gh run list` step inside release.yml, not a separate script — user choice after a design review showed the short form does the same job
+- 2027-01-01 | horizon 66 | Docs tests check links and adops commands, never quoted adops messages — user choice, so that rewording a message does not force edits to old notes
+- 2027-01-01 | horizon 66 | h66 ends as one tested pull request, merge only after asking; the guard is tried on GitHub from a temporary branch that cannot publish; no version bump or tag — user choice

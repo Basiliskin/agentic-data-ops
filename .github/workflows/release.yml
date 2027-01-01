@@ -1,3 +1,8 @@
+# To release: push to main, wait until `ci` and `pages` are green on that commit, then push the tag.
+# If the guard job refuses, nothing was published. Wait for the running check, or re-run the failed
+# or cancelled one on this commit, then re-run this workflow. Never move the tag.
+# Re-running `pages` on an older commit puts that older site live until `pages` runs again for the
+# newest commit.
 name: release
 
 on:
@@ -8,7 +13,61 @@ permissions:
   contents: read
 
 jobs:
+  guard:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Tests and site build are green on the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAGGED_SHA: ${{ github.sha }}
+        run: |
+          # gh ignores an empty --commit and would return the newest run on main.
+          if [ -z "${TAGGED_SHA:-}" ]; then
+            echo "Nothing was published: TAGGED_SHA is empty, so there is no commit to check."
+            exit 1
+          fi
+          refused=false
+          for workflow in ci.yml pages.yml; do
+            if ! run=$(gh run list --workflow "$workflow" --commit "$TAGGED_SHA" \
+              --branch main --event push --limit 1 --json headSha,status,conclusion,url \
+              --jq '.[] | "\(.headSha) \(.status)/\(.conclusion) \(.url)"'); then
+              echo "$workflow: the GitHub query failed"
+              refused=true
+              continue
+            fi
+            read -r sha state url <<< "$run"
+            if [ -z "$run" ]; then
+              echo "$workflow: no run found for $TAGGED_SHA from a push to main"
+              refused=true
+            elif [ "$sha" != "$TAGGED_SHA" ]; then
+              echo "$workflow: the run found is for another commit, $sha $url"
+              refused=true
+            elif [ "$state" != "completed/success" ]; then
+              echo "$workflow: not green (${state%/}) $url"
+              refused=true
+            else
+              echo "$workflow: green $url"
+            fi
+          done
+          if [ "$refused" = true ]; then
+            cat <<'EOF'
+
+          Nothing was published. Do not move the tag.
+          - Wait for the running check, or re-run the failed or cancelled one on this commit.
+            A manually started pages run does not count.
+          - Then re-run this release workflow.
+          - No run found? If the commit was pushed to main just now, wait until ci and pages
+            appear and are green, then re-run this release workflow. If it was never the newest
+            commit of a push to main, no run will appear and re-running will not help.
+          EOF
+            exit 1
+          fi
+
   pypi:
+    needs: guard
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

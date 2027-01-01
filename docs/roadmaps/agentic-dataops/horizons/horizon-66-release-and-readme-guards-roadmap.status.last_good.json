@@ -1,0 +1,132 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-66-release-and-readme-guards-roadmap.json",
+  "roadmapTask": "Automatic guards for releases and docs: release.yml refuses to publish to PyPI unless the ci and pages workflows are green on the exact tagged commit, and unit tests catch a broken README link or an adops command or option in README.md or docs/playbooks that does not exist.",
+  "createdAt": "2027-01-01T15:40:17Z",
+  "updatedAt": "2027-01-01T16:28:15Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "release-guard-blocks-untested-publish",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2027-01-01T15:40:17Z",
+      "baseRef": "273c1319bcbe05f643273aac7dc7d73aa228eff3",
+      "baseDirty": true,
+      "notes": "dirty at start: docs/roadmaps/agentic-dataops memory files and horizon 66 plan and ledger files, .DS_Store files | files: .github/workflows/release.yml (guard job with one gh step, pypi needs guard, comment for releasers), tests/unit/test_release_guard.py (27 cases, 128 lines against the 60-80 estimated) | real read-only runs of the step: c532af8 exit 0, forty zeros exit 1, empty and unset exit 1 | 10 single edits that weaken the workflow each fail a test | not committed yet: phase 2 commits both; nothing pushed | e2e and connector suites not run locally: src/ is untouched and they run in CI on the pull request | the first start of the full suite ran no tests because its helper script was missing; restored and rerun green | compensation: revert release.yml and delete the test file, nothing outside the repo changed",
+      "completedAt": "2027-01-01T15:48:54Z",
+      "gateRun": [
+        {
+          "name": "ruff",
+          "command": "uv run --no-sync ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "command": "uv run --no-sync python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "site-build",
+          "command": "uv run --no-sync python scripts/build_site.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "lockfile",
+          "command": "uv lock --check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "focused-tests",
+          "command": "uv run --no-sync pytest tests/unit/test_release_guard.py tests/unit/test_package.py --no-cov (28 passed, 27 of them the guard)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "wheel-build",
+          "command": "uv build --wheel -o <scratchpad>/verify66/wheel (build only; the ci template listing check was not repeated, src/ is unchanged)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "unit-suite-and-100%-coverage",
+          "command": "unit_parallel.sh, restarted run started by the orchestrator, result read by the verifier from <scratchpad>/shards.FVa5 (6667 passed, 1 skipped, coverage TOTAL 100%, suite exit 0; includes the 27 guard tests). The earlier 'suite exit 127' run was ignored: it ran no tests",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "release-guard-blocks-untested-publish",
+        "dimensionScores": [
+          {
+            "dimensionId": "passes-only-green-run-of-tagged-commit",
+            "score": 10,
+            "pass": true,
+            "evidence": "Every refused state has its own branch and its own named test for both workflows: missing, empty output, query fails, running, failed, cancelled, other commit, plus queued, which the plan did not ask for. Empty and unset TAGGED_SHA are each tested with a real-looking and an empty headSha, and no gh call is made. Above a 9: turning off any one branch's refusal (own mutations) fails the test named after that state. By hand with bash -e, empty and unset SHA exit 1. A short SHA (c532af8) is refused too. The arguments, including --branch main, --event push and --limit 1, are checked for both workflows."
+          },
+          {
+            "dimensionId": "refuses-at-once-with-usable-message",
+            "score": 9,
+            "pass": true,
+            "evidence": "No sleep, watch, poll or retry; the only loop covers the two files. A failed ci.yml query under bash -e still reports pages.yml and prints the recovery text, in the test and in a real run against a non-existent repo. Real data for v0.3.1 prints 'not green (completed/failure)' with the run URL, and 'no run found' for pages. All required recovery sentences and the header comment are there. Not a 10: 'the GitHub query failed' has no advice of its own; the reader must infer that re-running the release is enough."
+          },
+          {
+            "dimensionId": "publish-cannot-start-without-guard",
+            "score": 10,
+            "pass": true,
+            "evidence": "Above a 9: each listed property is held by a parsed-YAML test, not only visible by reading. Own single edits each failed a test: needs removed, if: always() on pypi, continue-on-error on the guard step and on Publish, ${{ github.ref_sha }}, extra id-token permission, added workflow_dispatch trigger, tag check removed. The guard has exactly one step, so a checkout would also fail. The diff against main changes only `needs` in the pypi job."
+          },
+          {
+            "dimensionId": "guard-tests-run-the-shipped-script",
+            "score": 9,
+            "pass": true,
+            "evidence": "The tests load the step with yaml.safe_load and run it with bash -e; the fake gh runs the real --jq filter through jq, so a wrong field name fails 18 tests. No login is needed: the test environment passes only PATH, FAKE_DIR and TAGGED_SHA. All six listed edits fail with clear names; in total 25 of 27 own edits were caught, and the unedited copy passes. Not a 10: adding `shell: bash {0}` (drops -e) or a `sleep` to the step leaves all tests green. Neither lets an untested commit through as the script stands now."
+          },
+          {
+            "dimensionId": "real-read-only-runs-without-a-tag",
+            "score": 9,
+            "pass": true,
+            "evidence": "The verifier extracted the step from release.yml again and ran it with bash -e: c532af8ea33e... exits 0 with both green; forty zeros exits 1 with both missing and the recovery text. Output matches the kept file <scratchpad>/guard-real-runs.txt. The remote has no h66 branch and its newest tag is v0.19.0. Not a 10: the kept file does not show GH_REPO or how the step was extracted, so a reader needs both to repeat it."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The guard only protects commits that contain it: a v* tag on an older commit runs that commit's release.yml, with no guard. Low risk: PyPI refuses versions already published, and the tag must equal the package version.",
+        "answers": {
+          "rightProblem": "Yes. Real data for v0.3.1, which was published although ci run 46035708143 failed, is now refused with exit 1; v0.18.0 and v0.19.0, both released with green checks, still pass.",
+          "simplest": "Yes. One job with one gh step, no script file, checkout or new dependency. Nothing in the workflow can go. The test file is 128 lines against 60-80 planned, but its cases cover distinct faults.",
+          "reliable": "It fails closed: a query error, no run or an odd state refuses. It writes nothing, so re-running is safe, and nothing accumulates. bash 5 was not available here: by reading, the syntax behaves as in 3.2; ci on ubuntu will run it.",
+          "fitsRepo": "Yes. An inline bash step with a <<< here-string matches ci.yml's template check, and reading a workflow file from a unit test matches tests/unit/interface/test_init_command.py:55."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          ".github/workflows/release.yml: full file and diff against 273c131",
+          "tests/unit/test_release_guard.py: full file",
+          ".github/workflows/pages.yml and the first 150 lines of .github/workflows/ci.yml (pages has a concurrency group, so a replaced waiting run ends cancelled; the recovery text covers that)",
+          "Own runs of the extracted step: c532af8 full and short, forty zeros, v0.3.1, v0.18.0, empty, unset, non-existent repo",
+          "Own mutation run: <scratchpad>/verify66/mut.py, 27 edits plus an unedited control",
+          "YAML and heredoc: the parsed block puts the closing EOF at column 0 and ends with a newline; the script has no ${{ }} and no pipeline, so the runner's default bash -e is enough",
+          "Tags v0.3.1, v0.18.0 and v0.19.0 are lightweight, and the last three release runs report the tagged commit as headSha. Annotated tags were not tried; if github.sha were not the commit, the guard would refuse, not pass",
+          "docs/roadmaps/LESSONS.md does not exist, so no lessons were applied",
+          "Not checked: a run on a GitHub runner, including whether actions: read is enough for gh there; the temporary-branch trial in the next phase covers this"
+        ]
+      }
+    },
+    {
+      "phaseId": "docs-link-and-command-tests",
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "startedAt": "2027-01-01T15:49:16Z",
+      "baseRef": "273c1319bcbe05f643273aac7dc7d73aa228eff3",
+      "baseDirty": true,
+      "notes": "dirty at start: phase 1's uncommitted release.yml and tests/unit/test_release_guard.py, roadmap memory and horizon 66 files, .DS_Store files | files: tests/unit/test_docs_links_and_commands.py (68 cases, 264 lines against about 170 estimated); commits 01e40f1 (guard), 649c366 (docs tests), 5ad79af (plan and memory) | full unit suite locally 6735 passed, 100% coverage | first yes named both pushes; trial run 53163263005 at 36f378c on temporary branch h66-guard-trial green, branch deleted | PR 22 open, ci 53163336209 on 5ad79af; merge not asked yet: it is asked after this grade"
+    }
+  ]
+}

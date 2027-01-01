@@ -139,3 +139,5 @@
 - 2026-12-31 | horizon 64 | completed | 3 phases | `adops clean-staging` lists and drops leftover Staging Copies; PR #21 merged to main as defa54c (ci 52983117802, pages 52983117816 green), released as 0.19.0 in h65
 - 2026-12-31 | horizon 65 | planned | 2 phases | lite path, gate passed (0 blockers, 0 majors, 3 of 4 minors fixed) | release 0.19.0 (h64 clean-staging): notes, then push, CI, tag and PyPI; ask before the push and before the tag
 - 2027-01-01 | horizon 65 | completed | 2 phases | 0.19.0 released (h64): tag v0.19.0 on c532af8, ci 53089649168, pages 53089649204, release 53136067091 green first run
+- 2027-01-01 | horizon 66 | planned | 2 phases | lite path, gate passed (0 blockers, 2 majors fixed) | publish guard in release.yml (ci + pages green on the tagged commit), tests for README links and adops commands; one PR, no release
+- 2027-01-01 | horizon 66 | completed | 2 phases | release.yml publishes only if ci and pages are green on the tagged commit; tests for docs links and adops commands; PR #22, ci 53163336209 green first run; no release
