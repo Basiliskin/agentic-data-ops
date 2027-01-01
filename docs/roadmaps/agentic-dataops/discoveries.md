@@ -111,11 +111,20 @@
 - [landed] 2026-12-31 | horizon 65 | The `adops backfill ... --env stage` example reads the root adops.yaml if run inside a Server folder [docs/playbooks/promotion.md:442] → a possible later docs fix
 - [landed] 2026-12-31 | horizon 65 | No automatic check covers playbook links to README anchors on github.com [scripts/build_site.py] → compare them with github_slug by hand
 - [landed] 2026-12-31 | horizon 65 | clean-staging | the list does not mark old shared schemas, and heavy_shop_users (Source shop_users) looks like a name with a token — see horizon-65 roadmap.md
-- 2027-01-01 | horizon 66 | release guard | gh drops an empty `--commit` filter and returns the newest green run on main → compare headSha with a non-empty tagged SHA
-- 2027-01-01 | horizon 66 | release history | v0.3.1 was tagged 2 s after its push and published although ci run 46035708143 failed [.github/workflows/release.yml] → why the guard is needed
-- 2027-01-01 | horizon 66 | ci time | the unit job takes about 26 min and sets the whole ci time; pages takes 33 s → a tag pushed soon after main is refused because of ci
-- 2027-01-01 | horizon 66 | docs | all 153 adops mentions in README and playbooks are valid commands or workflow names, and all repo links resolve → the new tests start green
-- 2027-01-01 | horizon 66 | site anchors | github_slug matches the anchors GitHub renders for README and all 7 playbooks [scripts/build_site.py] → reuse it, do not copy it
-- 2027-01-01 | horizon 66 | open from h65 | the backfill `--env stage` example reads the root adops.yaml inside a Server folder [docs/playbooks/promotion.md] → still open, small docs fix
-- 2027-01-01 | horizon 66 | docs command test | misses adops in quoted remote commands and unlabelled fences; rejects valid text like `psql -U adops -d adops` [tests/unit/test_docs_links_and_commands.py] → extend when needed
-- 2027-01-01 | horizon 66 | release guard | `actions: read` is enough for `gh run list` on a GitHub runner, proven by trial run 53163263005 → the first real use is the next release
+- [landed] 2027-01-01 | horizon 66 | release guard | gh drops an empty `--commit` filter and returns the newest green run on main → compare headSha with a non-empty tagged SHA
+- [landed] 2027-01-01 | horizon 66 | release history | v0.3.1 was tagged 2 s after its push and published although ci run 46035708143 failed [.github/workflows/release.yml] → why the guard is needed
+- [landed] 2027-01-01 | horizon 66 | ci time | the unit job takes about 26 min and sets the whole ci time; pages takes 33 s → a tag pushed soon after main is refused because of ci
+- [landed] 2027-01-01 | horizon 66 | docs | all 153 adops mentions in README and playbooks are valid commands or workflow names, and all repo links resolve → the new tests start green
+- [landed] 2027-01-01 | horizon 66 | site anchors | github_slug matches the anchors GitHub renders for README and all 7 playbooks [scripts/build_site.py] → reuse it, do not copy it
+- [open] 2027-01-01 | outside a horizon (found in h66) | docs | the backfill `--env stage` example reads the root adops.yaml inside a Server folder [docs/playbooks/promotion.md] → still open, small docs fix
+- [open] 2027-01-01 | outside a horizon (found in h66) | docs command test | misses adops in quoted remote commands; rejects `psql -U adops -d adops` [tests/unit/test_docs_links_and_commands.py] → extend when a doc needs it
+- [landed] 2027-01-01 | horizon 66 | release guard | `actions: read` is enough for `gh run list` on a GitHub runner, proven by trial run 53163263005 → the first real use is the next release
+- 2027-01-01 | horizon 67 | Postgres | a recursive pg_depend + pg_rewrite query names exactly the views DROP SCHEMA CASCADE removes, for a role without rights too; information_schema.view_table_usage hides them (measured, PG 17)
+- 2027-01-01 | horizon 67 | DuckDB | DROP SCHEMA CASCADE keeps a view in another schema; reading it then fails (measured, 1.5.6)
+- 2027-01-01 | horizon 67 | psycopg | after pg_terminate_backend the connection's closed flag stays False; SELECT 1 raises AdminShutdown at once (measured)
+- 2027-01-01 | horizon 67 | lock stand-ins | LOCK_PROBE in tests/e2e/test_demo_sync.py and `recording` in test_environment_warehouse.py wrap warehouse_lock and yield None → pass the yielded value on
+- 2027-01-01 | horizon 67 | dlt | execute_sql runs in autocommit, so a DROP is committed before the call returns; an error can still follow it [src/adops/infrastructure/warehouse_schemas.py]
+- 2027-01-01 | horizon 67 | staging names | `heavy_users` matches a naive token rule, because the underscore of heavy_ counts → require something before the token [src/adops/infrastructure/staging_load.py]
+- [open] 2027-01-01 | horizon 67 | the lock check's SELECT 1 has no time limit and _connect sets no keepalives, so on a silently dead network --delete may hang instead of reporting a lost lock (read from code, not run)
+- 2027-01-01 | horizon 67 | view query | pg_rewrite also holds rules on plain tables, which CASCADE drops without the table or its views → follow only ev_type 1 [src/adops/infrastructure/staging_copy_admin.py]
+- [open] 2027-01-01 | horizon 67 | views | a view using only a copy's row type, or a function inside the copy, goes with CASCADE but is not named (probed on Postgres 17); adops makes none → say so in the docs or extend the query

@@ -1,0 +1,223 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-67-report-clean-staging-results-roadmap.json",
+  "roadmapTask": "Make `adops clean-staging` tell the person exactly what a drop will remove, what it did remove and when it had to stop, and correct the Server backfill example, as one tested pull request without a release.",
+  "createdAt": "2027-01-01T18:11:20Z",
+  "updatedAt": "2027-01-01T18:59:25Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "truthful-drop-results",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2027-01-01T18:11:20Z",
+      "baseRef": "08423e6d33c45aa0f61ad43c33e18a1fecf145d5",
+      "baseDirty": true,
+      "notes": "dirty at start: docs/roadmaps/agentic-dataops memory files, MAP.md and the horizon 67 plan files, .DS_Store files | files: warehouse_lock.py (HeldLock with step_aside and still_held, SELECT 1 on the lock's own session), infrastructure and application environment_warehouse.py (lock_is_held), clean_staging.py (stop on a lost lock, new result fields), staging_copy_admin.py (second look after an error once the DROP was sent), clean_staging_command.py (new texts), fakes and seven test files, LOCK_PROBE in tests/e2e/test_demo_sync.py | all 14 planned files and no others | the Docker test test_two_stage_runs_at_once_do_not_overlap_on_the_warehouse passed locally on postgres and duckdb | two cases of the new lock-session test failed once because the test read the wrong connection; the test was fixed, the code was not changed | nothing committed or pushed | grading payload: notes + 14 files, about 550 diff lines (over the ~400 guide, because the test diff was read in full). The other e2e and connector jobs of g8 were not run locally; they run in CI on the pull request. No repo file was edited and the scratch copy was removed.",
+      "completedAt": "2027-01-01T18:27:27Z",
+      "gateRun": [
+        {
+          "name": "unit+coverage (g2,g3,g4,g5)",
+          "command": "bash <scratchpad>/unit_parallel.sh",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff (g6)",
+          "command": "uv run --no-sync ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard (g1,g7)",
+          "command": "uv run --no-sync python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "site-build (g9)",
+          "command": "uv run --no-sync python scripts/build_site.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "uv-lock",
+          "command": "uv lock --check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "e2e lock overlap (local part of g8)",
+          "command": "uv run --no-sync pytest tests/e2e/test_demo_sync.py -m e2e -k test_two_stage_runs_at_once_do_not_overlap_on_the_warehouse --no-cov -q",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "truthful-drop-results",
+        "dimensionScores": [
+          {
+            "dimensionId": "lost-lock-stops-drops",
+            "score": 10,
+            "pass": true,
+            "evidence": "Real-Postgres tests end the adops-warehouse-lock session with pg_terminate_backend after the first drop, during the last drop and also before the first drop. What a 10 has over a 9: the before-first-drop case runs on real Postgres, and in every case the not-tried group is compared with the schemas really left. Exit code is 1 each time, and the use-case test records one lock wait only. In a scratch copy, switching to connection.closed made 6 tests fail, and removing the check after the last drop made 3 fail."
+          },
+          {
+            "dimensionId": "result-matches-database",
+            "score": 9,
+            "pass": true,
+            "evidence": "All four cases are tested on real Postgres against the schemas left, with the other copies still tried: reply lost (dropped, exit 0), error before the drop took effect (not dropped), no new connection (unknown), schema locked at the second look (unknown, not in use). A DROP lock timeout stays IN_USE, and an error before the DROP gets no second look. Not a 10: no repo test covers a second look that waits for a drop still committing, the stated reason for using marker_names. My own scratch probe of that case passed."
+          },
+          {
+            "dimensionId": "existing-output-kept",
+            "score": 9,
+            "pass": true,
+            "evidence": "The diff of test_clean_staging_command.py only adds lines, and the only line removed in test_staging_copy_admin.py is an import, so all older expectations are unedited and pass. Exact-text tests show the retry line present for unknown+failed and lost+not-tried, and absent for unknown only and for a lock lost at the end. Not a 10: unknown+in-use and lost lock+unknown have no output test."
+          },
+          {
+            "dimensionId": "other-lock-users-unchanged",
+            "score": 9,
+            "pass": true,
+            "evidence": "run_lifecycle, drop_branch_command, rollback_command and warehouse_schemas have no diff. lock_is_held appears in src only in the three allowed files. _connect and the waits are unchanged. still_held is tested for the one-Pipeline lock and a real DuckDB lock; the step_aside tests and the Docker test (2 passed) are green. The four named test files pass with no skips when run per folder (109 + 38). The rubric's single combined command stops at collection because two conftest.py files clash; this phase changed neither."
+          },
+          {
+            "dimensionId": "check-behind-the-port",
+            "score": 9,
+            "pass": true,
+            "evidence": "lock_is_held is on RepairWarehouse, RepairHandle and FakeRepairHandle, and the parity file passes (9 tests). The stop rule is in _drop_proven in application/clean_staging.py. drop() handles SchemaInUse and WarehouseUnreachable from the second look and returns UNKNOWN. Secret text raised after the DROP and by the failed second connection is asserted absent from the output. Not a 10: the lock check's own error path has no secrecy test, though it returns only a bool."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The lock check's SELECT 1 has no time limit and _connect sets no keepalives (warehouse_lock.py:_session_alive, _connect), so on a silently dead network --delete could hang instead of reporting a lost lock. Inferred from code, not run.",
+        "answers": {
+          "rightProblem": "Yes. It asks the lock's own session before each drop and after the last one, and looks at the database again after an error. Killing the real session on Postgres stops the drops and exits 1.",
+          "simplest": "Yes. One small value (HeldLock), one port method, one enum member, three result fields and one helper; no new file or layer. I found nothing that could go without losing a stated outcome.",
+          "reliable": "Partial failure is reported per copy and a re-run is safe, since each drop re-reads the proof. Nothing is stored or accumulates. Left over: a loss between a check and its drop is seen only afterwards, and the dead-network hang.",
+          "fitsRepo": "Yes. RepairHandle's private callable plus public method copies RunHandle's _step_aside pattern (infrastructure/environment_warehouse.py), and the second look reuses marker_names with its 10-second limit."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "git diff 08423e6 -- src tests (15 files including tests/.DS_Store, which was dirty at start)",
+          "src/adops/infrastructure/warehouse_lock.py: HeldLock, _session_alive, _connect",
+          "src/adops/application/clean_staging.py: _drop_proven",
+          "src/adops/infrastructure/staging_copy_admin.py: drop, _outcome_after_error, _marker_names",
+          "src/adops/interface/clean_staging_command.py: _deleted",
+          "Unit suite: 6761 passed, 1 skipped (test_dagster_server.py df test, skipped on macOS), coverage 100%",
+          "Four mutations in a scratch copy, each caught by at least one test: closed flag (6 failed), no check after the last drop (3), always look again (3), schema list instead of markers (1)",
+          "Scratch probe on real Postgres: another session's drop commits 0.4 s after the error; the copy is reported as dropped, exit 0",
+          "docs/roadmaps/LESSONS.md does not exist"
+        ]
+      }
+    },
+    {
+      "phaseId": "name-dependent-views",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2027-01-01T18:37:42Z",
+      "baseRef": "08423e6d33c45aa0f61ad43c33e18a1fecf145d5",
+      "baseDirty": true,
+      "notes": "dirty at start: all files of phase truthful-drop-results (uncommitted), docs/roadmaps/agentic-dataops memory and plan files, .DS_Store files | snapshot of the tree at the start of this phase: a031bb814ea6c87b32f4a38286f20f2bcb57137c, use it as the diff base | files: leftover_staging.py (may_be_old_shared_schema, STAGING_TOKEN_LENGTH), clean_staging.py (DropResult, dependent_views, views on both results), staging_copy_admin.py (recursive view query, views read before the DROP), staging_load.py (uses the shared constant), clean_staging_command.py (lines under a copy), fakes and four test files | all 10 planned files and no others | the query follows only view definitions (pg_rewrite ev_type 1): the measured form would also have named views on a table that only has a rule reading the copy, which CASCADE keeps | nothing committed or pushed | grading payload: notes + 10 files, about 500 changed lines read (over the 400-line guide, because most of it is the tests the rubric names). Docker e2e and connector jobs (g8) were not run locally, as instructed; they run in CI in the last phase.",
+      "completedAt": "2027-01-01T18:59:25Z",
+      "gateRun": [
+        {
+          "name": "unit+coverage",
+          "command": "bash <scratchpad>/unit_parallel.sh (real Postgres 17; 6786 passed, 1 skipped, coverage 100%)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff",
+          "command": "uv run --no-sync ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "command": "uv run --no-sync python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "build-site",
+          "command": "uv run --no-sync python scripts/build_site.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "uv-lock",
+          "command": "uv lock --check",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "name-dependent-views",
+        "dimensionScores": [
+          {
+            "dimensionId": "list-names-what-postgres-removes",
+            "score": 9,
+            "pass": true,
+            "evidence": "test_the_list_names_exactly_the_views_that_each_drop_removes (real Postgres) compares the listed views with those really gone. It covers indirect, materialized, other-owner, quoted, inside-the-copy and two-copy views, and contents before and after the list. Removing the ev_type filter in a scratch copy failed 3 tests. Not a 10: my probe found two rare kinds of view that CASCADE removes but the query does not name: one that uses only the copy's row type (SELECT NULL::heavy_a.orders) and one that calls a function inside the copy."
+          },
+          {
+            "dimensionId": "delete-names-what-went",
+            "score": 9,
+            "pass": true,
+            "evidence": "Real-Postgres tests cover a view made after the listing, a view on two copies named once, a drop confirmed by the second look, and failed / in use / unknown copies with no 'also removed' line. Scratch mutants that reused the listing or lost the views after the second look were caught. Not a 10: making the adapter return views for every outcome (staging_copy_admin.py, 'views if outcome is DropOutcome.GONE else ()') fails no test, because the command prints views only under dropped copies."
+          },
+          {
+            "dimensionId": "unreadable-views-keep-copy",
+            "score": 9,
+            "pass": true,
+            "evidence": "test_a_copy_whose_views_cannot_be_read_is_kept: a real failing SQL query for heavy_a leaves it in the database under 'Not dropped...', exit 1, heavy_b and heavy_c dropped, secret absent. The lock-limit test records 10s at _has_marker_column, _dependent_views and drop_schema in that order. A mutant that swallowed the view error was caught. All criteria met, which is a 9."
+          },
+          {
+            "dimensionId": "old-schema-note-is-a-hint",
+            "score": 9,
+            "pass": true,
+            "evidence": "may_be_old_shared_schema is a pure domain function with 12 name cases, plus real staging_schema() names with a Branch prefix, a 63-character Source and a newline. STAGING_TOKEN_LENGTH is defined once. The command test shows the note only under proven copies in the list, not for heavy_users_daily and not in the delete result; noted copies are still dropped. Mutants allowing all digits, and printing the note on delete, were caught. All criteria met, which is a 9."
+          },
+          {
+            "dimensionId": "nothing-else-changes",
+            "score": 9,
+            "pass": true,
+            "evidence": "git diff main on test_clean_staging_command.py only adds lines (150 added, 0 removed), so the earlier exact texts are unedited. The DuckDB test shows no view line, the copy dropped, the view still there and failing when read. --help lists --env, --delete and --project (and --help). warehouse_schemas.py has no diff against main. The drop-branch and rollback tests passed in the full suite. All criteria met, which is a 9."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The list is not complete for two rare cases: a view using only a copy's row type, or a function inside the copy, goes with CASCADE but is not named (probe on Postgres 17: named 2 of 4). adops makes no functions in a copy.",
+        "answers": {
+          "rightProblem": "Yes. The drop uses CASCADE (warehouse_schemas.py drop_schema), and the output now names the views before and after it, with names read right before the DROP on the same connection.",
+          "simplest": "Yes. One query, one small DropResult, one mapping on each result and one regex function. No new file or layer. DuckDB opens one extra connection per copy to return nothing, measured at 34 ms.",
+          "reliable": "Nothing accumulates: names are only printed. A failed view read keeps that copy and exits 1; a rerun retries it. In the plain list one failed view read fails the whole list, as planned.",
+          "fitsRepo": "Yes. It reuses the StagingCopies port, _in_warehouse and the client.execute_sql pattern beside _marker_names in staging_copy_admin.py; the token length moved to the domain and staging_load.py imports it."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "src/adops/infrastructure/staging_copy_admin.py: DEPENDENT_VIEWS, drop, _dependent_views",
+          "src/adops/application/clean_staging.py: list_staging_copies, _drop_proven",
+          "src/adops/domain/leftover_staging.py: may_be_old_shared_schema",
+          "src/adops/interface/clean_staging_command.py: _hints, _deleted, _entry",
+          "git diff a031bb814ea6c87b32f4a38286f20f2bcb57137c -- src tests (10 planned files, no others)",
+          "Scratch copy <scratchpad>/v2mut: 7 mutants, 6 caught, 1 survived (views returned for a drop that is not GONE); log <scratchpad>/v2mut.log",
+          "Probe in that copy: NAMED mart.sub, mart.wholerow; GONE also mart.func, mart.rowtype",
+          "docs/roadmaps/LESSONS.md does not exist"
+        ]
+      }
+    },
+    {
+      "phaseId": "document-clean-staging-results",
+      "status": "not-started",
+      "attempts": 0
+    }
+  ]
+}
