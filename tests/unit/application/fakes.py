@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
-from adops.application.clean_staging import DropOutcome
+from adops.application.clean_staging import DropOutcome, DropResult
 from adops.application.environment_warehouse import Opener, SyncRewind
 from adops.application.pii_plan import PiiPlan
 from adops.application.ports import (
@@ -886,7 +886,8 @@ class FakeStagingCopies:
     the error reading it raises.
 
     `later` replaces `schemas` from the second listing on; `outcomes` are the drops that do not
-    succeed. `locks` gets a mark per listing and drop.
+    succeed. `views` are what the list reads, `removed` what a drop takes with it. `locks` gets
+    a mark per listing, view look-up and drop.
     """
 
     schemas: Mapping[str, Collection[object] | Exception | None] = field(default_factory=dict)
@@ -894,6 +895,8 @@ class FakeStagingCopies:
     readable: bool = True
     later: Mapping[str, Collection[object] | Exception | None] | None = None
     outcomes: Mapping[str, DropOutcome] = field(default_factory=dict)
+    views: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    removed: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     locks: "FakeLocks | None" = None
     listed: int = 0
     read: list[str] = field(default_factory=list)
@@ -911,9 +914,14 @@ class FakeStagingCopies:
     def readable_during_a_run(self) -> bool:
         return self.readable
 
-    def drop(self, schema: str) -> DropOutcome:
+    def dependent_views(self, schema: str) -> tuple[str, ...]:
+        self._mark(f"views {schema}")
+        return self.views.get(schema, ())
+
+    def drop(self, schema: str) -> DropResult:
         self._mark(f"drop {schema}")
-        return self.outcomes.get(schema, DropOutcome.GONE)
+        outcome = self.outcomes.get(schema, DropOutcome.GONE)
+        return DropResult(outcome, self.removed.get(schema, ()))
 
     def _mark(self, event: str) -> None:
         if self.locks is not None:

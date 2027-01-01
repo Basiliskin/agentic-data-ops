@@ -24,11 +24,10 @@ from psycopg2 import errors
 from adops.application.ports import WarehouseBusy, WarehouseUnreachable
 from adops.application.run_pipeline import SyncFailedError
 from adops.domain.branch_environment import MAX_IDENTIFIER_BYTES, SchemaLayout
+from adops.domain.leftover_staging import STAGING_TOKEN_LENGTH
 from adops.domain.pipeline import SyncStep
 from adops.infrastructure.raw_tables import drop_loaded_table
 
-# As long as the "_staging" name the Branch name budget reserves: heavy_ + _ + 5 = raw_ + _staging.
-TOKEN_LENGTH = 5
 REPLACE_STRATEGY = "truncate-and-insert"
 SWAP_ATTEMPTS = 5
 POSTGRES_SCHEMA_CATALOGUE = "pg_namespace"
@@ -141,9 +140,9 @@ def staging_schema(layout: SchemaLayout, source: str, pipeline: str, step: str) 
     the token still tells it apart.
     """
     digest = hashlib.sha256("\0".join((pipeline, step, source)).encode()).digest()
-    token = base64.b32encode(digest).decode()[:TOKEN_LENGTH].lower()
+    token = base64.b32encode(digest).decode()[:STAGING_TOKEN_LENGTH].lower()
     shared = _old_shared_schema(layout, source)
-    return f"{shared[: MAX_IDENTIFIER_BYTES - TOKEN_LENGTH - 1]}_{token}"
+    return f"{shared[: MAX_IDENTIFIER_BYTES - STAGING_TOKEN_LENGTH - 1]}_{token}"
 
 
 def _old_shared_schema(layout: SchemaLayout, source: str) -> str:

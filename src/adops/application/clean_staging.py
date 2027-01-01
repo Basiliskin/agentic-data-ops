@@ -1,5 +1,5 @@
-from collections.abc import Callable, Collection, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Protocol, runtime_checkable
 
@@ -17,6 +17,14 @@ class DropOutcome(Enum):
     IN_USE = "in use"
     FAILED = "failed"
     UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class DropResult:
+    """`views` are the views outside the schema that this drop removed with it."""
+
+    outcome: DropOutcome
+    views: tuple[str, ...] = ()
 
 
 @runtime_checkable
@@ -40,11 +48,16 @@ class StagingCopies(Protocol):
         """
         ...
 
-    def drop(self, schema: str) -> DropOutcome:
+    def dependent_views(self, schema: str) -> Sequence[str]:
+        """The `<schema>.<view>` names outside the schema that a drop would remove with it."""
+        ...
+
+    def drop(self, schema: str) -> DropResult:
         """Drop the schema only if its name and markers, read again now, still prove it.
 
         GONE also when it was already gone; UNKNOWN when the drop ended with an error and the
-        schema could not be looked up afterwards. Never raises: one failed drop must not hide
+        schema could not be looked up afterwards. Nothing is dropped when the views that would
+        go with it cannot be read. Never raises: one failed drop must not hide
         the others.
         """
         ...
@@ -52,13 +65,18 @@ class StagingCopies(Protocol):
 
 @dataclass(frozen=True)
 class FoundStagingCopies:
+    """`views` maps a proven copy to the views a drop would also remove, where there are any."""
+
     proven: tuple[str, ...] = ()
     not_proven: tuple[str, ...] = ()
     in_use: tuple[str, ...] = ()
+    views: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class DeletedStagingCopies:
+    """`views` maps a dropped copy to the views that went with it, where there are any."""
+
     dropped: tuple[str, ...] = ()
     not_proven: tuple[str, ...] = ()
     in_use: tuple[str, ...] = ()
@@ -66,6 +84,7 @@ class DeletedStagingCopies:
     unknown: tuple[str, ...] = ()
     not_tried: tuple[str, ...] = ()
     lock_lost: bool = False
+    views: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def some_not_dropped(self) -> bool:
@@ -86,7 +105,9 @@ def list_staging_copies(
     if not copies.warehouse_exists():
         return None
     with opening.for_read() as read, read.hold():
-        return find_staging_copies(copies)
+        found = find_staging_copies(copies)
+        views = {schema: tuple(copies.dependent_views(schema)) for schema in found.proven}
+        return replace(found, views={schema: names for schema, names in views.items() if names})
 
 
 def delete_staging_copies(
@@ -117,10 +138,14 @@ def _drop_proven(
     """`in_use` are schemas that already used up their wait, so they are not tried again."""
     found = find_staging_copies(copies, skip=in_use)
     ended: dict[DropOutcome, list[str]] = {outcome: [] for outcome in DropOutcome}
+    views: dict[str, tuple[str, ...]] = {}
     untried = list(found.proven)
     while untried and lock_is_held():
         schema = untried.pop(0)
-        ended[copies.drop(schema)].append(schema)
+        result = copies.drop(schema)
+        ended[result.outcome].append(schema)
+        if result.views:
+            views[schema] = result.views
     # Asked after the last drop too: a run may have started while it was going on.
     lock_lost = bool(untried) or (bool(found.proven) and not lock_is_held())
     return DeletedStagingCopies(
@@ -131,6 +156,7 @@ def _drop_proven(
         unknown=tuple(ended[DropOutcome.UNKNOWN]),
         not_tried=tuple(untried),
         lock_lost=lock_lost,
+        views=views,
     )
 
 

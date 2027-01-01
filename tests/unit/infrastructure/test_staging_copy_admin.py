@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 
 from adops.application.clean_staging import (
     DropOutcome,
+    DropResult,
     FoundStagingCopies,
     SchemaInUse,
     StagingCopies,
@@ -335,7 +336,7 @@ def test_a_proven_schema_is_dropped_by_its_exact_name(warehouse, schema):
     warehouse.create(schema, MARKER)
     warehouse.create("raw_shop", MARKER)
 
-    assert warehouse.copies().drop(schema) is DropOutcome.GONE
+    assert warehouse.copies().drop(schema).outcome is DropOutcome.GONE
 
     assert schema not in schema_names(warehouse)
     assert order_rows(warehouse, "raw_shop") == [(1,), (2,)]
@@ -345,7 +346,7 @@ def test_a_neighbour_that_differs_only_in_case_survives(on_postgres):
     on_postgres.create("heavy_Shop", MARKER)
     on_postgres.create("heavy_shop", MARKER)
 
-    assert on_postgres.copies().drop("heavy_Shop") is DropOutcome.GONE
+    assert on_postgres.copies().drop("heavy_Shop").outcome is DropOutcome.GONE
 
     assert "heavy_Shop" not in schema_names(on_postgres)
     assert order_rows(on_postgres, "heavy_shop") == [(1,), (2,)]
@@ -366,7 +367,7 @@ def test_a_neighbour_that_differs_only_in_case_survives(on_postgres):
 def test_a_drop_asked_for_directly_still_refuses_an_unproven_schema(warehouse, schema, markers):
     warehouse.create(schema, *markers)
 
-    assert warehouse.copies().drop(schema) is DropOutcome.NOT_PROVEN
+    assert warehouse.copies().drop(schema).outcome is DropOutcome.NOT_PROVEN
 
     assert order_rows(warehouse, schema) == [(1,), (2,)]
 
@@ -385,7 +386,7 @@ def test_the_marker_is_read_again_at_the_drop(warehouse, change):
     assert find_staging_copies(copies).proven == ("heavy_a",)
     warehouse.execute(change)
 
-    assert copies.drop("heavy_a") is DropOutcome.NOT_PROVEN
+    assert copies.drop("heavy_a").outcome is DropOutcome.NOT_PROVEN
 
     assert order_rows(warehouse, "heavy_a") == [(1,), (2,)]
 
@@ -393,7 +394,7 @@ def test_the_marker_is_read_again_at_the_drop(warehouse, change):
 def test_a_schema_already_gone_is_not_a_failed_drop(warehouse):
     warehouse.create("raw_shop")
 
-    assert warehouse.copies().drop("heavy_gone") is DropOutcome.GONE
+    assert warehouse.copies().drop("heavy_gone").outcome is DropOutcome.GONE
 
 
 @pytest.mark.parametrize("locked", ["marker", "read by a transaction"])
@@ -407,13 +408,13 @@ def test_a_drop_another_session_blocks_ends_within_the_limit(on_postgres, locked
         else:
             holder.execute("SELECT * FROM heavy_a.orders")
         started = time.monotonic()
-        outcome = copies.drop("heavy_a")
+        outcome = copies.drop("heavy_a").outcome
         waited = time.monotonic() - started
 
     assert outcome is DropOutcome.IN_USE
     assert 0.3 <= waited < 5
     assert order_rows(on_postgres, "heavy_a") == [(1,), (2,)]
-    assert copies.drop("heavy_a") is DropOutcome.GONE
+    assert copies.drop("heavy_a").outcome is DropOutcome.GONE
 
 
 def test_every_postgres_connection_has_the_ten_second_limit_before_it_touches_a_schema(
@@ -427,7 +428,8 @@ def test_every_postgres_connection_has_the_ten_second_limit_before_it_touches_a_
         limits.append((name, client.execute_sql("SHOW lock_timeout")[0][0]))
         return real(client, *args)
 
-    for name in ("list_schemas", "_has_marker_column", "drop_schema"):
+    names = ("list_schemas", "_has_marker_column", "_dependent_views", "drop_schema")
+    for name in names:
         real = getattr(staging_copy_admin, name)
         monkeypatch.setattr(staging_copy_admin, name, partial(recorded, name, real))
     copies = on_postgres.copies()
@@ -436,7 +438,8 @@ def test_every_postgres_connection_has_the_ten_second_limit_before_it_touches_a_
     copies.drop("heavy_a")
     copies.drop("heavy_b")
 
-    assert {name for name, _ in limits} == {"list_schemas", "_has_marker_column", "drop_schema"}
+    assert {name for name, _ in limits} == set(names)
+    assert [name for name, _ in limits][-5:-2] == list(names[1:])
     assert {limit for _, limit in limits} == {"10s"}
 
 
@@ -451,7 +454,7 @@ def test_a_drop_without_permission_is_failed_and_keeps_the_schema(on_postgres):
     )
     try:
         on_postgres.connection = replace(owner, user=role, password=SECRET)
-        outcome = on_postgres.copies().drop("heavy_a")
+        outcome = on_postgres.copies().drop("heavy_a").outcome
     finally:
         on_postgres.execute(f"DROP OWNED BY {role}", f"DROP ROLE {role}")
 
@@ -466,7 +469,7 @@ def test_a_drop_from_a_duckdb_file_held_by_another_process_is_failed(
     warehouse.create("heavy_a", MARKER)
 
     with duckdb_held_by_another_process(warehouse.path):
-        assert warehouse.copies().drop("heavy_a") is DropOutcome.FAILED
+        assert warehouse.copies().drop("heavy_a").outcome is DropOutcome.FAILED
 
     assert order_rows(warehouse, "heavy_a") == [(1,), (2,)]
 
@@ -553,8 +556,11 @@ class Leftovers:
         adapter.sync(DOCUMENTS, source, self.warehouse.connection, staged)
 
     def delete(self, *arguments: str):
+        return self.invoke("--delete", *arguments)
+
+    def invoke(self, *arguments: str):
         return CliRunner().invoke(
-            cli.app, ["clean-staging", "--delete", "--project", str(self.project), *arguments]
+            cli.app, ["clean-staging", "--project", str(self.project), *arguments]
         )
 
     def lock_is_free(self) -> bool:
@@ -589,7 +595,7 @@ def printed(output: str, heading: str) -> tuple[str, ...]:
     for part in output.split("\n\n"):
         first, *names = part.rstrip("\n").splitlines()
         if first.startswith(heading):
-            return tuple(name.strip() for name in names)
+            return tuple(name.strip() for name in names if not name.startswith("    "))
     return ()
 
 
@@ -988,3 +994,194 @@ def test_an_error_before_the_drop_is_sent_is_not_looked_up_again(three_on_postgr
     assert printed(result.output, NOT_COMPLETED) == THREE == copies_left(three_on_postgres)
     assert looked_up == [*THREE, *THREE]
     assert RETRY in result.output and SECRET not in result.output
+
+
+# Views that read from a copy
+
+OTHER_ROLES_VIEW = "mart.other_roles"
+VIEWS_OF_A = (
+    "mart.Order View",
+    "mart.both",
+    "mart.count_only",
+    "mart.direct",
+    OTHER_ROLES_VIEW,
+    "mart.saved",
+    "mart.saved_view",
+)
+VIEWS_LEFT = {"mart.on_ruled", "mart.ruled_view", "mart.unrelated"}
+
+
+def view_names(warehouse: Warehouse) -> set[str]:
+    return {
+        f"{schema}.{view}"
+        for schema, view in warehouse.rows(
+            "SELECT schemaname, viewname FROM pg_views UNION ALL "
+            "SELECT schemaname, matviewname FROM pg_matviews"
+        )
+        if schema not in ("pg_catalog", "information_schema")
+    }
+
+
+@pytest.fixture
+def with_views(three_on_postgres):
+    """Views on heavy_a and heavy_b; heavy_c has none."""
+    warehouse = three_on_postgres.warehouse
+    role = f"viewer_{warehouse.connection.database}"
+    warehouse.execute(
+        "CREATE SCHEMA mart",
+        "CREATE VIEW heavy_a.inside AS SELECT id FROM heavy_a.orders",
+        "CREATE VIEW mart.direct AS SELECT id FROM heavy_a.inside",
+        'CREATE VIEW mart."Order View" AS SELECT id FROM mart.direct',
+        "CREATE VIEW mart.count_only AS SELECT count(*) FROM heavy_a.orders",
+        "CREATE MATERIALIZED VIEW mart.saved AS SELECT id FROM heavy_a.orders",
+        "CREATE VIEW mart.saved_view AS SELECT id FROM mart.saved",
+        "CREATE VIEW mart.both AS "
+        "SELECT a.id FROM heavy_a.orders a JOIN heavy_b.orders b USING (id)",
+        "CREATE VIEW mart.unrelated AS SELECT 1 AS id",
+        "CREATE TABLE mart.ruled (id INTEGER)",
+        "CREATE RULE copies AS ON INSERT TO mart.ruled DO ALSO SELECT id FROM heavy_a.orders",
+        "CREATE VIEW mart.on_ruled AS SELECT id FROM mart.ruled",
+        "CREATE VIEW mart.ruled_view AS SELECT id FROM mart.unrelated",
+        "CREATE RULE copies AS ON INSERT TO mart.ruled_view "
+        "DO INSTEAD SELECT id FROM heavy_a.orders",
+        f"CREATE ROLE {role} LOGIN PASSWORD '{SECRET}'",
+        f"GRANT USAGE ON SCHEMA heavy_a TO {role}",
+        f"GRANT SELECT ON ALL TABLES IN SCHEMA heavy_a TO {role}",
+        f"CREATE VIEW {OTHER_ROLES_VIEW} AS SELECT id FROM heavy_a.orders",
+        f"ALTER VIEW {OTHER_ROLES_VIEW} OWNER TO {role}",
+    )
+    yield three_on_postgres
+    warehouse.execute(f"DROP OWNED BY {role}", f"DROP ROLE {role}")
+
+
+def view_lines(output: str, verb: str) -> dict[str, list[str]]:
+    """The views printed under each copy."""
+    found: dict[str, list[str]] = {}
+    copy = ""
+    for line in output.splitlines():
+        if line.startswith(f"    {verb} the view "):
+            found.setdefault(copy, []).append(line.removeprefix(f"    {verb} the view "))
+        elif line.startswith("  ") and not line.startswith("    "):
+            copy = line.strip()
+    return found
+
+
+def test_the_list_names_exactly_the_views_that_each_drop_removes(with_views):
+    warehouse = with_views.warehouse
+    before = warehouse.contents(), view_names(warehouse)
+
+    listed = with_views.invoke()
+
+    assert listed.exit_code == 0, listed.output
+    assert (warehouse.contents(), view_names(warehouse)) == before
+    named = view_lines(listed.output, "would also remove")
+    assert named == {"heavy_a": list(VIEWS_OF_A), "heavy_b": ["mart.both"]}
+
+    deleted = with_views.delete()
+
+    assert deleted.exit_code == 0, deleted.output
+    assert printed(deleted.output, "Dropped") == THREE
+    assert view_lines(deleted.output, "also removed") == {"heavy_a": list(VIEWS_OF_A)}
+    assert view_names(warehouse) == VIEWS_LEFT
+    assert set(VIEWS_OF_A) == before[1] - VIEWS_LEFT - {"heavy_a.inside"}
+
+
+def test_a_drop_reports_the_views_it_removed_itself(with_views):
+    warehouse = with_views.warehouse
+    before = view_names(warehouse)
+
+    result = warehouse.copies().drop("heavy_b")
+
+    assert result == DropResult(DropOutcome.GONE, ("mart.both",))
+    assert before - view_names(warehouse) == {"mart.both"}
+
+
+def test_a_user_without_rights_on_the_views_still_sees_their_names(with_views):
+    warehouse = with_views.warehouse
+    role = f"viewer_{warehouse.connection.database}"
+    warehouse.connection = replace(warehouse.connection, user=role, password=SECRET)
+
+    assert warehouse.copies().dependent_views("heavy_a") == VIEWS_OF_A
+
+
+def test_a_view_made_after_the_listing_is_named_by_the_drop(three_on_postgres, monkeypatch):
+    real = WarehouseStagingCopies.drop
+
+    def drop(self, schema):
+        if schema == "heavy_b":
+            three_on_postgres.warehouse.execute("CREATE VIEW late AS SELECT * FROM heavy_b.orders")
+        return real(self, schema)
+
+    monkeypatch.setattr(WarehouseStagingCopies, "drop", drop)
+
+    result = three_on_postgres.delete()
+
+    assert result.exit_code == 0, result.output
+    assert view_lines(result.output, "also removed") == {"heavy_b": ["public.late"]}
+
+
+def test_a_drop_confirmed_by_the_second_look_names_its_views(with_views, monkeypatch):
+    real = staging_copy_admin.drop_schema
+
+    def drop(client, schema):
+        real(client, schema)
+        raise psycopg.OperationalError(SECRET)
+
+    monkeypatch.setattr(staging_copy_admin, "drop_schema", drop)
+
+    result = with_views.delete()
+
+    assert result.exit_code == 0, result.output
+    assert view_lines(result.output, "also removed") == {"heavy_a": list(VIEWS_OF_A)}
+
+
+@pytest.mark.parametrize(
+    ("ending", "heading"),
+    [("failed", NOT_COMPLETED), ("in use", "In use and not dropped"), ("unknown", "Unknown:")],
+)
+def test_a_copy_not_known_to_be_gone_names_no_removed_view(
+    with_views, monkeypatch, ending, heading
+):
+    real = staging_copy_admin.drop_schema
+
+    with psycopg.connect(with_views.warehouse.postgres.dsn) as holder:
+
+        def drop(client, schema):
+            if schema == "heavy_a" and ending == "in use":
+                holder.execute("SELECT * FROM heavy_a.orders")
+            if schema == "heavy_a" and ending == "unknown":
+                holder.execute("LOCK TABLE heavy_a._dlt_version IN ACCESS EXCLUSIVE MODE")
+            if schema == "heavy_a" and ending != "in use":
+                raise psycopg.OperationalError(SECRET)
+            real(client, schema)
+
+        monkeypatch.setattr(staging_copy_admin, "drop_schema", drop)
+        result = with_views.delete()
+
+    assert result.exit_code == 1
+    assert printed(result.output, heading) == ("heavy_a",) == copies_left(with_views)
+    assert view_lines(result.output, "also removed") == {"heavy_b": ["mart.both"]}
+    assert set(VIEWS_OF_A) - view_names(with_views.warehouse) == {"mart.both"}
+
+
+def test_a_copy_whose_views_cannot_be_read_is_kept(with_views, monkeypatch):
+    real = staging_copy_admin._dependent_views
+
+    def read(client, schema):
+        if schema == "heavy_a":
+            client.execute_sql(f'SELECT "{SECRET}"')
+        return real(client, schema)
+
+    monkeypatch.setattr(staging_copy_admin, "_dependent_views", read)
+
+    result = with_views.delete()
+
+    assert result.exit_code == 1
+    assert printed(result.output, NOT_COMPLETED) == ("heavy_a",) == copies_left(with_views)
+    assert printed(result.output, "Dropped") == ("heavy_b", "heavy_c")
+    assert SECRET not in result.output
+
+    listed = with_views.invoke()
+
+    assert listed.exit_code == 1
+    assert listed.output == "Environment dev: Warehouse is unreachable\n"

@@ -222,3 +222,32 @@ def test_a_lost_lock_does_not_matter_with_nothing_left_to_drop():
 
     assert result == DeletedStagingCopies()
     assert result.complete
+
+
+def test_the_list_names_the_views_of_proven_copies_that_have_some():
+    copies = FakeStagingCopies(
+        {"heavy_a": [MARKER], "heavy_b": [MARKER], "heavy_users": ["users"]},
+        views={"heavy_a": ("mart.orders", "mart.totals"), "heavy_users": ("mart.users",)},
+    )
+
+    found = list_staging_copies(FakeEnvironmentWarehouse(), copies)
+
+    assert found == FoundStagingCopies(
+        proven=("heavy_a", "heavy_b"),
+        not_proven=("heavy_users",),
+        views={"heavy_a": ("mart.orders", "mart.totals")},
+    )
+
+
+def test_a_delete_names_the_views_each_drop_took_and_not_those_listed_before():
+    result, locks = deleting(
+        {"heavy_a": [MARKER], "heavy_b": [MARKER]},
+        views={"heavy_a": ("mart.old",), "heavy_b": ("mart.old",)},
+        removed={"heavy_a": ("mart.new",)},
+    )
+
+    assert result == DeletedStagingCopies(
+        dropped=("heavy_a", "heavy_b"), views={"heavy_a": ("mart.new",)}
+    )
+    assert result.complete
+    assert not any(event.startswith("views") for (event, *_) in locks.events)
