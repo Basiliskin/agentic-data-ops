@@ -435,11 +435,16 @@ Pipelines would then share a lock identity or race on one raw table.
 ## Backfill one table
 
 When rows in a Source table changed without moving their cursor forward (a fix-up script, a late
-import), the next run does not see them. `adops backfill` reloads them without a Full Refresh:
+import), the next run does not see them. `adops backfill` reloads them without a Full Refresh. On the
+stage Server machine:
 
 ```sh
-adops backfill shop_sync orders --from 2026-02-01 --env stage
+cd <your-server-folder>
+sudo -u <runner-user> docker compose --profile server run --rm --no-deps dagster_daemon adops backfill shop_sync orders --from 2026-02-01 --env stage --project /project/current
 ```
+
+In your own checkout the plain form is right:
+`adops backfill shop_sync orders --from 2026-02-01 --env dev`.
 
 - It runs the whole Pipeline from its first Step, as `adops run` does. Only the named table goes back:
   it reloads every Source row whose cursor is at or after `--from` and merges them by primary key, so

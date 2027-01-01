@@ -5,8 +5,10 @@ from pathlib import Path
 import duckdb
 import psycopg
 import pytest
+from fakes import FakeStagingCopies
 from typer.testing import CliRunner
 
+from adops.application.clean_staging import DropOutcome
 from adops.application.ports import WarehouseLocked
 from adops.infrastructure.staging_copy_admin import WarehouseStagingCopies
 from adops.infrastructure.warehouse_lock import warehouse_lock
@@ -357,3 +359,151 @@ def test_a_delete_on_an_unreachable_postgres_prints_no_secret_or_host(tmp_path, 
 
     assert result.exit_code == 1
     assert result.output == "Environment dev: Warehouse is unreachable\n"
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "lost_after", "expected"),
+    [
+        (
+            {"heavy_b": DropOutcome.UNKNOWN},
+            None,
+            """\
+Dropped Staging Copies:
+  heavy_a
+
+Unknown: the drop ended with an error, and adops could not check whether the schema is gone:
+  heavy_b
+
+List the copies again to see whether these are still there.
+""",
+        ),
+        (
+            {"heavy_a": DropOutcome.UNKNOWN, "heavy_b": DropOutcome.FAILED},
+            None,
+            """\
+Not dropped, because the Warehouse did not complete the drop:
+  heavy_b
+
+Unknown: the drop ended with an error, and adops could not check whether the schema is gone:
+  heavy_a
+
+List the copies again to see whether these are still there.
+
+Run the same command again to try the ones that were not dropped.
+""",
+        ),
+        (
+            {},
+            "drop heavy_a",
+            """\
+The Warehouse lock was lost before adops finished, so a run may have started meanwhile. adops \
+dropped nothing more after it noticed. Check the runs that started in that time, and run a failed \
+one again.
+
+Dropped Staging Copies:
+  heavy_a
+
+Not dropped, because the Warehouse lock was lost:
+  heavy_b
+
+Run the same command again to try the ones that were not dropped.
+""",
+        ),
+        (
+            {},
+            "drop heavy_b",
+            """\
+The Warehouse lock was lost before adops finished, so a run may have started meanwhile. adops \
+dropped nothing more after it noticed. Check the runs that started in that time, and run a failed \
+one again.
+
+Dropped Staging Copies:
+  heavy_a
+  heavy_b
+""",
+        ),
+    ],
+)
+def test_a_delete_that_ends_early_or_unsure_says_so(
+    project, locks, monkeypatch, outcomes, lost_after, expected
+):
+    locks.lost_after = lost_after
+    copies = FakeStagingCopies(
+        {"heavy_a": [MARKER], "heavy_b": [MARKER]}, outcomes=outcomes, locks=locks
+    )
+    monkeypatch.setattr(
+        clean_staging_command, "build_staging_copies", lambda *args, **options: copies
+    )
+
+    result = delete(project)
+
+    assert result.exit_code == 1
+    assert result.output.split("\n\n", 1)[1] == expected
+
+
+def test_a_duckdb_view_is_not_named_and_stays_but_no_longer_works(project):
+    path = fill_duckdb(
+        project / "data" / "dev.duckdb",
+        [*SCHEMAS, "CREATE VIEW totals AS SELECT * FROM heavy_shop_abcde._dlt_version"],
+    )
+
+    assert invoke(project).output == listing("dev")
+    result = delete(project)
+
+    assert result.exit_code == 0, result.output
+    assert "Dropped Staging Copies:\n  br_x__heavy_shop_abcde\n  heavy_shop_abcde\n\n" in (
+        result.output
+    )
+    with duckdb.connect(str(path)) as connection:
+        names = connection.execute("SELECT view_name FROM duckdb_views() WHERE NOT internal")
+        assert names.fetchall() == [("totals",)]
+        with pytest.raises(duckdb.Error):
+            connection.execute("SELECT * FROM totals")
+
+
+OLD_SHARED_SCHEMA = (
+    "    may be an old shared schema, which adops before 0.16.0 used for several Steps; do not use "
+    "--delete while an older adops still loads into this Warehouse\n"
+)
+
+
+def test_views_and_possible_old_schemas_are_printed_under_their_copy(project, monkeypatch):
+    copies = FakeStagingCopies(
+        {
+            "heavy_shop": [MARKER],
+            "heavy_shop_abcde": [MARKER],
+            "heavy_users": [MARKER],
+            "heavy_users_daily": ["users"],
+        },
+        views={"heavy_shop": ("mart.a", "mart.b"), "heavy_shop_abcde": ("mart.b",)},
+        removed={"heavy_shop": ("mart.a", "mart.b")},
+    )
+    monkeypatch.setattr(
+        clean_staging_command, "build_staging_copies", lambda *args, **options: copies
+    )
+
+    listed = invoke(project)
+    deleted = delete(project)
+
+    assert listed.exit_code == deleted.exit_code == 0
+    assert (
+        "made:\n"
+        "  heavy_shop\n"
+        "    would also remove the view mart.a\n"
+        "    would also remove the view mart.b\n"
+        f"{OLD_SHARED_SCHEMA}"
+        "  heavy_shop_abcde\n"
+        "    would also remove the view mart.b\n"
+        f"  heavy_users\n{OLD_SHARED_SCHEMA}"
+        "A listed copy" in listed.output
+    )
+    assert listed.output.endswith("yourself:\n  heavy_users_daily\n")
+    assert (
+        "Dropped Staging Copies:\n"
+        "  heavy_shop\n"
+        "    also removed the view mart.a\n"
+        "    also removed the view mart.b\n"
+        "  heavy_shop_abcde\n"
+        "  heavy_users\n\n" in deleted.output
+    )
+    assert "may be an old" not in deleted.output

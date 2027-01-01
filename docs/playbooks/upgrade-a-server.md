@@ -198,7 +198,7 @@ ask, cannot leave one out and cannot be undone:
 
 - It covers the whole Warehouse, so copies of other Environments and Projects go too.
 - It takes everything in a copy, including tables people added. On Postgres it also removes any view
-  elsewhere that reads from a dropped copy, and the output does not name that view.
+  elsewhere that reads from a dropped copy. The output of 0.19.0 does not name that view.
 - Do not use it yet while the list shows an old shared schema, `heavy_<source>` without the
   five-character token at the end, and any Server or Project on that Warehouse is older than 0.19.0.
   An older adops may still be loading there.
@@ -209,5 +209,18 @@ It waits up to 5 minutes for running Pipelines and holds back new runs meanwhile
 sudo -u <runner-user> docker compose --profile server run --rm --no-deps dagster_daemon adops clean-staging --env stage --project /project/current --delete
 ```
 
-What each group in the output means is in the README's
+The output says more from the release after 0.19.0; 0.19.0 does not do this. Rebuild the Server for
+that release to get it:
+
+- On Postgres, the list names the views each drop would also remove, and the delete result names the
+  views that went. A copy whose views cannot be read is not dropped.
+- The list marks a proven copy that `may be an old shared schema`. A missing mark is no proof that a
+  schema is new.
+- If the Warehouse lock is lost during a delete, adops drops nothing more once it notices, lists the
+  copies it did not try and ends with exit code 1. Check the runs that started in that time, and run
+  a failed one again.
+- After an error, adops looks again and reports the copy as dropped, not dropped or unknown. Unknown
+  also gives exit code 1; list the copies again to see whether it is still there.
+
+What each group in the output means, and what the output cannot promise, is in the README's
 [Clean up leftover Staging Copies](https://github.com/Basiliskin/agentic-data-ops#clean-up-leftover-staging-copies).

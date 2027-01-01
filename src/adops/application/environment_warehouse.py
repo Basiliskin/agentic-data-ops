@@ -154,6 +154,10 @@ class RepairWarehouse(Protocol):
     @property
     def deploy_state(self) -> DeployStateStore: ...
 
+    def lock_is_held(self) -> bool:
+        """False once the lock that shuts the runs out is lost; asks the Warehouse each time."""
+        ...
+
 
 class EnvironmentWarehouse(Protocol):
     """Opens one Environment's or Branch Environment's Warehouse for a run, a read or a repair.

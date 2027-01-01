@@ -11,7 +11,7 @@ from dlt.destinations.impl.postgres.sql_client import Psycopg2SqlClient
 from dlt.destinations.sql_client import SqlClientBase
 from psycopg2 import errors
 
-from adops.application.clean_staging import DropOutcome, SchemaInUse
+from adops.application.clean_staging import DropOutcome, DropResult, SchemaInUse
 from adops.application.ports import (
     ResolvedDuckDb,
     ResolvedWarehouse,
@@ -29,6 +29,27 @@ from adops.infrastructure.warehouse_schemas import drop_schema, list_schemas, sc
 SCHEMA_LOCK_SECONDS = 10.0
 MARKER_TABLE = "_dlt_version"
 MARKER_COLUMN = "schema_name"
+# A rule of ev_type 1 is what a view is made of. Other rules can sit on a table, which a CASCADE
+# leaves in place together with the views on it.
+DEPENDENT_VIEWS = """
+WITH RECURSIVE dependent(oid) AS (
+    SELECT c.oid
+    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = %s
+  UNION
+    SELECT r.ev_class
+    FROM dependent
+    JOIN pg_catalog.pg_depend d
+      ON d.refclassid = 'pg_catalog.pg_class'::regclass AND d.refobjid = dependent.oid
+     AND d.classid = 'pg_catalog.pg_rewrite'::regclass
+    JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid AND r.ev_type = '1'
+)
+SELECT n.nspname, c.relname
+FROM dependent
+JOIN pg_catalog.pg_class c ON c.oid = dependent.oid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname <> %s
+"""
 
 
 class WarehouseStagingCopies:
@@ -68,17 +89,44 @@ class WarehouseStagingCopies:
         markers = self._in_warehouse(lambda client: _marker_names(client, schema))
         return markers if markers or self._exists(schema) else None
 
-    def drop(self, schema: str) -> DropOutcome:
+    def dependent_views(self, schema: str) -> tuple[str, ...]:
+        return self._in_warehouse(lambda client: _dependent_views(client, schema))
+
+    def drop(self, schema: str) -> DropResult:
+        sent = False
+        views: tuple[str, ...] = ()
+
+        def drop_if_proven(client: SqlClientBase[Any]) -> bool:
+            """A dropped schema cannot be restored, so the caller's word is never enough."""
+            nonlocal sent, views
+            if judge_schema(schema, _marker_names(client, schema)) is not StagingVerdict.PROVEN:
+                return False
+            views = _dependent_views(client, schema)
+            sent = True
+            drop_schema(client, schema)
+            return True
+
         try:
-            dropped = self._in_warehouse(
-                lambda client: _drop_if_proven(client, schema), read_only=False
-            )
+            dropped = self._in_warehouse(drop_if_proven, read_only=False)
             gone = dropped or not self._exists(schema)
-            return DropOutcome.GONE if gone else DropOutcome.NOT_PROVEN
+            outcome = DropOutcome.GONE if gone else DropOutcome.NOT_PROVEN
         except SchemaInUse:
-            return DropOutcome.IN_USE
+            outcome = DropOutcome.IN_USE
         except WarehouseUnreachable:
-            return DropOutcome.FAILED
+            outcome = self._outcome_after_error(schema) if sent else DropOutcome.FAILED
+        return DropResult(outcome, views if outcome is DropOutcome.GONE else ())
+
+    def _outcome_after_error(self, schema: str) -> DropOutcome:
+        """A drop can be committed although its reply was lost.
+
+        Reading the markers waits for a drop the server is still finishing; the schema list would
+        show the schema as still there.
+        """
+        try:
+            gone = self.marker_names(schema) is None
+        except (SchemaInUse, WarehouseUnreachable):
+            return DropOutcome.UNKNOWN
+        return DropOutcome.GONE if gone else DropOutcome.FAILED
 
     def _exists(self, schema: str) -> bool:
         return schema in self.list_schemas()
@@ -119,14 +167,6 @@ class WarehouseStagingCopies:
             client.execute_sql("SELECT set_config('lock_timeout', %s, false)", limit)
 
 
-def _drop_if_proven(client: SqlClientBase[Any], schema: str) -> bool:
-    """A dropped schema cannot be restored, so the caller's word is never enough."""
-    if judge_schema(schema, _marker_names(client, schema)) is not StagingVerdict.PROVEN:
-        return False
-    drop_schema(client, schema)
-    return True
-
-
 def _marker_names(client: SqlClientBase[Any], schema: str) -> Collection[object]:
     if not _has_marker_column(client, schema):
         return []
@@ -140,6 +180,14 @@ def _marker_names(client: SqlClientBase[Any], schema: str) -> Collection[object]
             return []
         raise
     return [name for (name,) in rows]
+
+
+def _dependent_views(client: SqlClientBase[Any], schema: str) -> tuple[str, ...]:
+    """None on DuckDB, where such a view stays in place and only stops working."""
+    if not isinstance(client, Psycopg2SqlClient):
+        return ()
+    rows = client.execute_sql(DEPENDENT_VIEWS, schema, schema)
+    return tuple(sorted(f"{view_schema}.{view}" for view_schema, view in rows))
 
 
 def _has_marker_column(client: SqlClientBase[Any], schema: str) -> bool:

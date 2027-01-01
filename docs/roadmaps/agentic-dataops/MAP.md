@@ -1,23 +1,32 @@
 # MAP — agentic-dataops
 
 **Goal (vision.md):** ship v1 of `adops`, an open-source CLI/library that turns YAML Pipelines (Sync, dbt Transform, Reverse Sync) into runs operated by the user's own Assistant — **v1 recorded as reached at horizon 48**; later horizons extend and harden what already works.
-**Generated:** 2026-12-30 · **Ordering:** unblocks-the-most-first, ties toward retiring an open question, then the earliest visible capability · **User goal text:** none.
+**Generated:** 2027-01-01 · **Ordering:** unblocks-the-most-first, ties toward retiring an open question, then the earliest visible capability · **User goal text:** none.
 This is a regenerated view, not a plan. Only "Where the project stands" and "Done" are fact; every candidate is a guess until PLAN turns it into a horizon.
 
 ## Where the project stands
 
-All 63 horizons are complete and on main. Nothing is in flight or unreleased: adops 0.18.0 is on PyPI. v1 is reached, and the later work the vision names has shipped too. Project memory supports only three more themes, all small or unsettled. No next horizon is briefed.
+All 66 horizons are complete and on main. Nothing is in flight, and adops 0.19.0 is on PyPI; horizon 66 changed only repo tooling and tests, so it needs no release. No building work stands between today and the written vision.
+
+What is missing is proof from real use. No user feedback is recorded, and GitHub shows 0 stars, 0 forks and no open issues or pull requests (checked 2027-01-01). **The most useful next step is probably not a feature:** have one person who knows SQL, but not Git or Docker, install adops on their own data and report where they get stuck. Only the project owner can arrange that, and what it shows should outrank every candidate below.
 
 ## The ordered path
 
 | # | What | Delivers | Unblocks | Status / Confidence |
 |---|---|---|---|---|
-| 1–63 | Horizons 1–63 | See **Done** | — | done — fact |
-| 64 | Safe clean-up of leftover Staging Copies | adops shows, and safely removes, hidden staging schemas left by renamed or removed Steps. Today a person runs a query, judges the names and types a `DROP SCHEMA`. | deferrals in h60 and h61; part of the untested README query (h61, h63) | candidate — possible (blocked by: a design that proves a schema is a leftover and not in use; your choice of a command or automatic clean-up) |
-| 65 | Automatic guards for releases and upgrade notes | A release refuses to publish unless CI is green on the tagged commit. Tests catch a broken README link or a wrong clean-up query. The outdated ADR-0017 line is fixed. | deferrals in h61 and h63: `release.yml` does not check CI; README wording, SQL and anchors are untested; the ADR-0017 fix | candidate — possible (nothing blocks it; small enough to fold into other work) |
-| 66 | Branch slice for heavy Sync Steps | A pull request that changes a heavy Sync Step reads about 100,000 rows, with whole-table Checks marked as skipped. | open question h43; deferrals in h43, h44, h46, h47, h62 | candidate — speculative (blocked by: how a slice fits ADR-0013 Checks, Defer and the Branch re-sync rule; a user who needs it) |
+| 1–66 | Horizons 1–66 | See **Done** | — | done — fact |
+| 67 | Clean-up that reports exactly what it did | `adops clean-staging --delete` names the views it removed, gives a true result when the connection breaks, and the list warns about schemas that may come from the old shared layout. | four gaps recorded in h64 and h65 | candidate — possible (nothing blocks it) |
+| 68 | Backfill example that is right on a Server | Copying the playbook's stage backfill command on a Server uses the deployed settings. The docs command test is widened only when a doc needs it. | the docs gap from h65 and h66; the test limits from h66 | candidate — possible (nothing blocks it; a few lines, fits into #67) |
+| 69 | Branch slice for heavy Sync Steps | A pull request that changes a very large Sync is tested on about 100,000 rows, with whole-table Checks marked as skipped. | open question h43; deferrals in h43, h44, h46, h47, h62 | candidate — speculative (blocked by: rules for ADR-0013 Checks, Defer and the Branch re-sync; a user who needs it) |
 
-**Why this order:** no remaining theme unlocks many others, so the order is weak. Clean-up is first because the gap is real today, and since 0.17.0 every Full Refresh table of a SQL or MongoDB Source goes through a Staging Copy. The guards are second: ready and small, but insurance, since no bad release has come from the gap. If clean-up goes first, the query to test may change. The Branch slice is last: its rules are unsettled, partial data can hide real problems, and nobody has asked for it.
+**Why this order:** it is weak, because no candidate unlocks much else. #67 is first because its gaps are in a command whose deletions cannot be undone. #68 is ready but tiny. #69 needs design decisions and a real user, and an unapproved heavy read already stops in a Branch Environment.
+
+**How serious the gaps in #67 are** (read in today's code, not reproduced):
+
+- **Views not named:** the drop uses `CASCADE` (`src/adops/infrastructure/warehouse_schemas.py:183`), so a person's own view on a Staging Copy disappears without being named. Unlikely, and the README warns about it, but it is the most harmful of the four.
+- **Lost lock not noticed (Postgres):** the delete loop does not check the lock again (`src/adops/application/clean_staging.py:100`). A run could start meanwhile and lose the copy it is loading; probably a failed load, not lost visible rows.
+- **Wrong "Not dropped":** an error just after a successful drop is reported as a failed one. Running the command again corrects it.
+- **Old shared schemas not labelled:** the README asks the reader to spot `heavy_<source>` by eye. A label could only say "may be".
 
 ## Done
 
@@ -84,16 +93,20 @@ All 63 horizons are complete and on main. Nothing is in flight or unreleased: ad
 - **h61** (2026-12-28) — 2 phases | 0.17.0 released (h60): tag v0.17.0 on 7a7782d, ci 52157938989, pages 52157939019, release 52239614627 green first run
 - **h62** (2026-12-28) — 3 phases | one-row check before a SQL Sync, only usable cursor indexes count; PR #20 merged to main f8b8e25, CI green
 - **h63** (2026-12-30) — 2 phases | 0.18.0 released (h62): tag v0.18.0 on f2704a8, ci 52729997873, pages 52729997773, release 52751090416 green first run
+- **h64** (2026-12-31) — 3 phases | `adops clean-staging` lists and drops leftover Staging Copies; PR #21 merged to main defa54c, CI green
+- **h65** (2027-01-01) — 2 phases | 0.19.0 released (h64): tag v0.19.0 on c532af8, ci 53089649168, pages 53089649204, release 53136067091 green first run
+- **h66** (2027-01-01) — 2 phases | publishing needs green ci and pages on the tagged commit; tests for docs links and adops commands; PR #22 merged to main 08423e6, CI green; no release
 
 ## Open questions blocking the path
 
-- *How do 100,000 sampled rows fit the Built-in Checks, Defer and the Branch re-sync rule?* (h43) → gates **#66**
-- *Accuracy of the disk-space multiplier* (h44), *wall-clock test asserts* (h45), *float and decimal hashes that do not join* (h50) → no candidate; known limits until someone meets them.
-- Twelve other open lines in `blockers.md` look answered by later horizons but are not marked resolved: three from h37, seven from h43, the DuckDB lock line from h44, and the file-split line from h50. This was judged from the recorded decisions, not re-tested. The weakest match is the h37 line about stale-load replay for MongoDB. It is housekeeping for the next PLAN run.
+- *How do 100,000 sampled rows fit the Built-in Checks, Defer and the Branch re-sync rule?* (h43) → gates **#69**
+- *Accuracy of the disk-space multiplier* (h44), *wall-clock test asserts* (h45), *float and decimal hashes that do not join* (h50) → no candidate; they need evidence from real use or a failing CI run.
+- *Replaying an interrupted load with a custom MongoDB resource* (h37) looks answered by the tests in `tests/unit/infrastructure/test_dlt_sync_mongo_incremental.py` (read, not rerun for this map). One small gap: a state folder without a Warehouse stamp is tested only in general, not with MongoDB. The next PLAN run can close the question and record that gap.
 
 ## Beyond current visibility
 
-- Past these three themes the direction is unclear. No user feedback is recorded, and GitHub has no open issues or pull requests (checked 2026-12-30), so a longer list would be padding. The most useful input is a new goal, or feedback from someone running adops on real data. It could outrank all three.
-- Needs you to change a recorded decision first: publishing the site only after PyPI has the new version (h31 chose deploy on every push to main; the site was ahead by about 2 hours for 0.18.0 and 11 hours for 0.17.0), and stopping `accept-schema` on one MongoDB table from replaying a neighbour's leftover rows (h60 kept it as a documented gap).
+- Past these three themes the direction is unclear, and a longer list would be padding.
+- Needs the owner to change a recorded decision first: publishing the site only after PyPI has the new version (h31), and stopping `accept-schema` on one MongoDB table from replaying a neighbour's leftover rows (h60).
+- Left as they are: leftovers in a Warehouse the Project no longer uses, and old local dlt folders of removed Steps. They only waste space.
 - Waiting for a request: throttling heavy reads, a separate DuckDB staging file, file Sources, CDC, secret stores, a big-data Warehouse (ADR-0019), the Analytics Agent (ADR-0010).
 - This tail is re-derived on every MAP run and gets sharper as horizons land.

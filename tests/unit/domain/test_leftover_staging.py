@@ -2,7 +2,12 @@ import pytest
 from dlt.common.schema.utils import normalize_schema_name
 
 from adops.domain.branch_environment import SchemaLayout
-from adops.domain.leftover_staging import StagingVerdict, has_staging_copy_name, judge_schema
+from adops.domain.leftover_staging import (
+    StagingVerdict,
+    has_staging_copy_name,
+    judge_schema,
+    may_be_old_shared_schema,
+)
 from adops.infrastructure.staging_load import staging_pipeline_name, staging_schema
 
 MARKER = "adops_daily_orders_heavy"
@@ -20,6 +25,28 @@ def test_a_staging_copy_with_its_marker_is_proven(layout, source):
     schema = staging_schema(layout, source, "daily", "orders")
 
     assert judge_schema(schema, [marker("daily", "orders")]) is StagingVerdict.PROVEN
+    assert not may_be_old_shared_schema(schema)
+
+
+@pytest.mark.parametrize(
+    ("schema", "expected"),
+    [
+        ("heavy_shop", True),
+        ("heavy_users", True),
+        ("br_feature_x__heavy_shop", True),
+        ("br_feature_x__heavy_users", True),
+        ("heavy_shop_abcd", True),
+        ("heavy_shop_abcdef", True),
+        ("heavy_shop_abc01", True),
+        ("heavy_shop_ABCDE", True),
+        ("heavy_shop_abcde", False),
+        ("heavy_shop_ab234", False),
+        ("br_feature_x__heavy_shop_abcde", False),
+        ("heavy_shop_users", False),
+    ],
+)
+def test_a_name_without_a_step_token_may_be_an_old_shared_schema(schema, expected):
+    assert may_be_old_shared_schema(schema) is expected
 
 
 @pytest.mark.parametrize("schema", ["heavy_shop", "br_feature_x__heavy_shop"])

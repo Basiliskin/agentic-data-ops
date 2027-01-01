@@ -84,8 +84,8 @@ WAIT = 300
 ENTER, EXIT = ("enter", "dev"), ("exit", "dev")
 
 
-def deleting(schemas, **options):
-    locks = FakeLocks()
+def deleting(schemas, lost_after=None, **options):
+    locks = FakeLocks(lost_after=lost_after)
     copies = FakeStagingCopies(schemas, locks=locks, **options)
     result = delete_staging_copies(FakeEnvironmentWarehouse(locks=locks), copies, WAIT)
     return result, locks
@@ -148,7 +148,7 @@ def test_a_schema_in_use_in_the_first_list_is_not_tried_again():
 
 
 @pytest.mark.parametrize("position", [0, 1, 2])
-@pytest.mark.parametrize("outcome", [DropOutcome.FAILED, DropOutcome.IN_USE])
+@pytest.mark.parametrize("outcome", [DropOutcome.FAILED, DropOutcome.IN_USE, DropOutcome.UNKNOWN])
 def test_one_drop_that_does_not_succeed_leaves_the_others_dropped(position, outcome):
     names = ("heavy_a", "heavy_b", "heavy_c")
 
@@ -156,9 +156,12 @@ def test_one_drop_that_does_not_succeed_leaves_the_others_dropped(position, outc
 
     kept = (names[position],)
     assert result.dropped == tuple(name for name in names if name not in kept)
-    assert (result.failed, result.in_use) == (
-        (kept, ()) if outcome is DropOutcome.FAILED else ((), kept)
-    )
+    ended = {
+        DropOutcome.FAILED: result.failed,
+        DropOutcome.IN_USE: result.in_use,
+        DropOutcome.UNKNOWN: result.unknown,
+    }
+    assert ended == {**dict.fromkeys(ended, ()), outcome: kept}
     assert not result.complete
     assert locks.events[-4:] == [*((f"drop {name}",) for name in names), EXIT]
 
@@ -189,3 +192,62 @@ def test_nothing_is_dropped_when_the_lock_never_comes_free(readable):
         delete_staging_copies(FakeEnvironmentWarehouse(locks=locks), copies, WAIT)
 
     assert ("drop heavy_a",) not in locks.events
+
+
+THREE = {"heavy_a": [MARKER], "heavy_b": [MARKER], "heavy_c": [MARKER]}
+
+
+@pytest.mark.parametrize(
+    ("lost_after", "dropped", "not_tried"),
+    [
+        ("list", (), ("heavy_a", "heavy_b", "heavy_c")),
+        ("drop heavy_a", ("heavy_a",), ("heavy_b", "heavy_c")),
+        ("drop heavy_c", ("heavy_a", "heavy_b", "heavy_c"), ()),
+    ],
+)
+def test_a_lost_lock_stops_the_drops_and_is_not_taken_again(lost_after, dropped, not_tried):
+    result, locks = deleting(THREE, lost_after=lost_after)
+
+    assert result == DeletedStagingCopies(dropped=dropped, not_tried=not_tried, lock_lost=True)
+    assert not result.complete
+    assert result.some_not_dropped == bool(not_tried)
+    assert [event for (event, *_) in locks.events if event.startswith("drop")] == [
+        f"drop {name}" for name in dropped
+    ]
+    assert locks.timeouts == [WAIT]
+
+
+def test_a_lost_lock_does_not_matter_with_nothing_left_to_drop():
+    result, _ = deleting({"heavy_a": [MARKER]}, later={}, lost_after="list")
+
+    assert result == DeletedStagingCopies()
+    assert result.complete
+
+
+def test_the_list_names_the_views_of_proven_copies_that_have_some():
+    copies = FakeStagingCopies(
+        {"heavy_a": [MARKER], "heavy_b": [MARKER], "heavy_users": ["users"]},
+        views={"heavy_a": ("mart.orders", "mart.totals"), "heavy_users": ("mart.users",)},
+    )
+
+    found = list_staging_copies(FakeEnvironmentWarehouse(), copies)
+
+    assert found == FoundStagingCopies(
+        proven=("heavy_a", "heavy_b"),
+        not_proven=("heavy_users",),
+        views={"heavy_a": ("mart.orders", "mart.totals")},
+    )
+
+
+def test_a_delete_names_the_views_each_drop_took_and_not_those_listed_before():
+    result, locks = deleting(
+        {"heavy_a": [MARKER], "heavy_b": [MARKER]},
+        views={"heavy_a": ("mart.old",), "heavy_b": ("mart.old",)},
+        removed={"heavy_a": ("mart.new",)},
+    )
+
+    assert result == DeletedStagingCopies(
+        dropped=("heavy_a", "heavy_b"), views={"heavy_a": ("mart.new",)}
+    )
+    assert result.complete
+    assert not any(event.startswith("views") for (event, *_) in locks.events)

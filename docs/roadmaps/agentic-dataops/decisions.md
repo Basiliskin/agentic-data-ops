@@ -430,3 +430,8 @@
 - 2027-01-01 | horizon 66 | The release guard is one `gh run list` step inside release.yml, not a separate script — user choice after a design review showed the short form does the same job
 - 2027-01-01 | horizon 66 | Docs tests check links and adops commands, never quoted adops messages — user choice, so that rewording a message does not force edits to old notes
 - 2027-01-01 | horizon 66 | h66 ends as one tested pull request, merge only after asking; the guard is tried on GitHub from a temporary branch that cannot publish; no version bump or tag — user choice
+- 2027-01-01 | horizon 67 | clean-staging names dependent views in the plain list and in the delete result; copies with views are still dropped, a copy whose views cannot be read is not — confirmed by user
+- 2027-01-01 | horizon 67 | clean-staging --delete checks its lock before each drop and after the last; a lost lock stops it, it never takes the lock again, exit 1 — confirmed by user
+- 2027-01-01 | horizon 67 | After an error once the DROP was sent adops looks again: gone = dropped, there = not dropped, cannot look = unknown (exit 1); views are read right before the DROP, not in one transaction — confirmed by user
+- 2027-01-01 | horizon 67 | The old-shared-schema note is only a 'may be' hint in the plain list and never changes what is dropped — confirmed by user
+- 2027-01-01 | horizon 67 | h67 ends as one tested pull request, merge only after asking; docs say 'from the release after 0.19.0'; no version bump, tag or release — user choice
