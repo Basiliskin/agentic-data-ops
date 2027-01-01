@@ -543,14 +543,49 @@ Before you use `--delete`:
   `heavy_<source>` without the five-character token at the end, and any Server or Project on that
   Warehouse is older than 0.19.0: an older adops may still be loading there.
 - **It cannot be undone, and it takes everything in or on the copy.** A table you put in a proven
-  copy goes with it. On Postgres, so does a view elsewhere that reads from the copy, and the output
-  does not name that view.
+  copy goes with it. On Postgres, so does a view elsewhere that reads from the copy, directly or
+  through another view. The output of 0.19.0 does not name that view; later releases do, as below.
 - **It waits up to 5 minutes for running Pipelines**, and holds back new runs while it waits and
   drops. If the wait ends first, nothing is dropped. On Postgres it does not wait when there is
   nothing to drop.
 - **A copy that another program is using is skipped** after about 10 seconds (longer if several of
   its tables are locked one after another) and named in the output. The others are still dropped.
-- **The exit code is 1 when a copy could not be dropped.** Run the same command again to try it again.
+- **The exit code is 1 when a copy could not be dropped.** Run the same command again to try it
+  again. It is also 1, from the release after 0.19.0, when the Warehouse lock was lost or a result
+  is unknown.
+
+**What the output adds from the release after 0.19.0; 0.19.0 does not do this:**
+
+- **Views on Postgres.** Under each proven copy, the list prints `would also remove the view
+  <schema>.<view>` for every view elsewhere that reads from it, materialized views and views on
+  views included. After a delete, `also removed the view <schema>.<view>` names the ones that went.
+  A view that reads two copies is listed under both, and after the delete only under the one dropped
+  first. If adops cannot read which views a copy has, it does not drop that copy.
+- **A hint about old schemas.** In the list, `may be an old shared schema` marks a proven copy whose
+  name has no five-character token at the end. It is only a hint: `--delete` still drops that copy.
+- **A lost lock.** The Warehouse lock keeps runs out during a delete. adops checks it before each
+  drop and once after the last. If it is gone, adops drops nothing more, says so (`The Warehouse
+  lock was lost ...`) and lists the copies it did not try. Check the runs that started in that time,
+  and run a failed one again.
+- **What really happened after an error.** When a drop ends with an error, adops looks again. A copy
+  that is gone counts as dropped. One that is still there is listed under `Not dropped, because the
+  Warehouse did not complete the drop`. If adops could not look, the copy is listed under `Unknown`.
+
+What this output cannot promise:
+
+- **A lock lost during a drop is reported, not prevented.** A run that started in that moment can
+  lose its Staging Copy and fail. Visible tables are not touched, so run it again.
+- **`Not dropped` after an error is what adops saw at that moment.** Postgres may still finish the
+  drop later, so list again before you rely on it.
+- **After `Unknown`, adops names no views for that copy.** List again. If the copy is gone, the
+  views named under it in your earlier list are most likely gone too, so check those.
+- **The named views are not everything a drop removes.** Tables and functions that people put in the
+  copy go too, and so does a view that uses only a table's row type or a function from the copy. A
+  view made just before the drop can go unnamed. Look inside a copy you are not sure about.
+- **No old-schema hint is no proof that a schema is new.** In `heavy_shop_users`, the end of the
+  Source name looks like a token. Check the names yourself while an older adops still uses the
+  Warehouse.
+- **On DuckDB no view is named.** A view that reads a dropped copy stays there, but stops working.
 
 Two things it does not do. A DuckDB file does not get smaller; DuckDB reuses the freed space for later
 loads. And a killed run of a removed Step can also leave the local folder
@@ -583,7 +618,8 @@ made the schema, not that nobody needs what is in it:
 - **It covers the whole Warehouse**, so copies of other Environments and Projects go too.
 - **It does not ask, it cannot leave one copy out, and it cannot be undone.** It takes everything in a
   copy, including tables people added. On Postgres it also removes any view elsewhere that reads from
-  a dropped copy, and the output does not name that view.
+  a dropped copy, and the output does not name that view. What later releases add to the output is in
+  [Clean up leftover Staging Copies](#clean-up-leftover-staging-copies).
 - **Wait with `--delete` while the list shows an old shared schema** and any Server or Project on that
   Warehouse is older than 0.19.0. An older adops may still be loading there, and `--delete` would
   drop that schema with the others.
