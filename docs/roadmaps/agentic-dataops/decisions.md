@@ -423,3 +423,6 @@
 - 2026-12-31 | horizon 64 | clean-staging --delete waits 5 minutes at most for the Warehouse-wide lock (Postgres: only if a leftover exists) and 10 s per schema in use — because a stuck delete blocks every run
 - 2026-12-31 | horizon 64 | clean-staging covers the whole Warehouse, other Environments and Projects included, asks no yes/no question and has no option to force unproven schemas — confirmed by user
 - 2026-12-31 | horizon 64 | h64 ends as one tested pull request, merge only after asking; no version bump, tag or release — user choice
+- 2026-12-31 | horizon 65 | Release h64 as adops 0.19.0 (minor bump: one new command, `adops clean-staging`) straight on main; ask before the push and again before the tag — confirmed by user
+- 2026-12-31 | horizon 65 | A release checks the live site and the README links after the push and before the tag — because a wrong claim can then still be fixed in the same version
+- 2027-01-01 | horizon 65 | adops 0.19.0 is final on PyPI, tag v0.19.0 on c532af8; fix a fault with 0.19.1, never by moving the tag — because a published version cannot be replaced

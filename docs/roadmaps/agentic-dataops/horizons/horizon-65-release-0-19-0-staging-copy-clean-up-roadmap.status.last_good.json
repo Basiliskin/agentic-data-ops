@@ -1,0 +1,270 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-65-release-0-19-0-staging-copy-clean-up-roadmap.json",
+  "roadmapTask": "Release adops 0.19.0 to PyPI: ship `adops clean-staging` (horizon 64, PR #21), with final upgrade notes and the corrected by-hand drop-branch command.",
+  "createdAt": "2026-12-31T16:35:38Z",
+  "updatedAt": "2027-01-01T12:09:51Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "bump-version-and-0-19-upgrade-notes",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-31T16:35:38Z",
+      "baseRef": "defa54c3f13382dc1c45f3a730e6016c465b1c60",
+      "baseDirty": true,
+      "notes": "dirty at start: docs/roadmaps/agentic-dataops memory files and horizon 65 plan files, .DS_Store files | release commit 1ae8990 (8 files, local, not pushed): version 0.19.0, 16 wordings, README section and playbook bullet for 0.18.0 to 0.19.0, delete warnings in the playbook, drop-branch --project, dated site lines; full unit suite run in parallel shards with combined coverage after the last edit | preHealRef 1ae8990 | healer fix amended into the unpushed release commit, now c532af8: --delete covers the whole Warehouse in the README section, wait rule in the README standing section, five-character token named; full unit suite rerun; whole sheet re-graded because the fix went beyond the failing dimension",
+      "failures": [
+        {
+          "at": "2026-12-31T16:43:51Z",
+          "attempt": 1,
+          "by": "execute",
+          "kind": "grade",
+          "detail": "delete-warning-is-complete 8 against 9: the README section says only of the list, not of --delete, that it covers the whole Warehouse with other Environments and Projects",
+          "dimensionIds": [
+            "delete-warning-is-complete"
+          ],
+          "resolvedBy": "healer-fix",
+          "resolution": "README now says --delete covers other Environments and Projects, and its standing section and the playbook carry the wait rule with the five-character token"
+        }
+      ],
+      "completedAt": "2026-12-31T16:51:20Z",
+      "gateRun": [
+        {
+          "name": "unit suite with 100% coverage (existing parallel run, logs inspected, not rerun by this pass)",
+          "command": "bash <scratchpad>/unit_parallel.sh (pytest tests/unit in 6 parts + parallel-runs part + serial part, combined coverage --fail-under=100)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ruff",
+          "command": "uv run --no-sync ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier guard, all tracked files",
+          "command": "uv run --no-sync python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "lock file matches",
+          "command": "uv lock --check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "site build (0 broken links, softwareVersion 0.19.0)",
+          "command": "uv run --no-sync python scripts/build_site.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "package version test",
+          "command": "uv run --no-sync pytest tests/unit/test_package.py --no-cov",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "wheel builds (adops-0.19.0; template listing not checked, templates unchanged)",
+          "command": "uv build --wheel -o <scratchpad>/<own log dir>/dist",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "stale-wording search",
+          "command": "python3 -c '<multi-line search from the phase changes>' (prints clean)",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "bump-version-and-0-19-upgrade-notes",
+        "dimensionScores": [
+          {
+            "dimensionId": "delete-warning-is-complete",
+            "score": 9,
+            "pass": true,
+            "evidence": "All 7 criteria hold. README 'Upgrading from 0.18.0' says list first, dev is the default, and the list covers the whole Warehouse. Its --delete bullets now say that copies of other Environments and Projects go too, that it does not ask, cannot leave one out and cannot be undone, and that it takes tables people added. The view loss is limited to Postgres and said to be unnamed in the output; the wait is up to 5 minutes and holds back new runs. The playbook repeats these points between the list command and the --delete command. This matches DROP SCHEMA ... CASCADE in warehouse_schemas.py:181 and the three options of clean_staging. Not 10: the playbook bullet names only renamed or removed Steps as the origin and leaves the detailed losses to its linked section."
+          },
+          {
+            "dimensionId": "old-shared-schema-order",
+            "score": 9,
+            "pass": true,
+            "evidence": "README standing section, README upgrade section and playbook all say to wait with --delete itself while the list shows an old shared schema and any Server or Project on that Warehouse is older than 0.19.0, and why: it cannot leave one out and an older adops may still be loading there. Both 0.15.0-era notes keep 'every Server and Project that uses the Warehouse runs 0.19.0 or later'. The new section and bullet print no DROP SCHEMA. Not 10: 'without the five-character token' can mislead when a Source name ends in five letters (heavy_shop_users), and the output does not mark which copies are shared; ADR-0018 item 2 still says 'runs the new version'."
+          },
+          {
+            "dimensionId": "claims-match-shipped-command",
+            "score": 8,
+            "pass": true,
+            "evidence": "Checked against clean_staging_command.py, clean_staging.py, staging_copy_admin.py and leftover_staging.py: scope, dev default, proof rule, no prompt, 5-minute lock wait (DELETE_LOCK_SECONDS), 10-second skip, exit code 1, and no Postgres wait when nothing is proven are all true. src since v0.18.0 adds only the command and renames two helpers, so 'no existing run changes' holds. The list is limited to what the database user can see, and raw_<source>_staging is excluded. One loose sentence: 'No later run cleans up these two kinds' includes the old shared schema, but a Step's next staged load does drop its own tables from it (staging_load.py:118); only the schema stays. The 0.15.0 note says this correctly. No data risk."
+          },
+          {
+            "dimensionId": "version-wording-keeps-history",
+            "score": 9,
+            "pass": true,
+            "evidence": "The search prints clean. The diff's removed lines are only the status line and the stale-wording sentences. '0.18.0 and earlier do not have it', 'From 0.18.0 adops reads less', 'Up to 0.18.0' and the GLOSSARY and ADR cursor-index history remain. The changed sentences read correctly. uv.lock and pyproject.toml have no diff. Both site entries carry 2026-12-31 and the same reason, say a person must run it, and keep one VM and no failover; the llms-summary entry is inside the parenthesis. No score or older entry changed."
+          },
+          {
+            "dimensionId": "server-commands-and-links-work",
+            "score": 9,
+            "pass": true,
+            "evidence": "promotion.md now ends 'adops drop-branch <branch> --project /project/current'; drop_branch has a --project option, and the compose templates set ADOPS_PROJECT to the same path. src/adops/templates has no diff. The playbook bullet directly follows the 0.17.0 to 0.18.0 one and has the required content and both links. github_slug on the new heading gives upgrading-from-0180-clean-up-leftover-staging-copies, equal to the link's anchor. The README section stands directly under the upgrade heading, above 'Upgrading from 0.17.0'. The Server commands were checked by reading, not run."
+          },
+          {
+            "dimensionId": "release-commit-is-clean",
+            "score": 9,
+            "pass": true,
+            "evidence": "origin/main..main is one commit, c532af8, with exactly the 8 planned files; src changes one line. No .DS_Store and nothing under docs/roadmaps is in it. No v0.19.0 tag exists locally or on origin, and origin/main is still defa54c. The last edit was 18:43:51, the unit run ran 18:43:55 to 18:49:12, and the amend was 18:49:20; the 8 files have no diff from the commit. All 8 log parts pass with 0 failures and 1 skip, the parts cover all 121 test files once each, and coverage is 100%. The site build and wording search were rerun by this pass on the committed content."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The wait rule relies on a reader spotting a name without a five-character token. A Source named shop_users gives heavy_shop_users, which looks tokened, and the command does not label shared copies. Impact is limited: only staged rows are there.",
+        "answers": {
+          "rightProblem": "Yes. The command is already merged (PR 21); this commit supplies what a release needs: the version line, true upgrade notes and the fixed by-hand drop-branch command (promotion.md:524).",
+          "simplest": "Yes: one src line plus wording, no new file or abstraction. The delete warnings now stand in three places (README twice, playbook once), which must be kept in step; acceptable because each is read on its own.",
+          "reliable": "Nothing accumulates: only text and a version line change. The documented delete can be repeated, re-checks proof at the drop (staging_copy_admin.py, _drop_if_proven), and reports failed or in-use copies with exit code 1.",
+          "fitsRepo": "Yes. It follows the 0.18.0 release commit f2704a8: same files plus promotion.md, the same README heading form, playbook bullet form and dated site re-check lines."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "git diff defa54c c532af8 (8 files, 86 insertions, 33 deletions)",
+          "src/adops/interface/clean_staging_command.py",
+          "src/adops/application/clean_staging.py",
+          "src/adops/infrastructure/staging_copy_admin.py",
+          "src/adops/infrastructure/staging_load.py:118 and :134-150",
+          "src/adops/infrastructure/warehouse_schemas.py:181",
+          "git diff --stat v0.18.0 HEAD -- src",
+          "README.md:511-593, docs/playbooks/upgrade-a-server.md:106-112 and :185-213, docs/playbooks/promotion.md:378-391 and :524",
+          "unit logs in <scratchpad>/shards.JAkG",
+          "docs/roadmaps/LESSONS.md does not exist"
+        ]
+      }
+    },
+    {
+      "phaseId": "publish-adops-0-19-0",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2026-12-31T17:03:34Z",
+      "baseRef": "c532af8ea33e79bd1a8d6669eb6db4fd021cec1d",
+      "baseDirty": true,
+      "notes": "dirty at start: docs/roadmaps/agentic-dataops memory files and horizon 65 plan and ledger files, .DS_Store files | first yes, then push of c532af8; ci 53089649168 (8 jobs), pages 53089649204 green; live pages and README anchor checked; second yes, then tag v0.19.0, release 53136067091 green; clean Python 3.13 install from PyPI works; local closing commit holds only roadmap and memory files | after the grade: two discoveries.md lines that describe limits still open lost their [landed] mark, as the grader noted | compensation: nothing to undo; a later fault is fixed in 0.19.1, and 0.19.0 is yanked on PyPI if harmful, after a user yes",
+      "completedAt": "2027-01-01T12:09:51Z",
+      "gateRun": [
+        {
+          "name": "ruff",
+          "command": "uv run --no-sync ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier guard, all tracked files",
+          "command": "uv run --no-sync python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "site build (33 pages, 0 broken links)",
+          "command": "uv run --no-sync python scripts/build_site.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "package version test",
+          "command": "uv run --no-sync pytest tests/unit/test_package.py --no-cov",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "lock file matches",
+          "command": "uv lock --check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "unit, 2 e2e and 5 connector jobs on c532af8 (confirmed from CI, not rerun locally)",
+          "command": "gh run view 53089649168 --json headSha,attempt,jobs",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "pages build and deploy on c532af8 (confirmed from CI)",
+          "command": "gh run list --commit c532af8ea33e79bd1a8d6669eb6db4fd021cec1d",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "release run for v0.19.0 (confirmed from CI)",
+          "command": "gh run view 53136067091 --json headSha,attempt,jobs",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "publish-adops-0-19-0",
+        "dimensionScores": [
+          {
+            "dimensionId": "two-separate-approvals",
+            "score": 9,
+            "pass": true,
+            "evidence": "Session transcript, times in UTC. First question 2026-12-31 17:03:38: says the site and README will name 0.19.0 while PyPI still has 0.18.0, and that the tag is asked separately. A typed user 'yes' came 2027-01-01 04:39:29 and `git push origin main` ran at 04:39:33. Second question 05:06:28, after CI ended 05:06:10 and the live pages were read 04:40:43: quotes all 8 jobs, both run ids and the live-page result, says the tag publishes straight away and a published version can't be replaced. A second typed 'yes' came 12:06:17 and the tag push ran at 12:06:20. Both answers are marked as human input; the task notifications in between were not used as approval. No fix commit was needed. Two separate push commands, no --force or --follow-tags. origin/main is still c532af8, so the closing commit is not pushed; that push still needs the user's yes. Not 10: the second question says the live pages are correct but does not repeat that they already name 0.19.0 ahead of PyPI, which the plan asked it to say."
+          },
+          {
+            "dimensionId": "green-on-the-tagged-commit",
+            "score": 9,
+            "pass": true,
+            "evidence": "v0.19.0^{commit} is c532af8ea33e79bd1a8d6669eb6db4fd021cec1d. For that SHA, gh shows ci 53089649168 and pages 53089649204, both success, event push, branch main, attempt 1. The ci run has 8 successful jobs: unit, e2e DuckDB, e2e Postgres, MySQL 8.4, MariaDB 11.4, mssql, mongo, community. ci finished 05:06:10 and pages 04:40:11; release run 53136067091 was created 12:06:23. The tagged __init__.py reads 0.19.0 and the tag is an ancestor of origin/main (exit 0). No job was rerun. Not 10: the order was kept by the executor's care only; release.yml still does not check CI."
+          },
+          {
+            "dimensionId": "live-pages-checked-before-tag",
+            "score": 8,
+            "pass": true,
+            "evidence": "The live pages were fetched at 04:40, after the pages run ended and 26 minutes before the second question. The saved copies show softwareVersion 0.19.0 and the 'for 0.19' line on the home page, the 0.19 entry in llms.txt, drop-branch with --project /project/current on the promotion page, and the 0.18.0 to 0.19.0 bullet on the upgrade page. This pass fetched the live pages again and they agree. The README link was checked by comparing its anchor with GitHub's rendered README: the id user-content-upgrading-from-0180-clean-up-leftover-staging-copies exists, and this pass found it on the GitHub page too. No page was wrong. Not 9: the link was matched by its anchor id, not opened in a browser to see where it lands."
+          },
+          {
+            "dimensionId": "published-package-works",
+            "score": 9,
+            "pass": true,
+            "evidence": "Release run 53136067091 succeeded for v0.19.0. PyPI serves the 0.19.0 wheel and sdist, uploaded 12:06:35 and 12:06:37, not yanked. In <scratchpad>/install65.bLNG, a new Python 3.13.2 environment outside the repo, `uv pip install --no-cache adops==0.19.0` worked on the first try, and adops was imported from that environment's site-packages. This pass ran that environment's own adops: --version prints 0.19.0; clean-staging --help exits 0 and shows --delete with 'without asking'. The step 2 commands in the transcript contain no clean-staging --delete run. Not 10: only --version and --help were tried; the list command was not run from the published package."
+          },
+          {
+            "dimensionId": "release-is-final-and-traceable",
+            "score": 9,
+            "pass": true,
+            "evidence": "Local and origin v0.19.0 are the same object, c532af8, and release.yml has one run for v0.19.0, on that commit, attempt 1. The diff v0.18.0..v0.19.0 over .github, scripts, pyproject.toml, uv.lock and templates is empty. v0.19.0..main lists 8 files, all under docs/roadmaps/agentic-dataops; none under src, site, tests or .tmp, and no .DS_Store. They were staged by explicit path. state.md, decisions.md and the ledger hold the tag SHA and the three run ids, and the horizon 64 line now says merged as defa54c and released as 0.19.0. Not 10: discoveries.md marks two clean-staging lines [landed] (no permission hint for an unreadable marker, a killed lock session not noticed) while next-horizon-brief.md in the same commit lists both as known limits needing code changes."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "release.yml publishes any matching tag without checking CI, so only care protects a release. Also, the site named 0.19.0 for about 7.5 hours before PyPI had it (04:40 to 12:06 UTC), as in 0.18.0, while the second yes was awaited.",
+        "answers": {
+          "rightProblem": "Yes. The goal was 0.19.0 on PyPI from a tested commit; PyPI serves it, and the tag, ci, pages and release runs all name c532af8.",
+          "simplest": "Yes. One push, one lightweight tag and one closing commit with only roadmap and memory files; no new code, script or workflow.",
+          "reliable": "Every step ran once and passed first time; SHA checks guarded both pushes. Nothing accumulates: only a package version and short notes were added. A later fault is fixed in 0.19.1, as decisions.md records.",
+          "fitsRepo": "Yes. Same pattern as 0.18.0 (f2704a8): release commit straight on main, tag on it, then a closing notes commit that includes the status.last_good.json file, as horizons 61 to 64 did."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "gh run view 53089649168 and 53136067091; gh run list --commit c532af8ea33e79bd1a8d6669eb6db4fd021cec1d",
+          "git ls-remote origin for v0.19.0 and main",
+          "git diff --name-only v0.19.0..main",
+          "git show b51d0ed (state.md, decisions.md, discoveries.md, next-horizon-brief.md)",
+          "session transcript: questions, typed answers and push commands of step 2",
+          "https://pypi.org/pypi/adops/0.19.0/json",
+          "live home page, llms.txt, promotion and upgrade pages; GitHub README page",
+          "<scratchpad>/live65 and <scratchpad>/install65.bLNG",
+          "docs/roadmaps/LESSONS.md does not exist"
+        ]
+      }
+    }
+  ]
+}

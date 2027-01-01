@@ -1,6 +1,7 @@
-# Next-horizon brief — after horizon 63 (release 0.18.0)
+# Next-horizon brief — after horizon 65 (release 0.19.0)
 
-Written 2026-12-30 by horizon 63's PLAN run. Nothing was cut from horizon 63. A scope hint, not a phase list.
+Written 2026-12-31 by horizon 65's PLAN run. Nothing was cut from horizon 65. A scope hint, not a phase list.
 
-- MAP.md predates horizons 62 and 63. Refresh it before choosing the next work.
-- Small docs fix to fold into later work: ADR-0017 still says a missing-index warning is deferred.
+- MAP.md row 65 (candidate): release.yml refuses to publish without green CI, plus tests for README links and wording. This horizon took number 65, so renumber the map's rows before choosing.
+- Known clean-staging limits, all code changes: dependent views not named, a killed lock session not noticed.
+- Small docs fix: the backfill example in docs/playbooks/promotion.md (near line 442).
