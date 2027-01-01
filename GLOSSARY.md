@@ -422,7 +422,7 @@ A view or materialized view outside a Staging Copy that reads from it, directly 
 _Avoid_: child view, linked view
 
 **Old Shared Schema**:
-The schema `heavy_<source>`, without a five-character token, that adops before 0.16.0 used for the Staging Copies of several Steps. An older adops may still load there, so it is dropped only once nothing older than 0.19.0 uses the Warehouse. The list of `adops clean-staging` marks a name that may be one (from the release after 0.19.0; 0.19.0 does not mark it).
+The schema `heavy_<source>`, without a five-character token, that adops before 0.16.0 used for the Staging Copies of several Steps. An older adops may still load there, and `adops clean-staging --delete` drops it all the same, so do not use `--delete` until nothing older than 0.19.0 uses the Warehouse. The list of `adops clean-staging` marks a name that may be one (from the release after 0.19.0; 0.19.0 does not mark it).
 _Avoid_: legacy schema, shared staging
 
 **Staging Marker**:
