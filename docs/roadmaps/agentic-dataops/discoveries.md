@@ -117,3 +117,5 @@
 - 2027-01-01 | horizon 66 | docs | all 153 adops mentions in README and playbooks are valid commands or workflow names, and all repo links resolve → the new tests start green
 - 2027-01-01 | horizon 66 | site anchors | github_slug matches the anchors GitHub renders for README and all 7 playbooks [scripts/build_site.py] → reuse it, do not copy it
 - 2027-01-01 | horizon 66 | open from h65 | the backfill `--env stage` example reads the root adops.yaml inside a Server folder [docs/playbooks/promotion.md] → still open, small docs fix
+- 2027-01-01 | horizon 66 | docs command test | misses adops in quoted remote commands and unlabelled fences; rejects valid text like `psql -U adops -d adops` [tests/unit/test_docs_links_and_commands.py] → extend when needed
+- 2027-01-01 | horizon 66 | release guard | `actions: read` is enough for `gh run list` on a GitHub runner, proven by trial run 53163263005 → the first real use is the next release

@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-66-release-and-readme-guards-roadmap.json",
   "roadmapTask": "Automatic guards for releases and docs: release.yml refuses to publish to PyPI unless the ci and pages workflows are green on the exact tagged commit, and unit tests catch a broken README link or an adops command or option in README.md or docs/playbooks that does not exist.",
   "createdAt": "2027-01-01T15:40:17Z",
-  "updatedAt": "2027-01-01T15:48:54Z",
+  "updatedAt": "2027-01-01T16:28:15Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -121,8 +121,12 @@
     },
     {
       "phaseId": "docs-link-and-command-tests",
-      "status": "not-started",
-      "attempts": 0
+      "status": "awaiting-verification",
+      "attempts": 1,
+      "startedAt": "2027-01-01T15:49:16Z",
+      "baseRef": "273c1319bcbe05f643273aac7dc7d73aa228eff3",
+      "baseDirty": true,
+      "notes": "dirty at start: phase 1's uncommitted release.yml and tests/unit/test_release_guard.py, roadmap memory and horizon 66 files, .DS_Store files | files: tests/unit/test_docs_links_and_commands.py (68 cases, 264 lines against about 170 estimated); commits 01e40f1 (guard), 649c366 (docs tests), 5ad79af (plan and memory) | full unit suite locally 6735 passed, 100% coverage | first yes named both pushes; trial run 53163263005 at 36f378c on temporary branch h66-guard-trial green, branch deleted | PR 22 open, ci 53163336209 on 5ad79af; merge not asked yet: it is asked after this grade"
     }
   ]
 }

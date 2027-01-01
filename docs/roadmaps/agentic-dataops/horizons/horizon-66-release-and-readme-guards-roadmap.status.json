@@ -2,7 +2,7 @@
   "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-66-release-and-readme-guards-roadmap.json",
   "roadmapTask": "Automatic guards for releases and docs: release.yml refuses to publish to PyPI unless the ci and pages workflows are green on the exact tagged commit, and unit tests catch a broken README link or an adops command or option in README.md or docs/playbooks that does not exist.",
   "createdAt": "2027-01-01T15:40:17Z",
-  "updatedAt": "2027-01-01T15:49:16Z",
+  "updatedAt": "2027-01-01T16:31:53Z",
   "roadmapRevision": 0,
   "phases": [
     {
@@ -121,12 +121,111 @@
     },
     {
       "phaseId": "docs-link-and-command-tests",
-      "status": "in-progress",
+      "status": "done",
       "attempts": 1,
       "startedAt": "2027-01-01T15:49:16Z",
       "baseRef": "273c1319bcbe05f643273aac7dc7d73aa228eff3",
       "baseDirty": true,
-      "notes": "dirty at start: phase 1's uncommitted release.yml and tests/unit/test_release_guard.py, roadmap memory and horizon 66 files, .DS_Store files"
+      "notes": "dirty at start: phase 1's uncommitted release.yml and tests/unit/test_release_guard.py, roadmap memory and horizon 66 files, .DS_Store files | files: tests/unit/test_docs_links_and_commands.py (68 cases, 264 lines against about 170 estimated); commits 01e40f1 (guard), 649c366 (docs tests), 5ad79af (plan and memory) | full unit suite locally 6735 passed, 100% coverage | first yes named both pushes; trial run 53163263005 at 36f378c on temporary branch h66-guard-trial green, branch deleted | PR 22 open, ci 53163336209 on 5ad79af; merge not asked yet: it is asked after this grade | compensation: before a merge, close PR 22 and delete the branch; after it, revert the docs test file",
+      "completedAt": "2027-01-01T16:31:53Z",
+      "gateRun": [
+        {
+          "name": "ruff",
+          "command": "uv run --no-sync ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "command": "uv run --no-sync python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "site-build",
+          "command": "uv run --no-sync python scripts/build_site.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "lockfile",
+          "command": "uv lock --check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "phase-tests",
+          "command": "uv run --no-sync pytest tests/unit/test_docs_links_and_commands.py tests/unit/test_release_guard.py --no-cov (95 passed)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "full-unit-coverage-and-docker-jobs (read from GitHub, not rerun by the verifier)",
+          "command": "gh pr checks 22 (ci run 53163336209 on 5ad79af, the PR head: all 8 jobs passed)",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "docs-link-and-command-tests",
+        "dimensionScores": [
+          {
+            "dimensionId": "broken-repo-links-are-reported",
+            "score": 9,
+            "pass": true,
+            "evidence": "All required rows are in the table (test_docs_links_and_commands.py:190-206) and each asserts the file name and the link. In a scratch copy, renaming `### Approve a Heavy Read` failed the real-files test for README.md, run-production-on-one-vm.md and site/index.html. Renaming a playbook heading failed README.md and that playbook. Extra probes also caught reference links, images, badge-in-link, table cells, quotes, autolinks, and http, www or lower-case repo URLs. Playbooks come from a glob; the anchor rule comes from build_site.py loaded by path; build() is never called. Not a 10: raw HTML links in Markdown, a reference link with no definition and bad pages on the project's own github.io site pass silently (README has one github.io link, to the home page). Valid `file#L10`, `/issues` and `/releases` links would be rejected, though with a clear message."
+          },
+          {
+            "dimensionId": "unknown-adops-commands-are-reported",
+            "score": 8,
+            "pass": true,
+            "evidence": "Every sh/bash and inline form the docs use is checked against typer.main.get_command; a scan of README and all playbooks found no adops call that the collector skipped. All required rows and valid examples are present, and a wrong command put into promotion.md failed the real-files test. Exactly the 8 text: small gaps in forms the docs do not use. Silent misses: commands inside quotes (`ssh host 'cd x && adops run --bad'`, `bash -c \"adops bad\"`), `console`, `shell` or unlabelled fences, and path forms such as `.venv/bin/adops bad`. Option values and missing or extra arguments are not checked, which the contract does not ask for. Plausible valid text wrongly rejected: `adops <command> --help`, `psql -U adops -d adops`, `docker compose logs adops --tail 5`, `docker build -t adops .`. These fail loudly, so they cost a docs writer time but hide nothing."
+          },
+          {
+            "dimensionId": "checks-cannot-pass-by-finding-nothing",
+            "score": 9,
+            "pass": true,
+            "evidence": "In a scratch copy, emptying each collector made tests fail: all links 16, Markdown links 13, HTML links 3, all commands 8, inline only 6, blocks only 8. The file passed twice in the repo with the network denied by sandbox-exec (68 passed each time); `git status --short --ignored` and the _site modification times were unchanged. `git diff main...HEAD --name-only` lists no src/adops, ci.yml, pages.yml, build_site.py or .DS_Store. No docs fault was found and none is skipped by name. Not a 10: site/llms-summary.md gives zero links today (its repo URL is bare text) and nothing asserts or states that in the test, and playbooks are asserted only as a group. Widening the `install` exemption to the whole line also fails no test."
+          },
+          {
+            "dimensionId": "guard-trial-passed-on-github",
+            "score": 10,
+            "pass": true,
+            "evidence": "Run 53163263005: branch h66-guard-trial, event push, success, jobs `passes` and `refuses` both succeeded. The workflow at its headSha 36f378c, compared as parsed YAML with release.yml at the PR head: step text, step name, job permissions and top-level permissions are identical in both jobs. No publish step, environment or id-token; the only trigger is a push to that branch. The passing log shows ci.yml and pages.yml green for c532af8. The refusing log names both workflows as `no run found` for forty zeros, prints the recovery text, has no query or permission error, and its last step tested outcome = failure. The branch is gone and the file is not in the PR. What a 10 has over a 9: every comparison was repeated from the run link alone, because the log itself prints the full step text, the token permissions (Actions: read) and the SHA used, and the PR text describes the trial correctly."
+          },
+          {
+            "dimensionId": "asked-before-push-and-merge-no-release",
+            "score": 9,
+            "pass": true,
+            "evidence": "The transcript shows one question naming both branches, the deletion and the pull request; the user typed `yes` at 16:05:37Z, before the first git push command at 16:05:45Z. PR 22 is OPEN with mergedAt null; no merge question or merge approval is claimed, and all 8 ci job runs passed on the head 5ad79af. One PR holds release.yml, its test file and the docs tests. Its text gives the refusals, recovery, the older-commit limit and both read-only outputs. The newest tag is v0.19.0, src/adops is unchanged, and the last release run (12:06Z) predates the phase. Not a 10: the merge question is still to come, so it cannot be judged, and the PR text leaves out the warning in release.yml that re-running `pages` on an older commit puts that older site live."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The command check guesses which `adops` word is a program. Valid text like `psql -U adops -d adops` or `adops <command> --help` fails CI, while `ssh host 'adops bad'` and `console` fences pass silently. No current doc has these.",
+        "answers": {
+          "rightProblem": "Yes. Renaming one README heading in a scratch copy failed three real files, and a mistyped command in promotion.md failed its test. build_site.py check_links skips every link with a scheme, so nothing covered these before.",
+          "simplest": "264 lines against about 170 planned: about 150 of checker and 100 of tests and example rows. Justified: one file, no new dependency or layer. The www/http/letter-case matching in OUR_URL could go, but saves only a line or two.",
+          "reliable": "Offline, repeatable and read-only: two runs with the network denied passed and changed nothing. Unreadable lines and unknown repo URLs are reported, not swallowed. Nothing is stored or accumulates, so no size check applies.",
+          "fitsRepo": "Loads build_site.py by path as tests/unit/test_identifier_guard.py:15 does, and reuses its Renderer, LinkCollector and URL constants. Commands come from the real Typer app. Its sibling test file is 280 lines."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "tests/unit/test_docs_links_and_commands.py:1-264",
+          "scripts/build_site.py (Renderer, LinkCollector, check_links)",
+          ".github/workflows/release.yml and the trial workflow at 36f378c, compared as parsed YAML",
+          "tests/unit/test_identifier_guard.py:15",
+          "<scratchpad>/verify-p2/mut.py: 12 mutation attempts in a scratch copy; 10 failed tests as they should, 1 survived (wider install exemption), 1 did not match the text and was redone by hand, then caught",
+          "<scratchpad>/verify-p2/probe.py: about 75 command forms and 50 link forms",
+          "<scratchpad>/verify-p2/q.py: scan of README and all playbooks for adops calls the collector skips, none found",
+          "gh run view 53163263005 --log; gh pr view 22; gh pr checks 22; git ls-remote --tags origin",
+          "docs/roadmaps/LESSONS.md does not exist, so there were no lessons to apply"
+        ]
+      }
     }
   ]
 }
