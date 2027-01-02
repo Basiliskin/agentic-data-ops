@@ -194,7 +194,7 @@ An Environment's or Branch Environment's Warehouse, opened for one purpose: a ru
 _Avoid_: warehouse connection, session, context
 
 **Warehouse lock**:
-The lock every Warehouse-writing run takes on one Warehouse before it writes. On DuckDB it is one lock per Warehouse file, so one run at a time. On Postgres a run of one Pipeline takes that Pipeline's **Pipeline Lock**, and runs of different Pipelines go on at once; `adops drop-branch`, `adops clean-staging --delete` (from 0.19.0) and saving the Settings Marker take it for the whole Warehouse and wait for every running Pipeline. A run waits up to 30 minutes for it, then fails without retry; `adops clean-staging --delete` gives up after 5 minutes. If the lock is lost during a delete, adops drops nothing more once it notices and says so (from the release after 0.19.0; 0.19.0 does not notice). Branch runs and Drop use stage's lock.
+The lock every Warehouse-writing run takes on one Warehouse before it writes. On DuckDB it is one lock per Warehouse file, so one run at a time. On Postgres a run of one Pipeline takes that Pipeline's **Pipeline Lock**, and runs of different Pipelines go on at once; `adops drop-branch`, `adops clean-staging --delete` (from 0.19.0) and saving the Settings Marker take it for the whole Warehouse and wait for every running Pipeline. A run waits up to 30 minutes for it, then fails without retry; `adops clean-staging --delete` gives up after 5 minutes. If the lock is lost during a delete on Postgres, adops drops nothing more once it notices and says so (from 0.20.0; 0.19.0 does not notice). Branch runs and Drop use stage's lock.
 _Avoid_: mutex, run lock, concurrency limit
 
 **Pipeline Lock**:
@@ -418,11 +418,11 @@ The hidden schema `heavy_<source>_<token>` (with the Branch prefix in a Branch) 
 _Avoid_: staging table, shadow table, `_staging` schema (dlt's own, emptied at each load)
 
 **Dependent View**:
-A view or materialized view outside a Staging Copy that reads from it, directly or through other views. On Postgres it is removed when the copy is dropped; on DuckDB it stays but stops working. On Postgres, `adops clean-staging` names these views in its list and in its delete result (from the release after 0.19.0; 0.19.0 does not name them).
+A view or materialized view outside a Staging Copy that reads from it, directly or through other views. On Postgres it is removed when the copy is dropped; on DuckDB it stays but stops working. On Postgres, `adops clean-staging` names these views in its list and in its delete result (from 0.20.0; 0.19.0 does not name them).
 _Avoid_: child view, linked view
 
 **Old Shared Schema**:
-The schema `heavy_<source>`, without a five-character token, that adops before 0.16.0 used for the Staging Copies of several Steps. An older adops may still load there, and `adops clean-staging --delete` drops it all the same, so do not use `--delete` until nothing older than 0.19.0 uses the Warehouse. The list of `adops clean-staging` marks a name that may be one (from the release after 0.19.0; 0.19.0 does not mark it).
+The schema `heavy_<source>`, without a five-character token, that adops before 0.16.0 used for the Staging Copies of several Steps. An older adops may still load there, and `adops clean-staging --delete` drops it all the same, so do not use `--delete` until nothing older than 0.19.0 uses the Warehouse. The list of `adops clean-staging` marks a name that may be one (from 0.20.0; 0.19.0 does not mark it).
 _Avoid_: legacy schema, shared staging
 
 **Staging Marker**:

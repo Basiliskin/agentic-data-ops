@@ -66,7 +66,10 @@
   instead of counting the whole table before it starts; still one VM and no failover;
   re-checked 2026-12-31 for 0.19, scores kept: reliability, as adops clean-staging now lists and drops
   staging copies left by renamed or removed Steps, but only when a person runs it; still one VM and
-  no failover) against mature SaaS taken together, then
+  no failover; re-checked 2027-01-02 for 0.20, scores kept: reliability, as on Postgres adops
+  clean-staging now names views that read from a copy it drops, and stops dropping once it notices a
+  lost Warehouse lock; on both Warehouses it reports each copy as dropped, not dropped or unknown;
+  but it still works only when a person runs it; still one VM and no failover) against mature SaaS taken together, then
   a feature table against Fivetran, dbt Cloud, Dagster+, Hightouch, Monte Carlo and DIY Airbyte +
   Airflow.
 - Scorecard, adops vs mature SaaS (out of 5): cost 5/2, self-hosting 5/1, data privacy 5/3,

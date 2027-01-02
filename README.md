@@ -19,7 +19,7 @@ One `uv tool install adops` gives you the whole data pipeline: extract and load,
 schedule, deploy and reverse sync, already wired together. You don't have to connect a loader (such
 as Airbyte), dbt, an orchestrator (such as Airflow) and a reverse-ETL service yourself.
 
-> **Status: 0.19.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
+> **Status: 0.20.x.** Works end to end on the demo shop, in dev, stage and prod. Promotion
 > through GitHub (pull request → stage → release → prod) is proven on real self-hosted runners.
 > `adops init` starts your own Project with a working Starter Pipeline, and `adops upgrade` keeps
 > it current. Docs and a comparison with SaaS tools: https://basiliskin.github.io/agentic-data-ops/
@@ -544,29 +544,31 @@ Before you use `--delete`:
   Warehouse is older than 0.19.0: an older adops may still be loading there.
 - **It cannot be undone, and it takes everything in or on the copy.** A table you put in a proven
   copy goes with it. On Postgres, so does a view elsewhere that reads from the copy, directly or
-  through another view. The output of 0.19.0 does not name that view; later releases do, as below.
+  through another view. The output of 0.19.0 does not name that view; from 0.20.0 it does, as below.
 - **It waits up to 5 minutes for running Pipelines**, and holds back new runs while it waits and
   drops. If the wait ends first, nothing is dropped. On Postgres it does not wait when there is
   nothing to drop.
 - **A copy that another program is using is skipped** after about 10 seconds (longer if several of
   its tables are locked one after another) and named in the output. The others are still dropped.
 - **The exit code is 1 when a copy could not be dropped.** Run the same command again to try it
-  again. It is also 1, from the release after 0.19.0, when the Warehouse lock was lost or a result
-  is unknown.
+  again. It is also 1, from 0.20.0, when a result is unknown or, on Postgres, when the Warehouse lock
+  was lost.
 
-**What the output adds from the release after 0.19.0; 0.19.0 does not do this:**
+**What the output adds from 0.20.0; 0.19.0 does not do this:**
 
 - **Views on Postgres.** Under each proven copy, the list prints `would also remove the view
   <schema>.<view>` for every view elsewhere that reads from it, materialized views and views on
   views included. After a delete, `also removed the view <schema>.<view>` names the ones that went.
   A view that reads two copies is listed under both, and after the delete only under the one dropped
-  first. If adops cannot read which views a copy has, it does not drop that copy.
+  first. If adops cannot read which views a copy has, it does not drop that copy and goes on with the
+  others. The list is stricter: if it cannot read them, it stops with an error, such as
+  `Environment stage: Warehouse is unreachable`, shows no copies and ends with exit code 1.
 - **A hint about old schemas.** In the list, `may be an old shared schema` marks a proven copy whose
   name has no five-character token at the end. It is only a hint: `--delete` still drops that copy.
-- **A lost lock.** The Warehouse lock keeps runs out during a delete. adops checks it before each
-  drop and once after the last. If it is gone, adops drops nothing more, says so (`The Warehouse
-  lock was lost ...`) and lists the copies it did not try. Check the runs that started in that time,
-  and run a failed one again.
+- **A lost lock, on Postgres.** The Warehouse lock keeps runs out during a delete. adops checks it
+  before each drop and once after the last. If it is gone, adops drops nothing more, says so (`The
+  Warehouse lock was lost ...`) and lists the copies it did not try. Check the runs that started in
+  that time, and run a failed one again.
 - **What really happened after an error.** When a drop ends with an error, adops looks again. A copy
   that is gone counts as dropped. One that is still there is listed under `Not dropped, because the
   Warehouse did not complete the drop`. If adops could not look, the copy is listed under `Unknown`.
@@ -575,6 +577,8 @@ What this output cannot promise:
 
 - **A lock lost during a drop is reported, not prevented.** A run that started in that moment can
   lose its Staging Copy and fail. Visible tables are not touched, so run it again.
+- **On a silently dead network `--delete` can hang**, because the lock check on Postgres has no time
+  limit. Stop it and list again.
 - **`Not dropped` after an error is what adops saw at that moment.** Postgres may still finish the
   drop later, so list again before you rely on it.
 - **After `Unknown`, adops names no views for that copy.** List again. If the copy is gone, the
@@ -594,10 +598,35 @@ progress.
 
 ## Upgrade a Project to a new adops release
 
+### Upgrading from 0.19.0: clearer clean-staging results
+
+Nothing reloads on upgrade, no existing run changes, there is nothing to edit, and there is no new
+command or option. Only `adops clean-staging` changes: what it prints, and when it stops. A Server has
+this only after you rebuild it for 0.20.0.
+
+- **Views are named, on Postgres.** The list names the views elsewhere that read from a copy and would
+  go with it, and the delete result names the ones that went. A few rare kinds of view go unnamed.
+- **A possible old shared schema is marked.** In the list, `may be an old shared schema` stands under a
+  proven copy whose name has no five-character token at the end.
+- **A lost lock stops the delete, on Postgres.** Once adops notices that it lost the Warehouse lock,
+  which keeps runs out, it drops nothing more and lists the copies it did not try.
+- **The result after an error is checked.** When a drop that was already sent ends with an error,
+  adops looks again and reports the copy as dropped, not dropped or unknown. 0.19.0 could report a
+  copy as not dropped although it was gone.
+
+If a script reads the exit code: 1 from `--delete` can now also mean that a result is unknown or, on
+Postgres, that the Warehouse lock was lost, even if every copy was dropped. On Postgres the list can
+now also stop with 1, when it cannot read a copy's views. Read the output before you run it again.
+
+**`--delete` is as dangerous as before.** It covers the whole Warehouse, including other Environments
+and Projects, does not ask and cannot be undone. It still drops copies that have named views or the
+old-schema mark, and a lost lock is reported, not prevented. All other limits are in
+[Clean up leftover Staging Copies](#clean-up-leftover-staging-copies).
+
 ### Upgrading from 0.18.0: clean up leftover Staging Copies
 
 0.19.0 adds one command, `adops clean-staging`. Nothing reloads on upgrade, no existing run changes,
-and there is nothing to edit. A Server has the command only after you rebuild it for 0.19.0.
+and there is nothing to edit. A Server has the command only after you rebuild it for 0.19.0 or later.
 
 The command finds hidden `heavy_...` schemas that adops left in the Warehouse. No later run cleans up
 these two kinds:
@@ -618,8 +647,8 @@ made the schema, not that nobody needs what is in it:
 - **It covers the whole Warehouse**, so copies of other Environments and Projects go too.
 - **It does not ask, it cannot leave one copy out, and it cannot be undone.** It takes everything in a
   copy, including tables people added. On Postgres it also removes any view elsewhere that reads from
-  a dropped copy, and the output does not name that view. What later releases add to the output is in
-  [Clean up leftover Staging Copies](#clean-up-leftover-staging-copies).
+  a dropped copy. The output of 0.19.0 does not name that view; from 0.20.0 it does. What 0.20.0 adds
+  to the output is in [Clean up leftover Staging Copies](#clean-up-leftover-staging-copies).
 - **Wait with `--delete` while the list shows an old shared schema** and any Server or Project on that
   Warehouse is older than 0.19.0. An older adops may still be loading there, and `--delete` would
   drop that schema with the others.
