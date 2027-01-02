@@ -435,3 +435,5 @@
 - 2027-01-01 | horizon 67 | After an error once the DROP was sent adops looks again: gone = dropped, there = not dropped, cannot look = unknown (exit 1); views are read right before the DROP, not in one transaction — confirmed by user
 - 2027-01-01 | horizon 67 | The old-shared-schema note is only a 'may be' hint in the plain list and never changes what is dropped — confirmed by user
 - 2027-01-01 | horizon 67 | h67 ends as one tested pull request, merge only after asking; docs say 'from the release after 0.19.0'; no version bump, tag or release — user choice
+- 2027-01-02 | horizon 68 | Release h66 and h67 as adops 0.20.0 (minor bump, no new command or option) straight on main in two phases; ask before the push, before the tag and before the closing notes — confirmed by user
+- 2027-01-02 | horizon 68 | 0.20.0 published from tag v0.20.0 on ad36d97 after a separate yes for the push and for the tag; the tag never moves, any fix goes out as 0.20.1 — confirmed by user

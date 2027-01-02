@@ -116,15 +116,19 @@
 - [landed] 2027-01-01 | horizon 66 | ci time | the unit job takes about 26 min and sets the whole ci time; pages takes 33 s → a tag pushed soon after main is refused because of ci
 - [landed] 2027-01-01 | horizon 66 | docs | all 153 adops mentions in README and playbooks are valid commands or workflow names, and all repo links resolve → the new tests start green
 - [landed] 2027-01-01 | horizon 66 | site anchors | github_slug matches the anchors GitHub renders for README and all 7 playbooks [scripts/build_site.py] → reuse it, do not copy it
-- [open] 2027-01-01 | outside a horizon (found in h66) | docs | the backfill `--env stage` example reads the root adops.yaml inside a Server folder [docs/playbooks/promotion.md] → still open, small docs fix
+- [landed] 2027-01-01 | outside a horizon (found in h66) | docs | the backfill `--env stage` example reads the root adops.yaml inside a Server folder [docs/playbooks/promotion.md] → fixed in h67, released in 0.20.0
 - [open] 2027-01-01 | outside a horizon (found in h66) | docs command test | misses adops in quoted remote commands; rejects `psql -U adops -d adops` [tests/unit/test_docs_links_and_commands.py] → extend when a doc needs it
 - [landed] 2027-01-01 | horizon 66 | release guard | `actions: read` is enough for `gh run list` on a GitHub runner, proven by trial run 53163263005 → the first real use is the next release
-- 2027-01-01 | horizon 67 | Postgres | a recursive pg_depend + pg_rewrite query names exactly the views DROP SCHEMA CASCADE removes, for a role without rights too; information_schema.view_table_usage hides them (measured, PG 17)
-- 2027-01-01 | horizon 67 | DuckDB | DROP SCHEMA CASCADE keeps a view in another schema; reading it then fails (measured, 1.5.6)
-- 2027-01-01 | horizon 67 | psycopg | after pg_terminate_backend the connection's closed flag stays False; SELECT 1 raises AdminShutdown at once (measured)
-- 2027-01-01 | horizon 67 | lock stand-ins | LOCK_PROBE in tests/e2e/test_demo_sync.py and `recording` in test_environment_warehouse.py wrap warehouse_lock and yield None → pass the yielded value on
-- 2027-01-01 | horizon 67 | dlt | execute_sql runs in autocommit, so a DROP is committed before the call returns; an error can still follow it [src/adops/infrastructure/warehouse_schemas.py]
-- 2027-01-01 | horizon 67 | staging names | `heavy_users` matches a naive token rule, because the underscore of heavy_ counts → require something before the token [src/adops/infrastructure/staging_load.py]
-- [open] 2027-01-01 | horizon 67 | the lock check's SELECT 1 has no time limit and _connect sets no keepalives, so on a silently dead network --delete may hang instead of reporting a lost lock (read from code, not run)
-- 2027-01-01 | horizon 67 | view query | pg_rewrite also holds rules on plain tables, which CASCADE drops without the table or its views → follow only ev_type 1 [src/adops/infrastructure/staging_copy_admin.py]
-- [open] 2027-01-01 | horizon 67 | views | a view using only a copy's row type, or a function inside the copy, goes with CASCADE but is not named (probed on Postgres 17); adops makes none → say so in the docs or extend the query
+- [landed] 2027-01-01 | horizon 67 | Postgres | a recursive pg_depend + pg_rewrite query names exactly the views DROP SCHEMA CASCADE removes, for a role without rights too; information_schema.view_table_usage hides them (measured, PG 17)
+- [landed] 2027-01-01 | horizon 67 | DuckDB | DROP SCHEMA CASCADE keeps a view in another schema; reading it then fails (measured, 1.5.6)
+- [landed] 2027-01-01 | horizon 67 | psycopg | after pg_terminate_backend the connection's closed flag stays False; SELECT 1 raises AdminShutdown at once (measured)
+- [landed] 2027-01-01 | horizon 67 | lock stand-ins | LOCK_PROBE in tests/e2e/test_demo_sync.py and `recording` in test_environment_warehouse.py wrap warehouse_lock and yield None → pass the yielded value on
+- [landed] 2027-01-01 | horizon 67 | dlt | execute_sql runs in autocommit, so a DROP is committed before the call returns; an error can still follow it [src/adops/infrastructure/warehouse_schemas.py]
+- [landed] 2027-01-01 | horizon 67 | staging names | `heavy_users` matches a naive token rule, because the underscore of heavy_ counts → require something before the token [src/adops/infrastructure/staging_load.py]
+- [open] 2027-01-01 | outside a horizon (found in h67) | clean-staging lock check has no time limit and no keepalives: on a silently dead network --delete may hang (read from code, not run)
+- [landed] 2027-01-01 | horizon 67 | view query | pg_rewrite also holds rules on plain tables, which CASCADE drops without the table or its views → follow only ev_type 1 [src/adops/infrastructure/staging_copy_admin.py]
+- [open] 2027-01-01 | outside a horizon (found in h67) | views | a view using only a copy's row type, or a function inside the copy, goes with CASCADE but is not named (probed on Postgres 17); adops makes none → documented; extend if needed
+- 2027-01-02 | horizon 68 | clean-staging | the --help text is the same in 0.19.0 and 0.20.0, so a clean install proves the new code by importing LOCK_LOST [src/adops/interface/clean_staging_command.py]
+- 2027-01-02 | horizon 68 | clean-staging | a lost lock and dependent views exist only on Postgres; the DuckDB lock check is always true, so docs must say "on Postgres" [src/adops/infrastructure/warehouse_lock.py]
+- 2027-01-02 | horizon 68 | clean-staging | if a copy's views cannot be read, the plain list stops with exit 1, while --delete only keeps that copy (read from code) [src/adops/application/clean_staging.py]
+- 2027-01-02 | horizon 68 | pages.yml | a waiting pages run is cancelled when a newer push queues → push nothing else to main until the release is published [.github/workflows/pages.yml]

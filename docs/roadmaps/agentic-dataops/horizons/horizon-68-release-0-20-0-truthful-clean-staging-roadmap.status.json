@@ -1,0 +1,226 @@
+{
+  "roadmapFile": "docs/roadmaps/agentic-dataops/horizons/horizon-68-release-0-20-0-truthful-clean-staging-roadmap.json",
+  "roadmapTask": "Release adops 0.20.0 to PyPI with the merged work of horizons 66 and 67: bump the version, name 0.20.0 in the docs, write the upgrade notes, push, wait for green checks on that exact commit, check the live pages, tag v0.20.0 and verify a clean install. No behaviour change in src beyond the version line. The user is asked before the push, before the tag and before the closing notes are pushed.",
+  "createdAt": "2027-01-02T07:10:14Z",
+  "updatedAt": "2027-01-02T15:33:45Z",
+  "roadmapRevision": 0,
+  "phases": [
+    {
+      "phaseId": "bump-version-and-0-20-upgrade-notes",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2027-01-02T07:10:14Z",
+      "baseRef": "b7264324e60734d287d01ed269668151a25b7426",
+      "baseDirty": true,
+      "notes": "dirty at start: docs/roadmaps/agentic-dataops memory files and the horizon 68 plan files, .DS_Store files | files changed: src/adops/__init__.py, README.md, GLOSSARY.md, ADR-0018, docs/playbooks/upgrade-a-server.md, site/index.html, site/llms-summary.md | version 0.20.0, the 10 old wordings replaced, new README section and playbook bullet, \"on Postgres\" added to the lost-lock texts, 0.20 re-check entries; one local commit, not pushed | after the grade, loose wording about unnamed views and the second look was corrected in README and the playbook; the same helper re-checked those sentences (9/9/9/9, nothing blocking) and all gates were run again | final local commit ad36d9786734c1a181ba0b77a57ab552ef30ec0f",
+      "gateRun": [
+        {
+          "name": "all local gates (helper run on the first version of the commit)",
+          "command": "unit suite with coverage, ruff, identifier guard, site build, uv lock --check, wheel, old-wording search",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "all local gates again on the final text",
+          "command": "unit suite with coverage (6786 passed, 1 skipped, 100%), ruff, identifier guard, site build, old-wording search",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "completedAt": "2027-01-02T07:25:29Z",
+      "gradeResult": {
+        "phaseId": "bump-version-and-0-20-upgrade-notes",
+        "dimensionScores": [
+          {
+            "dimensionId": "new-output-claims-match-code",
+            "score": 9,
+            "pass": true,
+            "evidence": "All passCriteria met; read beside the four source files. Quoted messages match the constants in clean_staging_command.py and connection_check.py:26. Views and lost lock are marked Postgres-only in every changed text (code: _dependent_views returns () on DuckDB; _file_lock yields lambda: True). The list aborts on an unreadable view query and fail() exits 1, while drop() returns FAILED for that copy and goes on. lock_lost alone makes complete False, so exit 1 even if all were dropped. No changed sentence is true on only one Warehouse without saying so. Not a 10, two loose sentences: (a) new README section, 'The list names the views elsewhere that each drop would also remove' is too absolute: a view that uses only a table's row type or a function from the copy goes too and is not named, as the README's own limits list says. The older playbook sentence 'the list names the views each drop would also remove' has the same flaw. (b) 'When a drop ends with an error, adops looks again' is true only once the DROP was sent and the error is not a lock timeout: an error before that is reported as not dropped, and a lock timeout as in use, without a second look. ADR-0018 states the DROP-sent condition."
+          },
+          {
+            "dimensionId": "delete-danger-not-softened",
+            "score": 9,
+            "pass": true,
+            "evidence": "All passCriteria met. The new README section has a bold '--delete is as dangerous as before' paragraph: whole Warehouse, other Environments and Projects, does not ask, cannot be undone, still drops copies with named views or the mark, lost lock reported not prevented, link to the limits. The playbook bullet repeats 'drops every copy adops can prove it made, without asking' with its local link. The hang limit is in 'What this output cannot promise' with 'Stop it and list again'. The removed diff lines weaken no warning; the 'older than 0.19.0' wait rule is unchanged in both files. Not a 10: someone who reads only the upgrade section and sees no view named could conclude that no view will be lost; the unnamed-view limit is behind the link."
+          },
+          {
+            "dimensionId": "old-wording-gone-history-kept",
+            "score": 9,
+            "pass": true,
+            "evidence": "The multi-line search prints clean, exit 0. Status is 0.20.x. All listed history texts are still present. 'Upgrading from 0.18.0' keeps its heading, says 'for 0.19.0 or later' and limits the unnamed-view sentence to 0.19.0. Both site entries are dated 2027-01-02 with the same reason and limits, and the llms-summary entry is inside the same parenthesis. No score, price or older entry changed. Not a 10: the llms-summary parenthesis is now very long and its last changed line was not re-wrapped; 'A lost lock, on Postgres' says 'On Postgres' twice."
+          },
+          {
+            "dimensionId": "server-operator-path-works",
+            "score": 9,
+            "pass": true,
+            "evidence": "The 0.19.0 to 0.20.0 bullet is directly after the 0.18.0 to 0.19.0 one and before the Rebuild heading, says nothing to edit, no reload and 'After the rebuild', and links to #upgrading-from-0190-clearer-clean-staging-results; the link test passes. The README section is in the right place. The clean-up section still says 0.19.0 or later for the command and 0.20.0 or later for the added output. Both commands are unchanged with --project /project/current, list first. Not a 10: the playbook does not say that the list itself now stops with exit code 1 and shows nothing when it cannot read a copy's views; only the README does."
+          },
+          {
+            "dimensionId": "release-commit-is-exact",
+            "score": 9,
+            "pass": true,
+            "evidence": "One commit, 91d6fe7, with exactly the 7 planned files. The src diff is only the version line; .github, scripts, tests, pyproject.toml and uv.lock show no diff. No .DS_Store or docs/roadmaps file is in it. origin/main (local ref and ls-remote) is b726432; no v0.20.0 tag locally or on the remote. The 7 files have no uncommitted changes, so my full gate run tested the committed text. The caller's earlier coverage report (09:14:39) is also later than the last file edit (09:09:53) and before the commit (09:14:47)."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "New README section says the list names 'the views elsewhere that each drop would also remove'. Row-type and function-only views go unnamed (README limits list, ADR-0018). Optional one-phrase fix before the push: 'views elsewhere that read from each copy'.",
+        "answers": {
+          "rightProblem": "Yes. Horizons 66 and 67 are merged but unreleased; this sets the version and the notes PyPI needs. The src diff since v0.19.0 supports 'only clean-staging changes': the lock and staging_load edits only carry the lock check and move a constant.",
+          "simplest": "Yes. One src line plus wording in 7 files; no new file, layer or abstraction. The limits are stated in the README clean-up section, and the upgrade notes link to them. Nothing needs to go.",
+          "reliable": "Nothing accumulates, so no size check is needed. The commit is local and reversible until the push. 6786 tests passed, 1 skipped, 100% coverage. Quoted messages have no test; I compared them with the code by hand.",
+          "fitsRepo": "Yes. It follows the 0.19.0 release commit c532af8: version line, README upgrade section, playbook bullet, GLOSSARY, ADR-0018 and dated site lines. promotion.md was in that commit but needs no edit now."
+        },
+        "sizeChecks": [],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "git diff b726432 HEAD (all 7 files)",
+          "git diff v0.19.0 HEAD -- src (outside the three clean-staging files)",
+          "src/adops/interface/clean_staging_command.py",
+          "src/adops/application/clean_staging.py: list_staging_copies, _drop_proven, DeletedStagingCopies.complete",
+          "src/adops/infrastructure/staging_copy_admin.py: drop, _outcome_after_error, _dependent_views",
+          "src/adops/infrastructure/warehouse_lock.py: _session_alive, _file_lock",
+          "src/adops/domain/leftover_staging.py: may_be_old_shared_schema",
+          "src/adops/application/connection_check.py:26 and src/adops/interface/run_command.py:626 (fail exits 1)",
+          "README.md clean-up and upgrade sections, docs/playbooks/upgrade-a-server.md, ADR-0018 clean-up section",
+          "_site/index.html: softwareVersion 0.20.0; site build: 0 broken links",
+          "docs/roadmaps/LESSONS.md does not exist"
+        ]
+      }
+    },
+    {
+      "phaseId": "publish-adops-0-20-0",
+      "status": "done",
+      "attempts": 1,
+      "startedAt": "2027-01-02T12:07:17Z",
+      "baseRef": "ad36d9786734c1a181ba0b77a57ab552ef30ec0f",
+      "baseDirty": true,
+      "notes": "dirty at start: docs/roadmaps/agentic-dataops memory files and the horizon 68 files, .DS_Store files | first question 2027-01-02T07:25:36Z (said the site names 0.20.0 while PyPI has 0.19.0), user yes 12:07:09Z, git push origin main 12:07:31Z, ci and pages runs created 12:07:35Z | pages 53295113286 success, ended 12:08:10Z; ci 53295113345 success, 8 of 8 jobs, ended 12:32:18Z; both attempt 1 | live pages read 12:08:29Z: home softwareVersion 0.20.0 and the 0.20 re-check, llms.txt 0.20 entry, upgrade page 0.19.0 to 0.20.0 bullet, no old wording; README link opened in Chrome 12:08:41Z, heading 52 px below the top of the window | guard query by hand green for the full SHA; second question 12:33:00Z (quoted the green results, publishes at once, never replaceable, site already names 0.20.0), user yes 15:29:04Z, git push origin v0.20.0 15:29:15Z, release run 53317702064 created 15:29:19Z: guard success 15:29:37Z-15:29:43Z (ci.yml green, pages.yml green), pypi success 15:29:58Z | clean install 15:30:49Z, Python 3.13.2, --no-cache: --version 0.20.0, clean-staging --help exit 0, isolated import printed a path in that environment and the three new texts; PyPI lists wheel and sdist, not yanked; no --delete run | closing notes committed locally only; their push waits for a third yes | files changed: state.md, decisions.md, discoveries.md, next-horizon-brief.md and the horizon 68 files | compensation known: v0.20.0 never moves; a fault is fixed in 0.20.1 and 0.20.0 yanked if harmful, each after a user yes | the reviewer's worry (ledger row not final in the closing commit) fixed by amending that local commit",
+      "gateRun": [
+        {
+          "name": "ruff",
+          "command": "uv run ruff check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "identifier-guard",
+          "command": "uv run python scripts/identifier_guard.py",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "lockfile",
+          "command": "uv lock --check",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "docs-release-guard-package-tests",
+          "command": "uv run pytest tests/unit/test_docs_links_and_commands.py tests/unit/test_release_guard.py tests/unit/test_package.py --no-cov -q (96 passed)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "site-build",
+          "command": "uv run python scripts/build_site.py (33 pages, 0 broken links)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "ci-8-jobs",
+          "command": "gh run view 53295113345 --json headSha,attempt,jobs (not rerun locally: CI result on ad36d97; 8/8 success, attempt 1; unit job 6787 passed, 100% coverage)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "pages",
+          "command": "gh run list --workflow pages.yml --commit ad36d9786734c1a181ba0b77a57ab552ef30ec0f --branch main --event push --limit 1 (run 53295113286 success, attempt 1)",
+          "exit": 0,
+          "pass": true
+        },
+        {
+          "name": "release",
+          "command": "gh run view 53317702064 --json headSha,attempt,jobs (guard success, then pypi success, attempt 1)",
+          "exit": 0,
+          "pass": true
+        }
+      ],
+      "gradeResult": {
+        "phaseId": "publish-adops-0-20-0",
+        "dimensionScores": [
+          {
+            "dimensionId": "three-approvals-in-order",
+            "score": 9,
+            "pass": true,
+            "evidence": "Transcript: first question 07:25:36Z (site will show 0.20.0 while PyPI has 0.19.0), 'yes' marked origin human 12:07:09Z, push 12:07:31Z, ci run created 12:07:35Z. Second question 12:33:00Z, after pages ended 12:08:10Z, live check 12:08:29-12:08:41Z and ci ended 12:32:18Z; it quoted the 8 green jobs, immediate publishing, never replaceable, and the site already naming 0.20.0. Separate human 'yes' 15:29:04Z, tag push 15:29:15Z, release run created 15:29:19Z. Task notifications were not counted as answers. No fix commit was needed. Third yes not asked yet: origin/main (local ref and git ls-remote) is still ad36d97, so this criterion is judged only on its 'without that yes' half. All criteria met, hence 9."
+          },
+          {
+            "dimensionId": "green-on-the-tagged-commit",
+            "score": 9,
+            "pass": true,
+            "evidence": "v0.20.0^{commit} = ad36d9786734c1a181ba0b77a57ab552ef30ec0f. The guard's query returns that SHA, completed/success, for ci (updated 12:32:18Z) and pages (12:08:10Z). Run 53295113345 has the 8 named jobs, all success. Guard job 15:29:37-15:29:43Z logged 'ci.yml: green .../53295113345' and 'pages.yml: green .../53295113286'; pypi ran 15:29:46-15:29:58Z on the same SHA. The tagged file reads 0.20.0 and the tag is an ancestor of origin/main (exit 0). Every run is attempt 1, so there was no rerun to explain. All criteria met, hence 9."
+          },
+          {
+            "dimensionId": "live-pages-right-before-tag",
+            "score": 9,
+            "pass": true,
+            "evidence": "Transcript: pages fetched 12:08:29Z, after the pages run ended and before the second question. In Chrome at 12:08:41Z the README link's hash was kept and the heading 'Upgrading from 0.19.0: clearer clean-staging results' was 52 px from the top of a 735 px window. My own curl now: softwareVersion 0.20.0, 'Re-checked on 2027-01-02 for 0.20', the llms.txt 0.20 entry, the 0.19.0 to 0.20.0 bullet with that same README link, and 0 hits for 'release after 0.19.0' with whitespace collapsed. GitHub's README page contains the matching anchor id. I did not repeat the browser scroll check."
+          },
+          {
+            "dimensionId": "installed-package-is-new-code",
+            "score": 9,
+            "pass": true,
+            "evidence": "Repeated independently in a new directory outside the repo: Python 3.13.2, uv pip install --no-cache adops==0.20.0 exit 0; the environment's own adops --version prints 0.20.0; clean-staging --help exit 0; python -I import printed a path in that environment's site-packages plus the LOCK_LOST, UNKNOWN and WOULD_REMOVE_VIEW texts. PyPI JSON lists adops-0.20.0-py3-none-any.whl and adops-0.20.0.tar.gz, both yanked=false. The transcript shows the executor's equivalent check finished by 15:30:49Z; I saw no --delete run in the phase's commands."
+          },
+          {
+            "dimensionId": "release-is-final-and-contained",
+            "score": 9,
+            "pass": true,
+            "evidence": "Local tag and ls-remote both give ad36d978...; release.yml has one v0.20.0 run, on that SHA. b726432..v0.20.0 lists exactly the 7 release files, and its src diff is only the __version__ line. The newest pages run on main is the one for ad36d97, so no later push disturbed the release. v0.20.0..main lists 8 files, all under docs/roadmaps/agentic-dataops, with no .DS_Store or .tmp. The closing commit was staged by explicit paths and core.hooksPath is .githooks. No refusal or upload failure occurred."
+          }
+        ],
+        "overallPass": true
+      },
+      "candidReview": {
+        "verdict": "go",
+        "biggestWorry": "The unpushed closing commit 78d17ff disagrees with itself: state.md says horizon 68 is completed, but its ledger still says awaiting-verification. Put the final ledger in the local commit before asking for the third yes.",
+        "answers": {
+          "rightProblem": "Yes. Horizons 66 and 67 were merged but not on PyPI. A clean install now gives 0.20.0 with the new clean-staging names, which the phase contract says 0.19.0 lacks.",
+          "simplest": "Yes. The release diff is 7 files, with one version line in src; release.yml was used unchanged. The phase added no script, workflow or abstraction to the repo.",
+          "reliable": "Yes. main was re-checked against the SHA before the tag, and the guard re-checked ci and pages before upload (log 15:29:42Z). Nothing failed or was rerun, so the refusal path was not exercised on this release.",
+          "fitsRepo": "Yes. It follows the repo's own release path: commit on main, green ci and pages, then a v* tag (.github/workflows/release.yml:1-5), as for v0.19.0 on c532af8."
+        },
+        "sizeChecks": [
+          {
+            "what": "Release files kept on PyPI for the adops project",
+            "math": "1,488,818 bytes for 0.20.0 (PyPI JSON) x 25 releases today = about 37 MB as an upper estimate; the measured total is 26,025,104 bytes",
+            "limit": "PyPI default project limit of 10 GB (from general knowledge, not looked up)",
+            "ok": true
+          },
+          {
+            "what": "Closing notes in state.md, decisions.md and discoveries.md, stored in git",
+            "math": "27,702 + 86,015 + 28,437 = 142,154 bytes measured with wc after 68 horizons, about 2.1 KB per horizon",
+            "limit": "GitHub's 100 MB limit per file (from general knowledge, not looked up)",
+            "ok": true
+          }
+        ],
+        "lessonsApplied": [],
+        "simplerPath": "",
+        "evidence": [
+          "gh run view 53295113345, 53317702064 (jobs and logs); gh run list for ci.yml, pages.yml and release.yml",
+          "git diff b726432 v0.20.0; git diff --name-only v0.20.0..main; git ls-remote origin",
+          "git show 78d17ff: state.md, decisions.md, discoveries.md, next-horizon-brief.md and the horizon 68 status.json (phase status awaiting-verification, line 96)",
+          ".github/workflows/release.yml, ci.yml, pages.yml",
+          "session transcript df95f5a5-de09-4b31-a2fe-bb2d6fb74d93.jsonl, 2027-01-02T07:25Z to 15:31Z",
+          "curl of the home page, llms.txt, the upgrade page and the PyPI JSON; clean install in a new directory outside the repo",
+          "docs/roadmaps/LESSONS.md does not exist, so there were no lessons to apply"
+        ]
+      },
+      "completedAt": "2027-01-02T15:33:45Z"
+    }
+  ]
+}

@@ -140,6 +140,8 @@
 - 2026-12-31 | horizon 65 | planned | 2 phases | lite path, gate passed (0 blockers, 0 majors, 3 of 4 minors fixed) | release 0.19.0 (h64 clean-staging): notes, then push, CI, tag and PyPI; ask before the push and before the tag
 - 2027-01-01 | horizon 65 | completed | 2 phases | 0.19.0 released (h64): tag v0.19.0 on c532af8, ci 53089649168, pages 53089649204, release 53136067091 green first run
 - 2027-01-01 | horizon 66 | planned | 2 phases | lite path, gate passed (0 blockers, 2 majors fixed) | publish guard in release.yml (ci + pages green on the tagged commit), tests for README links and adops commands; one PR, no release
-- 2027-01-01 | horizon 66 | completed | 2 phases | release.yml publishes only if ci and pages are green on the tagged commit; tests for docs links and adops commands; PR #22, ci 53163336209 green first run; no release
+- 2027-01-01 | horizon 66 | completed | 2 phases | release.yml publishes only if ci and pages are green on the tagged commit; tests for docs links and adops commands; PR #22, ci 53163336209 green first run; released in 0.20.0
 - 2027-01-01 | horizon 67 | planned | 3 phases | lite path, gate passed (1 blocker and 1 major fixed) | `adops clean-staging` names views, stops on a lost lock, reports drops truthfully; Server backfill example; one PR, no release
-- 2027-01-01 | horizon 67 | completed | 3 phases | clean-staging stops on a lost lock, reports each drop truthfully and names dependent views; Server backfill example fixed; PR 23, no release
+- 2027-01-01 | horizon 67 | completed | 3 phases | clean-staging stops on a lost lock, reports each drop truthfully and names dependent views; Server backfill example fixed; PR 23, released in 0.20.0
+- 2027-01-02 | horizon 68 | planned | 2 phases | lite path, gate passed (0 blockers, 2 majors fixed) | release 0.20.0 (h66 + h67): notes, then push, checks, tag and PyPI; ask before the push, the tag and the closing notes
+- 2027-01-02 | horizon 68 | completed | 2 phases | 0.20.0 released (h66 + h67): tag v0.20.0 on ad36d97, ci 53295113345, pages 53295113286, release 53317702064 green first run
